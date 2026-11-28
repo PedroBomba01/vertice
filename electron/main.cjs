@@ -1,0 +1,530 @@
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const isDev = !!process.env.VITE_DEV_URL;
+const dataDir = () => app.getPath('userData');
+const dataFile = () => path.join(dataDir(), 'vertice-data.json');
+
+let win;
+
+const boundsFile = () => path.join(dataDir(), 'janela.json');
+function loadBounds() {
+  try {
+    const b = JSON.parse(fs.readFileSync(boundsFile(), 'utf8'));
+    const area = screen.getDisplayMatching(b).workArea;
+    if (b.width > 600 && b.height > 400 && b.x < area.x + area.width && b.y < area.y + area.height) return b;
+  } catch {}
+  return null;
+}
+
+function createWindow() {
+  Menu.setApplicationMenu(null); // sem menu: evita Ctrl+W fechar o app e Ctrl+R recarregar a interface
+  const saved = loadBounds();
+  win = new BrowserWindow({
+    width: saved?.width || 1360,
+    height: saved?.height || 860,
+    x: saved?.x,
+    y: saved?.y,
+    minWidth: 1040,
+    minHeight: 680,
+    backgroundColor: '#000000',
+    show: false,
+    title: 'Vértice',
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#000000', symbolColor: '#8f8f8f', height: 38 },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+      webviewTag: true,
+      spellcheck: false,
+    },
+  });
+  win.setMenuBarVisibility(false);
+  win.once('ready-to-show', () => { if (saved?.maximized) win.maximize(); win.show(); });
+  const keepBounds = () => {
+    try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(boundsFile(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })); } catch {}
+  };
+  win.on('close', keepBounds);
+
+  if (isDev) win.loadURL(process.env.VITE_DEV_URL);
+  else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+
+  // Links abertos pelo app vão para o navegador padrão
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+app.setAppUserModelId('app.vertice.estudos');
+
+/* ---------- Navegador interno ---------- */
+// Os sites veem um Chrome comum (alguns bloqueiam navegadores desconhecidos)
+const CHROME_UA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
+const WEB_PARTITION = 'persist:vertice-web';
+
+app.whenReady().then(() => {
+  const ses = session.fromPartition(WEB_PARTITION);
+  ses.setUserAgent(CHROME_UA());
+  ses.setSpellCheckerLanguages(['pt-BR']);
+  // Permissões: só notificações e tela cheia; câmera, microfone e localização ficam bloqueados
+  ses.setPermissionRequestHandler((_wc, permission, cb) => cb(['notifications', 'fullscreen', 'clipboard-sanitized-write'].includes(permission)));
+  handleDownloads(ses);
+});
+
+// Menu do botão direito: copiar, colar e links, no app e nos sites
+function attachContextMenu(contents) {
+  contents.on('context-menu', (_e, p) => {
+    const items = [];
+    const isWebview = contents.getType() === 'webview';
+    const host = isWebview ? contents.hostWebContents : contents;
+    if (p.linkURL && /^https?:/i.test(p.linkURL)) {
+      if (isWebview) items.push({ label: 'Abrir link em nova aba', click: () => host && host.send('web:open', { url: p.linkURL, background: false }) });
+      items.push({ label: 'Abrir no navegador padrão', click: () => shell.openExternal(p.linkURL) });
+      items.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(p.linkURL) });
+      items.push({ type: 'separator' });
+    }
+    if (p.isEditable) {
+      items.push({ label: 'Recortar', role: 'cut', enabled: p.editFlags.canCut });
+      items.push({ label: 'Copiar', role: 'copy', enabled: p.editFlags.canCopy });
+      items.push({ label: 'Colar', role: 'paste', enabled: p.editFlags.canPaste });
+      items.push({ type: 'separator' });
+      items.push({ label: 'Selecionar tudo', role: 'selectAll' });
+    } else if (p.selectionText && p.selectionText.trim()) {
+      items.push({ label: 'Copiar', role: 'copy' });
+      if (isWebview) items.push({ label: `Pesquisar “${p.selectionText.trim().slice(0, 24)}${p.selectionText.trim().length > 24 ? '…' : ''}” no Google`, click: () => host && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(p.selectionText.trim()), background: false }) });
+    }
+    if (isWebview && !items.length) {
+      items.push({ label: 'Voltar', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() });
+      items.push({ label: 'Avançar', enabled: contents.navigationHistory.canGoForward(), click: () => contents.navigationHistory.goForward() });
+      items.push({ label: 'Recarregar', click: () => contents.reload() });
+    }
+    while (items.length && items[items.length - 1].type === 'separator') items.pop();
+    if (items.length) Menu.buildFromTemplate(items).popup();
+  });
+}
+
+// Downloads dos sites vão para a pasta Downloads; PDFs abrem no leitor do Vértice
+function handleDownloads(ses) {
+  ses.on('will-download', (_e, item) => {
+    const dir = app.getPath('downloads');
+    const name = item.getFilename() || 'download';
+    const ext = path.extname(name), base = path.basename(name, ext);
+    let target = path.join(dir, name), i = 1;
+    while (fs.existsSync(target)) target = path.join(dir, `${base} (${i++})${ext}`);
+    item.setSavePath(target);
+    item.once('done', (_ev, state) => {
+      if (!win) return;
+      const isPdf = /\.pdf$/i.test(target) || item.getMimeType() === 'application/pdf';
+      win.webContents.send('download:done', { ok: state === 'completed', path: target, name: path.basename(target), pdf: isPdf });
+    });
+  });
+}
+
+app.on('web-contents-created', (_e, contents) => {
+  attachContextMenu(contents);
+  // Endurece cada webview: sem Node, sem preload, partição fixa
+  contents.on('will-attach-webview', (_ev, prefs, params) => {
+    delete prefs.preload;
+    prefs.nodeIntegration = false;
+    prefs.contextIsolation = true;
+    prefs.sandbox = true;
+    params.partition = WEB_PARTITION;
+  });
+  if (contents.getType() === 'webview') {
+    // Links que abririam nova janela viram nova aba no Vértice
+    contents.setWindowOpenHandler(({ url, disposition }) => {
+      const host = contents.hostWebContents;
+      if (/^https?:/i.test(url) && host) host.send('web:open', { url, background: disposition === 'background-tab' });
+      else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    contents.on('before-input-event', (_ev, input) => {
+      // Atalhos do Vértice continuam funcionando com o foco no site
+      if (input.type === 'keyDown' && (input.control || input.meta) && /^[1-6twlr,]$/i.test(input.key) && contents.hostWebContents) {
+        _ev.preventDefault();
+        contents.hostWebContents.send('web:key', input.key.toLowerCase());
+      }
+    });
+  }
+});
+app.commandLine.appendSwitch('lang', 'pt-BR');
+
+const gotLock = process.env.VERTICE_NO_WINDOW ? true : app.requestSingleInstanceLock();
+if (process.env.VERTICE_NO_WINDOW) { /* usado pelas capturas de revisão */ }
+else if (!gotLock) app.quit();
+else {
+  app.on('second-instance', () => {
+    if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  });
+  app.whenReady().then(() => {
+    createWindow();
+    // Atalho do Menu Iniciar com o ID do app: necessário para as notificações do Windows
+    if (app.isPackaged && process.platform === 'win32') {
+      try {
+        const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Vértice.lnk');
+        shell.writeShortcutLink(lnk, fs.existsSync(lnk) ? 'update' : 'create', { target: process.execPath, appUserModelId: 'app.vertice.estudos', icon: process.execPath, iconIndex: 0, description: 'Vértice' });
+      } catch {}
+    }
+  });
+}
+app.on('window-all-closed', () => app.quit());
+
+/* ---------- Dados ---------- */
+ipcMain.handle('data:load', async () => {
+  try {
+    if (!fs.existsSync(dataFile())) return null;
+    return JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
+  } catch (e) {
+    // Mantém uma cópia do arquivo corrompido antes de recomeçar
+    try { fs.copyFileSync(dataFile(), dataFile() + '.corrompido-' + Date.now()); } catch {}
+    return null;
+  }
+});
+
+ipcMain.handle('data:save', async (_e, data) => {
+  const tmp = dataFile() + '.tmp';
+  fs.mkdirSync(dataDir(), { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, dataFile());
+  return true;
+});
+
+ipcMain.on('data:saveSync', (e, data) => {
+  try {
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(dataFile() + '.tmp', JSON.stringify(data));
+    fs.renameSync(dataFile() + '.tmp', dataFile());
+    e.returnValue = true;
+  } catch { e.returnValue = false; }
+});
+
+ipcMain.handle('data:folder', async () => { shell.openPath(dataDir()); return dataDir(); });
+
+ipcMain.handle('backup:export', async (_e, json) => {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Exportar backup',
+    defaultPath: path.join(app.getPath('documents'), `vertice-backup-${stamp}.json`),
+    filters: [{ name: 'Backup do Vértice', extensions: ['json'] }],
+  });
+  if (r.canceled || !r.filePath) return false;
+  fs.writeFileSync(r.filePath, json);
+  return true;
+});
+
+ipcMain.handle('backup:import', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Importar backup',
+    properties: ['openFile'],
+    filters: [{ name: 'Backup do Vértice', extensions: ['json'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return fs.readFileSync(r.filePaths[0], 'utf8');
+});
+
+/* ---------- Atalhos ---------- */
+ipcMain.handle('shortcut:open', async (_e, { kind, target }) => {
+  try {
+    if (kind === 'site') { await shell.openExternal(normalizeUrl(target)); return { ok: true }; }
+    const err = await shell.openPath(target);
+    return err ? { ok: false, error: err } : { ok: true };
+  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+});
+
+ipcMain.handle('shortcut:pickApp', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Escolher programa',
+    properties: ['openFile'],
+    defaultPath: process.env.ProgramFiles || undefined,
+    filters: [{ name: 'Programas', extensions: ['exe', 'lnk', 'bat', 'cmd', 'url', 'app'] }, { name: 'Todos os arquivos', extensions: ['*'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = r.filePaths[0];
+  return { path: p, name: prettyName(p), icon: await iconFor(p) };
+});
+
+ipcMain.handle('shortcut:pickFile', async (_e, folder) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: folder ? 'Escolher pasta' : 'Escolher arquivo',
+    properties: [folder ? 'openDirectory' : 'openFile'],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = r.filePaths[0];
+  return { path: p, name: path.basename(p).replace(/\.[^.]+$/, '') || p, icon: await iconFor(p) };
+});
+
+ipcMain.handle('shortcut:pickImage', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Escolher imagem',
+    properties: ['openFile'],
+    filters: [{ name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp', 'ico', 'gif', 'bmp', 'svg'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = r.filePaths[0];
+  if (p.toLowerCase().endsWith('.svg')) {
+    return 'data:image/svg+xml;base64,' + fs.readFileSync(p).toString('base64');
+  }
+  const img = nativeImage.createFromPath(p);
+  if (img.isEmpty()) return null;
+  const { width, height } = img.getSize();
+  const scale = Math.min(1, 256 / Math.max(width, height));
+  return img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }).toDataURL();
+});
+
+ipcMain.handle('shortcut:favicon', async (_e, url) => {
+  try {
+    const u = new URL(normalizeUrl(url));
+    const candidates = [
+      `${u.origin}/apple-touch-icon.png`,
+      `https://www.google.com/s2/favicons?domain=${u.hostname}&sz=128`,
+      `https://icons.duckduckgo.com/ip3/${u.hostname}.ico`,
+    ];
+    for (const c of candidates) {
+      try {
+        const res = await net.fetch(c, { redirect: 'follow' });
+        if (!res.ok) continue;
+        const type = res.headers.get('content-type') || '';
+        if (!type.startsWith('image/')) continue;
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length < 120) continue;
+        const img = nativeImage.createFromBuffer(buf);
+        if (!img.isEmpty() && img.getSize().width >= 32) return img.toDataURL();
+        if (img.isEmpty() && type.includes('icon')) return `data:${type};base64,${buf.toString('base64')}`;
+        if (!img.isEmpty()) return img.toDataURL();
+      } catch {}
+    }
+  } catch {}
+  return null;
+});
+
+ipcMain.handle('shortcut:detect', async () => {
+  const local = process.env.LOCALAPPDATA || '';
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const known = [
+    { name: 'Anki', paths: [path.join(local, 'Programs', 'Anki', 'anki.exe'), path.join(pf, 'Anki', 'anki.exe'), path.join(pf86, 'Anki', 'anki.exe'), '/Applications/Anki.app'] },
+    { name: 'Notion', paths: [path.join(local, 'Programs', 'Notion', 'Notion.exe'), '/Applications/Notion.app'] },
+    { name: 'Obsidian', paths: [path.join(local, 'Programs', 'Obsidian', 'Obsidian.exe'), path.join(local, 'Obsidian', 'Obsidian.exe'), '/Applications/Obsidian.app'] },
+    { name: 'Spotify', paths: [path.join(process.env.APPDATA || '', 'Spotify', 'Spotify.exe'), '/Applications/Spotify.app'] },
+  ];
+  const found = [];
+  for (const k of known) {
+    const p = k.paths.find((x) => x && fs.existsSync(x));
+    if (p) found.push({ name: k.name, path: p, icon: await iconFor(p) });
+  }
+  return found;
+});
+
+ipcMain.handle('shortcut:icon', async (_e, p) => iconFor(p));
+
+/* ---------- PDFs ---------- */
+const crypto = require('crypto');
+const notesDir = () => path.join(dataDir(), 'pdf-anotacoes');
+const backupDir = () => path.join(dataDir(), 'pdf-backups');
+const keyFor = (p) => crypto.createHash('sha1').update(path.resolve(p).toLowerCase()).digest('hex');
+
+ipcMain.handle('pdf:pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Abrir PDF', properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+  if (r.canceled) return [];
+  return r.filePaths.map((p) => ({ path: p, name: path.basename(p).replace(/\.pdf$/i, '') }));
+});
+ipcMain.handle('pdf:read', async (_e, p) => {
+  try { const buf = fs.readFileSync(p); return { ok: true, data: new Uint8Array(buf), mtime: fs.statSync(p).mtimeMs }; }
+  catch (e) { return { ok: false, error: e.code === 'ENOENT' ? 'Arquivo não encontrado. Ele pode ter sido movido ou apagado.' : String(e.message || e) }; }
+});
+ipcMain.handle('pdf:exists', async (_e, p) => fs.existsSync(p));
+ipcMain.handle('pdf:notes:get', async (_e, p) => {
+  try { return JSON.parse(fs.readFileSync(path.join(notesDir(), keyFor(p) + '.json'), 'utf8')); } catch { return null; }
+});
+ipcMain.handle('pdf:notes:set', async (_e, p, notes) => {
+  fs.mkdirSync(notesDir(), { recursive: true });
+  const f = path.join(notesDir(), keyFor(p) + '.json');
+  if (!notes || !notes.length) { try { fs.unlinkSync(f); } catch {} return true; }
+  fs.writeFileSync(f + '.tmp', JSON.stringify(notes)); fs.renameSync(f + '.tmp', f);
+  return true;
+});
+ipcMain.on('pdf:notes:setSync', (e, p, notes) => {
+  try {
+    fs.mkdirSync(notesDir(), { recursive: true });
+    const f = path.join(notesDir(), keyFor(p) + '.json');
+    if (!notes || !notes.length) { try { fs.unlinkSync(f); } catch {} } else fs.writeFileSync(f, JSON.stringify(notes));
+    e.returnValue = true;
+  } catch { e.returnValue = false; }
+});
+// Grava o PDF anotado. mode 'overwrite' guarda antes uma cópia do original.
+ipcMain.handle('pdf:save', async (_e, { path: p, data, mode }) => {
+  try {
+    let target = p;
+    if (mode === 'copy') {
+      const r = await dialog.showSaveDialog(win, { title: 'Salvar cópia anotada', defaultPath: p.replace(/\.pdf$/i, '') + ' (anotado).pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      target = r.filePath;
+    } else {
+      fs.mkdirSync(backupDir(), { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      fs.copyFileSync(p, path.join(backupDir(), `${path.basename(p, '.pdf')} ${stamp}.pdf`));
+    }
+    fs.writeFileSync(target + '.tmp', Buffer.from(data));
+    fs.renameSync(target + '.tmp', target);
+    return { ok: true, path: target };
+  } catch (e) {
+    return { ok: false, error: e.code === 'EBUSY' || e.code === 'EPERM' ? 'O arquivo está aberto em outro programa. Feche-o e tente de novo.' : String(e.message || e) };
+  }
+});
+ipcMain.handle('pdf:reveal', async (_e, p) => { shell.showItemInFolder(p); return true; });
+
+/* ---------- Notícias (PCI Concursos) ---------- */
+const PCI = process.env.VERTICE_PCI_URL || 'https://www.pciconcursos.com.br';
+const REGIONS = ['nacional', 'sudeste', 'sul', 'centrooeste', 'norte', 'nordeste'];
+const decodeEntities = (s) => s
+  .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+  .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&([a-z]+);/gi, (m, n) => ({ aacute: 'á', eacute: 'é', iacute: 'í', oacute: 'ó', uacute: 'ú', atilde: 'ã', otilde: 'õ', acirc: 'â', ecirc: 'ê', ocirc: 'ô', ccedil: 'ç', agrave: 'à', Aacute: 'Á', Eacute: 'É', Iacute: 'Í', Oacute: 'Ó', Uacute: 'Ú', Atilde: 'Ã', Ccedil: 'Ç', ordm: 'º', ordf: 'ª', ndash: '–', mdash: '—' }[n] || m));
+
+async function fetchHtml(url) {
+  const res = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA(), 'Accept-Language': 'pt-BR,pt;q=0.9' } });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const type = (res.headers.get('content-type') || '').toLowerCase();
+  let charset = (type.match(/charset=([\w-]+)/) || [])[1];
+  if (!charset) { const head = buf.subarray(0, 3000).toString('latin1'); charset = (head.match(/charset=["']?([\w-]+)/i) || [])[1]; }
+  charset = (charset || 'utf-8').toLowerCase();
+  try { return new TextDecoder(charset === 'iso-8859-1' ? 'windows-1252' : charset).decode(buf); } catch { return buf.toString('utf8'); }
+}
+
+ipcMain.handle('news:pci', async (_e, region) => {
+  try {
+    const url = `${PCI}/noticias/${REGIONS.includes(region) ? region + '/' : ''}`;
+    const html = await fetchHtml(url);
+    const seen = new Set();
+    const items = [];
+    const host = new URL(PCI).host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`<a\\b[^>]*href=["']((?:https?:\\/\\/${host})?\\/noticias\\/([a-z0-9-]+)\\/?)["'][^>]*>([\\s\\S]*?)<\\/a>`, 'gi');
+    let m;
+    while ((m = re.exec(html))) {
+      const slug = m[2].replace(/-+$/, '');
+      if (REGIONS.includes(slug) || seen.has(slug)) continue;
+      const title = decodeEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      if (title.length < 18) continue;
+      seen.add(slug);
+      items.push({ url: `${PCI}/noticias/${m[2]}`, title });
+      if (items.length >= 120) break;
+    }
+    if (!items.length) return { ok: false, error: 'parse' };
+    return { ok: true, items, fetchedAt: Date.now() };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+});
+
+/* ---------- Atualização automática (GitHub Releases) ---------- */
+const { spawn } = require('child_process');
+const UPDATE_REPO = process.env.VERTICE_UPDATE_REPO || (() => { try { return require('../package.json').vertice.updateRepo; } catch { return ''; } })();
+const UPDATE_API = process.env.VERTICE_UPDATE_API || 'https://api.github.com';
+const updatesEnabled = () => (!!process.env.VERTICE_UPDATE_API || app.isPackaged) && (process.platform === 'win32' || !!process.env.VERTICE_UPDATE_API) && /^[\w.-]+\/[\w.-]+$/.test(UPDATE_REPO) && !UPDATE_REPO.startsWith('OWNER/');
+let update = { state: 'idle', version: null, notes: '', progress: 0, file: null, error: null, checkedAt: 0 };
+const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return app.getVersion(); } })();
+const sendUpdate = () => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update:state', { ...update, current: APP_VERSION }));
+const newer = (a, b) => {
+  const pa = String(a).replace(/^v/, '').split('.').map(Number), pb = String(b).replace(/^v/, '').split('.').map(Number);
+  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false; }
+  return false;
+};
+
+async function checkForUpdate(manual) {
+  if (!updatesEnabled()) { if (manual) { update = { ...update, state: 'disabled' }; sendUpdate(); } return; }
+  if (update.state === 'downloading' || update.state === 'ready') { sendUpdate(); return; }
+  update = { ...update, state: 'checking', error: null }; if (manual) sendUpdate();
+  try {
+    const res = await net.fetch(`${UPDATE_API}/repos/${UPDATE_REPO}/releases/latest`, { headers: { 'User-Agent': 'Vertice-App', Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error(res.status === 404 ? 'Nenhuma versão publicada ainda.' : 'GitHub respondeu ' + res.status);
+    const rel = await res.json();
+    update.checkedAt = Date.now();
+    const asset = (rel.assets || []).find((a) => /^Vertice-Setup-.*\.exe$/i.test(a.name));
+    if (!newer(rel.tag_name, APP_VERSION) || !asset) { update = { ...update, state: 'latest' }; sendUpdate(); return; }
+    update = { ...update, state: 'downloading', version: String(rel.tag_name).replace(/^v/, ''), notes: String(rel.body || '').slice(0, 2000), progress: 0 };
+    sendUpdate();
+    const target = path.join(app.getPath('temp'), asset.name);
+    if (fs.existsSync(target) && fs.statSync(target).size === asset.size) { update = { ...update, state: 'ready', file: target, progress: 1 }; sendUpdate(); return; }
+    const dl = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'Vertice-App' } });
+    if (!dl.ok || !dl.body) throw new Error('Falha ao baixar a atualização.');
+    const tmp = target + '.part';
+    const out = fs.createWriteStream(tmp);
+    const reader = dl.body.getReader();
+    let got = 0, lastSent = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got += value.length;
+      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
+      if (Date.now() - lastSent > 400) { lastSent = Date.now(); update.progress = asset.size ? got / asset.size : 0; sendUpdate(); }
+    }
+    await new Promise((r) => out.end(r));
+    if (asset.size && fs.statSync(tmp).size !== asset.size) { fs.unlinkSync(tmp); throw new Error('Download incompleto. Tentaremos de novo mais tarde.'); }
+    fs.renameSync(tmp, target);
+    update = { ...update, state: 'ready', file: target, progress: 1 };
+    sendUpdate();
+  } catch (e) {
+    update = { ...update, state: 'error', error: String((e && e.message) || e) };
+    sendUpdate();
+  }
+}
+
+ipcMain.handle('update:check', async () => { await checkForUpdate(true); return true; });
+ipcMain.handle('update:get', async () => ({ ...update, current: APP_VERSION, enabled: updatesEnabled() }));
+ipcMain.handle('update:install', async () => {
+  if (update.state !== 'ready' || !update.file || !fs.existsSync(update.file)) return false;
+  // instala em silêncio e reabre o Vértice ao terminar
+  spawn(update.file, ['/S', '--relaunch'], { detached: true, stdio: 'ignore' }).unref();
+  setTimeout(() => app.quit(), 300);
+  return true;
+});
+
+app.whenReady().then(() => {
+  setTimeout(() => checkForUpdate(false), 15000);
+  setInterval(() => checkForUpdate(false), 6 * 3600 * 1000);
+});
+
+/* ---------- Sistema ---------- */
+ipcMain.handle('notify', async (_e, { title, body }) => {
+  if (Notification.isSupported()) {
+    const n = new Notification({ title, body, silent: true, icon: path.join(__dirname, '..', 'build', 'icon.png') });
+    n.on('click', () => { if (win) { win.show(); win.focus(); } });
+    n.show();
+  }
+  if (win && !win.isFocused()) win.flashFrame(true);
+  return true;
+});
+
+ipcMain.handle('external', async (_e, url) => { await shell.openExternal(normalizeUrl(url)); return true; });
+ipcMain.handle('web:clear', async () => {
+  const ses = session.fromPartition(WEB_PARTITION);
+  await ses.clearStorageData();
+  await ses.clearCache();
+  return true;
+});
+
+/* ---------- utilidades ---------- */
+function normalizeUrl(u) {
+  u = String(u || '').trim();
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u;
+  return u;
+}
+function prettyName(p) {
+  const base = path.basename(p).replace(/\.(exe|lnk|app|bat|cmd|url)$/i, '');
+  return base.charAt(0).toUpperCase() + base.slice(1);
+}
+async function iconFor(p) {
+  try {
+    const img = await app.getFileIcon(p, { size: 'large' });
+    if (img && !img.isEmpty()) return img.toDataURL();
+  } catch {}
+  return null;
+}

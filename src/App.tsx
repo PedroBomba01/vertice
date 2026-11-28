@@ -1,0 +1,243 @@
+import { Component, useEffect, type ReactNode } from 'react';
+import { BookOpenCheck, CheckSquare, Pause, Play, Settings2, Home, Globe, FileText, Newspaper } from 'lucide-react';
+import Pdfs from './views/Pdfs';
+import News from './views/News';
+import { useNews, unseenCount } from './lib/news';
+import Browser from './views/Browser';
+import { useWeb } from './lib/web';
+import { useStore, durationOf } from './lib/store';
+import { bridge } from './lib/bridge';
+import { STATIONS } from './lib/audio';
+import { fmtClock } from './lib/util';
+import type { View } from './lib/types';
+import { Logo, Modal } from './components/ui';
+import { useConfirm } from './lib/confirm';
+import { useUpdate } from './lib/update';
+import Dashboard from './views/Dashboard';
+import Edital from './views/Edital';
+import Tasks from './views/Tasks';
+import Focus from './views/Focus';
+import SettingsView from './views/Settings';
+import Welcome from './views/Welcome';
+
+const NAV: { id: View; label: string; icon: any; key: string }[] = [
+  { id: 'inicio', label: 'Início', icon: Home, key: '1' },
+  { id: 'edital', label: 'Edital', icon: BookOpenCheck, key: '2' },
+  { id: 'pdf', label: 'PDFs', icon: FileText, key: '3' },
+  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '4' },
+  { id: 'web', label: 'Navegador', icon: Globe, key: '5' },
+  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '6' },
+];
+
+const MODE_LABEL = { focus: 'Foco', short: 'Pausa curta', long: 'Pausa longa' } as const;
+
+export default function App() {
+  const loaded = useStore((s) => s.loaded);
+  const view = useStore((s) => s.view);
+  const toast = useStore((s) => s.toast);
+  const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
+
+  useEffect(() => {
+    useStore.getState().init();
+    bridge.onDownload((d) => {
+      const s = useStore.getState();
+      if (!d.ok) { s.notify(`O download de ${d.name} não terminou.`); return; }
+      if (d.pdf) { s.openPdfPath(d.path, d.name.replace(/\.pdf$/i, '')); s.notify(`${d.name} salvo em Downloads e aberto no leitor.`); }
+      else s.notify(`${d.name} salvo em Downloads.`);
+    });
+    // mantém a lista de notícias em dia para mostrar quantas são novas
+    const news = () => useNews.getState().fetchRegion('', false, true);
+    const first = setTimeout(news, 4000);
+    const nid = setInterval(news, 30 * 60000);
+    return () => { clearTimeout(first); clearInterval(nid); };
+  }, []);
+  useEffect(() => {
+    const id = setInterval(() => useStore.getState().tick(), 250);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
+    const drop = async (e: DragEvent) => {
+      const files = [...(e.dataTransfer?.files || [])];
+      if (!files.length) return;
+      e.preventDefault();
+      const list: { path: string; name: string }[] = [];
+      for (const f of files) { const p = await bridge.pdfFromDrop(f); if (p) list.push({ path: p, name: f.name.replace(/\.pdf$/i, '') }); }
+      if (!list.length) { useStore.getState().notify('Só arquivos PDF podem ser abertos aqui.'); return; }
+      const s = useStore.getState();
+      const ids = s.addPdfs(list);
+      if (ids.length === 1) s.openPdf(ids[0]); else { s.openPdf(null); s.go('pdf'); s.notify(`${ids.length} PDFs adicionados.`); }
+    };
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    return () => { window.removeEventListener('dragover', over); window.removeEventListener('drop', drop); };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName);
+      if ((e.ctrlKey || e.metaKey) && /^[1-6,]$/.test(e.key)) {
+        e.preventDefault();
+        const st = useStore.getState();
+        const v = e.key === ',' ? 'ajustes' : NAV[Number(e.key) - 1].id;
+        if (v === 'pdf' && st.view === 'pdf') st.openPdf(null); else st.go(v);
+      }
+      if (!typing && e.code === 'Space' && useStore.getState().view === 'foco' && !document.querySelector('.overlay')) {
+        e.preventDefault();
+        (e.target as HTMLElement).blur?.(); // evita que o Espaço também "clique" no botão focado
+        const s = useStore.getState();
+        s.timer.running ? s.pause() : s.start();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  if (!loaded) return <div className="app" />;
+  if (isNew) return <div className={bridge.native ? '' : 'web'}><div className="drag" /><Welcome /></div>;
+
+  return (
+    <div className={`app${bridge.native ? '' : ' web'}`}>
+      <div className="drag" />
+      <Sidebar />
+      <div className="main-wrap">
+        <Guard key={view}>
+        {view === 'pdf' && <Pdfs />}
+        {view === 'noticias' && <News />}
+        {view !== 'web' && view !== 'pdf' && view !== 'noticias' && (
+          <main className="main" key={view}>
+            {view === 'inicio' && <Dashboard />}
+            {view === 'edital' && <Edital />}
+            {view === 'tarefas' && <Tasks />}
+            {view === 'foco' && <Focus />}
+            {view === 'ajustes' && <SettingsView />}
+          </main>
+        )}
+        </Guard>
+        <Browser visible={view === 'web'} />
+      </div>
+      {toast && <div className="toast" role="status">{toast.text}</div>}
+      <ConfirmHost />
+    </div>
+  );
+}
+
+function Sidebar() {
+  const view = useStore((s) => s.view);
+  const go = useStore((s) => s.go);
+  const timer = useStore((s) => s.timer);
+  const settings = useStore((s) => s.data.settings);
+  const subjects = useStore((s) => s.data.subjects);
+  const sound = useStore((s) => s.sound);
+  const custom = useStore((s) => s.data.stations);
+  const { start, pause, stopStation, openPdf } = useStore.getState();
+
+  const total = durationOf(settings, timer.mode);
+  const progress = 1 - timer.remaining / total;
+  const subject = subjects.find((s) => s.id === timer.subjectId);
+  const active = timer.running || timer.startedAt !== null;
+  const station = [...STATIONS, ...custom].find((s) => s.id === sound.stationId);
+  const tabCount = useWeb((s) => s.tabs.length);
+  const newsCount = useNews(unseenCount);
+  const mod = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl ';
+
+  return (
+    <aside className="side">
+      <div className="brand"><Logo /><b>Vértice</b></div>
+      <nav className="nav" aria-label="Seções">
+        {NAV.map((n) => (
+          <button key={n.id} aria-current={view === n.id ? 'page' : undefined} onClick={() => (n.id === 'pdf' && view === 'pdf' ? openPdf(null) : go(n.id))} title={`${n.label} (${mod}${n.key})`}>
+            <n.icon />{n.label}{n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}{n.id === 'noticias' && newsCount > 0 && <kbd className="num news-badge">{newsCount}</kbd>}
+          </button>
+        ))}
+        <div className="nav-sep" />
+        <button aria-current={view === 'ajustes' ? 'page' : undefined} onClick={() => go('ajustes')} title={`Ajustes (${mod},)`}>
+          <Settings2 />Ajustes
+        </button>
+      </nav>
+
+      <div className="side-foot">
+        <UpdateCard />
+        {!bridge.native && (
+          <p className="faint" style={{ fontSize: 11.5, lineHeight: 1.5, margin: '0 10px 4px' }}>
+            Prévia no navegador. Rádios, notícias, sites dentro do app e abrir programas funcionam no app instalado.
+          </p>
+        )}
+        {station && (
+          <div className="now-playing">
+            <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
+            <span style={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <b>{station.name}</b> {sound.status === 'loading' ? 'conectando…' : sound.status === 'error' ? 'sem sinal' : ''}
+            </span>
+            <button className="icon-btn sm" onClick={stopStation} aria-label="Parar rádio"><Pause /></button>
+          </div>
+        )}
+        <div className={`mini${timer.running ? ' live' : ''}${timer.mode !== 'focus' ? ' pause' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Pomodoro">
+          <button style={{ display: 'contents', textAlign: 'left' }} onClick={() => go('foco')} title="Abrir o pomodoro e os sons">
+            <span className="t num">{fmtClock(timer.remaining)}</span>
+            <span className="l">{timer.mode === 'focus' && subject ? subject.name : active ? MODE_LABEL[timer.mode] : 'Pomodoro'}</span>
+          </button>
+          <span className="ctl">
+            <button className="icon-btn" onClick={() => (timer.running ? pause() : start())} aria-label={timer.running ? 'Pausar' : 'Iniciar'}>
+              {timer.running ? <Pause /> : <Play />}
+            </button>
+          </span>
+          {active && <span className="bar"><i style={{ width: `${progress * 100}%` }} /></span>}
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function ConfirmHost() {
+  const a = useConfirm((s) => s.ask);
+  if (!a) return null;
+  const done = (v: boolean) => { useConfirm.setState({ ask: null }); a.resolve(v); };
+  return (
+    <Modal title={a.title} onClose={() => done(false)}
+      footer={<><button className="btn ghost" onClick={() => done(false)}>Cancelar</button><button className={`btn ${a.danger ? 'danger' : 'primary'}`} autoFocus onClick={() => done(true)}>{a.action}</button></>}>
+      {a.text && <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>{a.text}</p>}
+    </Modal>
+  );
+}
+
+// Se uma tela quebrar, o resto do app continua funcionando
+class Guard extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error) { console.error('Erro na tela:', error); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="main"><div className="page">
+        <div className="empty" style={{ paddingTop: 120 }}>
+          <h3>Esta tela encontrou um erro</h3>
+          <p>Seus dados estão salvos. Tente abrir a tela de novo; se o erro continuar, anote o que estava fazendo para corrigirmos.</p>
+          <p className="faint" style={{ fontSize: 12 }}>{String(this.state.error.message || this.state.error).slice(0, 200)}</p>
+          <button className="btn primary" onClick={() => this.setState({ error: null })}>Tentar de novo</button>
+        </div>
+      </div></div>
+    );
+  }
+}
+
+function UpdateCard() {
+  const s = useUpdate((x) => x.s);
+  if (!s || (s.state !== 'ready' && s.state !== 'downloading')) return null;
+  if (s.state === 'downloading') {
+    return (
+      <div className="upd soft">
+        <span>Baixando atualização</span>
+        <span className="bar"><i style={{ width: `${Math.round(s.progress * 100)}%` }} /></span>
+      </div>
+    );
+  }
+  return (
+    <div className="upd">
+      <b>Versão {s.version} pronta</b>
+      <span>O app fecha, atualiza e abre de novo. Seus dados ficam.</span>
+      <button className="btn primary" onClick={() => bridge.updateInstall()}>Reiniciar e atualizar</button>
+    </div>
+  );
+}

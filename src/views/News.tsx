@@ -1,0 +1,110 @@
+import { useEffect, useMemo, useState } from 'react';
+import { AppWindow, CheckCheck, ExternalLink, Newspaper, RotateCw, Search } from 'lucide-react';
+import { useNews, REGIONS, isNew, type NewsItem } from '../lib/news';
+import { useWeb } from '../lib/web';
+import { useStore } from '../lib/store';
+import { bridge } from '../lib/bridge';
+
+const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+export default function News() {
+  const st = useNews();
+  const { region, feeds, status, selected, setRegion, refresh, open, markAllSeen } = st;
+  const [q, setQ] = useState('');
+  useEffect(() => { refresh(); }, []);
+
+  const feed = feeds[region];
+  const items = useMemo(() => {
+    const list = feed?.items || [];
+    if (!q.trim()) return list;
+    const nq = fold(q.trim());
+    return list.filter((i) => fold(i.title).includes(nq));
+  }, [feed, q]);
+  const fresh = items.filter((i) => isNew(st, i.url)).length;
+  const time = feed ? new Date(feed.fetchedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+
+  return (
+    <div className="news">
+      <div className="news-title">
+        <h1>Notícias</h1>
+        <span className="faint">
+          {status === 'web' ? 'Exemplo. No app instalado, a lista vem do PCI Concursos na hora.'
+            : status === 'loading' ? 'Atualizando…'
+            : status === 'error' ? `Sem conexão com o PCI Concursos${time ? `. Última lista das ${time}.` : '.'}`
+            : time ? `PCI Concursos, atualizado às ${time}` : 'PCI Concursos'}
+        </span>
+      </div>
+
+      <div className="news-bar">
+        <div className="seg" role="group" aria-label="Região">
+          {REGIONS.map((r) => <button key={r.id} aria-pressed={region === r.id} onClick={() => setRegion(r.id)}>{r.label}</button>)}
+        </div>
+        <div className="news-search">
+          <Search size={14} />
+          <input placeholder="Filtrar por órgão, cargo ou estado" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <div className="news-actions">
+          {fresh > 0 && <button className="btn ghost" onClick={markAllSeen}><CheckCheck />Marcar como lidas</button>}
+          <button className="icon-btn" onClick={() => refresh(true)} disabled={status === 'loading'} aria-label="Atualizar" title="Atualizar">
+            <RotateCw className={status === 'loading' ? 'spinning' : ''} />
+          </button>
+        </div>
+      </div>
+
+      <div className="news-body">
+        <div className="news-list" role="list">
+          {!feed && status === 'loading' && <div className="news-empty"><span className="spin" /></div>}
+          {!feed && status === 'error' && (
+            <div className="news-empty">
+              <p>Não foi possível carregar as notícias. Confira a internet e tente de novo.</p>
+              <button className="btn" onClick={() => refresh(true)}>Tentar de novo</button>
+            </div>
+          )}
+          {feed && items.length === 0 && <div className="news-empty"><p>Nenhuma notícia com “{q}”.</p></div>}
+          {items.map((i) => {
+            const nw = isNew(st, i.url);
+            const read = st.seen.has(i.url);
+            return (
+              <button key={i.url + i.title} role="listitem" className={`news-item${selected?.url === i.url && selected.title === i.title ? ' on' : ''}${read ? ' read' : ''}`} onClick={() => open(i)}>
+                {nw && <i className="new-dot" aria-label="Nova" />}
+                <span>{i.title}</span>
+              </button>
+            );
+          })}
+        </div>
+        <Article item={selected} />
+      </div>
+    </div>
+  );
+}
+
+function Article({ item }: { item: NewsItem | null }) {
+  if (!item) {
+    return (
+      <div className="news-article empty">
+        <Newspaper size={22} />
+        <p>Escolha uma notícia para ler aqui.</p>
+      </div>
+    );
+  }
+  const asTab = () => { useWeb.getState().open(item.url, { title: item.title }); useStore.getState().go('web'); };
+  return (
+    <div className="news-article">
+      <div className="news-article-bar">
+        <span className="t">{item.title}</span>
+        <button className="icon-btn" onClick={asTab} aria-label="Abrir numa aba do Navegador" title="Abrir numa aba do Navegador"><AppWindow /></button>
+        <button className="icon-btn" onClick={() => bridge.external(item.url)} aria-label="Abrir no navegador padrão" title="Abrir no navegador padrão"><ExternalLink /></button>
+      </div>
+      {bridge.native ? (
+        <div className="news-frame-wrap">
+          {/* @ts-expect-error webview é um elemento do Electron */}
+          <webview key={item.url} className="news-frame" src={item.url} partition="persist:vertice-web" allowpopups="true" />
+        </div>
+      ) : (
+        <div className="news-article empty" style={{ border: 0 }}>
+          <p>Na prévia do navegador a notícia não abre aqui. No app instalado, a página do PCI aparece neste painel.</p>
+        </div>
+      )}
+    </div>
+  );
+}

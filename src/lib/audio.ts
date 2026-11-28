@@ -1,0 +1,197 @@
+import type { Station } from './types';
+
+const soma = (id: string) => [`https://ice2.somafm.com/${id}-128-mp3`, `https://ice1.somafm.com/${id}-128-mp3`, `https://ice4.somafm.com/${id}-128-mp3`];
+
+export const STATIONS: Station[] = [
+  { id: 'fluid', name: 'Fluid', genre: 'Lo-fi e beats', description: 'Hip-hop instrumental, batidas suaves', urls: soma('fluid') },
+  { id: 'groovesalad', name: 'Groove Salad', genre: 'Lo-fi e beats', description: 'Downtempo e grooves relaxados', urls: soma('groovesalad') },
+  { id: 'bossa', name: 'Bossa Beyond', genre: 'Brasileira', description: 'Bossa nova e samba tranquilos', urls: soma('bossa') },
+  { id: 'rsj', name: 'Swiss Jazz', genre: 'Jazz', description: 'Jazz clássico, sem locução', urls: ['https://stream.srg-ssr.ch/m/rsj/mp3_128', 'https://stream.srg-ssr.ch/srgssr/rsj/mp3/128'] },
+  { id: 'sonicuniverse', name: 'Sonic Universe', genre: 'Jazz', description: 'Jazz moderno e experimental', urls: soma('sonicuniverse') },
+  { id: 'rsc', name: 'Swiss Classic', genre: 'Clássica', description: 'Orquestra e música de câmara', urls: ['https://stream.srg-ssr.ch/m/rsc_de/mp3_128', 'https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128'] },
+  { id: 'deepspaceone', name: 'Deep Space One', genre: 'Ambiente', description: 'Ambient profundo e espacial', urls: soma('deepspaceone') },
+  { id: 'dronezone', name: 'Drone Zone', genre: 'Ambiente', description: 'Texturas longas, quase sem ritmo', urls: soma('dronezone') },
+  { id: 'synphaera', name: 'Synphaera', genre: 'Ambiente', description: 'Eletrônico ambiente moderno', urls: soma('synphaera') },
+  { id: 'secretagent', name: 'Secret Agent', genre: 'Lounge', description: 'Trilha de espionagem, lounge', urls: soma('secretagent') },
+];
+
+export type AmbientId = 'chuva' | 'mar' | 'lareira' | 'marrom' | 'rosa' | 'branco';
+export const AMBIENTS: { id: AmbientId; name: string; description: string }[] = [
+  { id: 'chuva', name: 'Chuva', description: 'Chuva constante na janela' },
+  { id: 'mar', name: 'Mar', description: 'Ondas lentas' },
+  { id: 'lareira', name: 'Lareira', description: 'Estalos de madeira' },
+  { id: 'marrom', name: 'Ruído marrom', description: 'Grave e encorpado' },
+  { id: 'rosa', name: 'Ruído rosa', description: 'Equilibrado, bom para foco' },
+  { id: 'branco', name: 'Ruído branco', description: 'Agudo, mascara conversas' },
+];
+
+/* ---------------- rádio ---------------- */
+type RadioStatus = 'idle' | 'loading' | 'playing' | 'error';
+let audio: HTMLAudioElement | null = null;
+let radioListener: (s: RadioStatus) => void = () => {};
+let currentUrls: string[] = [];
+let urlIndex = 0;
+
+export function onRadioStatus(fn: (s: RadioStatus) => void) { radioListener = fn; }
+
+function ensureAudio() {
+  if (audio) return audio;
+  audio = new Audio();
+  audio.preload = 'none';
+  audio.addEventListener('playing', () => radioListener('playing'));
+  audio.addEventListener('waiting', () => radioListener('loading'));
+  audio.addEventListener('error', () => {
+    if (!currentUrls.length) return;
+    urlIndex++;
+    if (urlIndex < currentUrls.length) { audio!.src = currentUrls[urlIndex]; audio!.play().catch(() => {}); }
+    else radioListener('error');
+  });
+  return audio;
+}
+
+export function playRadio(urls: string[], volume: number) {
+  const a = ensureAudio();
+  currentUrls = urls; urlIndex = 0;
+  a.src = urls[0];
+  a.volume = volume;
+  radioListener('loading');
+  a.play().catch(() => {});
+}
+export function stopRadio() {
+  if (!audio) return;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  currentUrls = [];
+  radioListener('idle');
+}
+export function setRadioVolume(v: number) { if (audio) audio.volume = v; }
+
+/* ---------------- ambientes gerados ---------------- */
+let ctx: AudioContext | null = null;
+let master: GainNode | null = null;
+const layers: Partial<Record<AmbientId, { src: AudioBufferSourceNode; gain: GainNode }>> = {};
+const buffers: Partial<Record<AmbientId, AudioBuffer>> = {};
+
+function ac() {
+  if (!ctx) {
+    ctx = new AudioContext();
+    master = ctx.createGain();
+    master.gain.value = 1;
+    master.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+
+function makeBuffer(id: AmbientId): AudioBuffer {
+  const c = ac();
+  const sr = c.sampleRate;
+  const secs = id === 'mar' ? 16 : id === 'lareira' ? 12 : 6;
+  const len = sr * secs;
+  const buf = c.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    // ruído base
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
+    for (let i = 0; i < len; i++) {
+      const w = Math.random() * 2 - 1;
+      if (id === 'branco') d[i] = w * 0.35;
+      else if (id === 'marrom' || id === 'mar' || id === 'lareira') {
+        last = (last + 0.02 * w) / 1.02; d[i] = last * 3.2;
+      } else {
+        b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759;
+        b2 = 0.969 * b2 + w * 0.153852; b3 = 0.8665 * b3 + w * 0.3104856;
+        b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898;
+        d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.09; b6 = w * 0.115926;
+      }
+    }
+    if (id === 'mar') {
+      // ondas: envelope lento, período de 8 s, sem emenda no loop
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const s = Math.sin((Math.PI * t) / 8 + ch * 0.4);
+        d[i] *= 0.25 + 0.95 * Math.pow(Math.abs(s), 2.2);
+      }
+    }
+    if (id === 'chuva') {
+      // gotas: estalos curtos e brilhantes espalhados
+      const drops = secs * 260;
+      for (let k = 0; k < drops; k++) {
+        const at = Math.floor(Math.random() * len);
+        const amp = 0.08 + Math.random() * 0.22;
+        const dur = Math.floor(sr * (0.002 + Math.random() * 0.006));
+        for (let j = 0; j < dur; j++) {
+          const idx = (at + j) % len;
+          d[idx] += (Math.random() * 2 - 1) * amp * Math.exp((-6 * j) / dur);
+        }
+      }
+    }
+    if (id === 'lareira') {
+      for (let i = 0; i < len; i++) d[i] *= 0.55;
+      const cracks = secs * (14 + Math.random() * 6);
+      for (let k = 0; k < cracks; k++) {
+        const at = Math.floor(Math.random() * len);
+        const amp = 0.2 + Math.random() * 0.6;
+        const dur = Math.floor(sr * (0.001 + Math.random() * 0.012));
+        for (let j = 0; j < dur; j++) d[(at + j) % len] += (Math.random() * 2 - 1) * amp * Math.exp((-5 * j) / dur);
+      }
+    }
+    // suaviza a emenda do loop
+    const fade = Math.floor(sr * 0.05);
+    for (let i = 0; i < fade; i++) {
+      const a = i / fade;
+      d[i] = d[i] * a + d[len - fade + i] * (1 - a);
+    }
+  }
+  return buf;
+}
+
+export function setAmbient(id: AmbientId, volume: number) {
+  const c = ac();
+  const existing = layers[id];
+  if (volume <= 0.001) {
+    if (existing) {
+      existing.gain.gain.setTargetAtTime(0, c.currentTime, 0.15);
+      const src = existing.src;
+      setTimeout(() => { try { src.stop(); } catch {} }, 700);
+      delete layers[id];
+    }
+    return;
+  }
+  if (existing) { existing.gain.gain.setTargetAtTime(volume * 0.9, c.currentTime, 0.08); return; }
+  const buf = buffers[id] ?? (buffers[id] = makeBuffer(id));
+  const src = c.createBufferSource();
+  src.buffer = buf; src.loop = true;
+  const gain = c.createGain();
+  gain.gain.value = 0;
+  let node: AudioNode = src;
+  if (id === 'chuva' || id === 'mar') {
+    const f = c.createBiquadFilter();
+    f.type = 'lowpass'; f.frequency.value = id === 'mar' ? 900 : 6500;
+    src.connect(f); node = f;
+  }
+  node.connect(gain); gain.connect(master!);
+  src.start();
+  gain.gain.setTargetAtTime(volume * 0.9, c.currentTime, 0.25);
+  layers[id] = { src, gain };
+}
+
+export function stopAllAmbient() {
+  (Object.keys(layers) as AmbientId[]).forEach((k) => setAmbient(k, 0));
+}
+
+export function chime() {
+  const c = ac();
+  const t = c.currentTime;
+  [[880, 0], [1318.5, 0.18], [1760, 0.36]].forEach(([f, dt]) => {
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0, t + dt);
+    g.gain.linearRampToValueAtTime(0.18, t + dt + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 1.4);
+    o.connect(g); g.connect(c.destination);
+    o.start(t + dt); o.stop(t + dt + 1.5);
+  });
+}

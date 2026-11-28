@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-preview/
+release/
+shots/
+tools/steps.json
