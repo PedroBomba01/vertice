@@ -47,8 +47,14 @@ jobs:
         if: steps.ver.outputs.skip != '1'
         shell: pwsh
         run: |
-          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
-          & "C:\Program Files (x86)\NSIS\makensis.exe" /INPUTCHARSET UTF8 /V2 "/DVERSION=$env:VER" build\installer.nsi
+          # NSIS do próprio projeto electron-builder (hospedado no GitHub, mais estável que o Chocolatey)
+          $mk = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $mk)) {
+            Invoke-WebRequest -Uri "https://github.com/electron-userland/electron-builder-binaries/releases/download/nsis-3.0.4.1/nsis-3.0.4.1.7z" -OutFile nsis.7z
+            7z x nsis.7z -onsis -y | Out-Null
+            $mk = (Get-ChildItem nsis -Recurse -Filter makensis.exe | Where-Object { $_.Directory.Name -ne 'Bin' } | Select-Object -First 1).FullName
+          }
+          & $mk /INPUTCHARSET UTF8 /V2 "/DVERSION=$env:VER" build\installer.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item "release\Vertice-Setup-$env:VER.exe"
 
