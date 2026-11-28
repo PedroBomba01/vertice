@@ -1,18 +1,49 @@
 import type { Station } from './types';
 
-const soma = (id: string) => [`https://ice2.somafm.com/${id}-128-mp3`, `https://ice1.somafm.com/${id}-128-mp3`, `https://ice4.somafm.com/${id}-128-mp3`];
+const soma = (id: string) => [
+  `https://ice4.somafm.com/${id}-128-mp3`,
+  `https://ice2.somafm.com/${id}-128-mp3`,
+  `https://ice6.somafm.com/${id}-128-mp3`,
+  `https://ice5.somafm.com/${id}-128-mp3`,
+  `https://ice1.somafm.com/${id}-128-mp3`,
+];
 
 export const STATIONS: Station[] = [
-  { id: 'fluid', name: 'Fluid', genre: 'Lo-fi e beats', description: 'Hip-hop instrumental, batidas suaves', urls: soma('fluid') },
-  { id: 'groovesalad', name: 'Groove Salad', genre: 'Lo-fi e beats', description: 'Downtempo e grooves relaxados', urls: soma('groovesalad') },
-  { id: 'bossa', name: 'Bossa Beyond', genre: 'Brasileira', description: 'Bossa nova e samba tranquilos', urls: soma('bossa') },
-  { id: 'rsj', name: 'Swiss Jazz', genre: 'Jazz', description: 'Jazz clássico, sem locução', urls: ['https://stream.srg-ssr.ch/m/rsj/mp3_128', 'https://stream.srg-ssr.ch/srgssr/rsj/mp3/128'] },
-  { id: 'sonicuniverse', name: 'Sonic Universe', genre: 'Jazz', description: 'Jazz moderno e experimental', urls: soma('sonicuniverse') },
-  { id: 'rsc', name: 'Swiss Classic', genre: 'Clássica', description: 'Orquestra e música de câmara', urls: ['https://stream.srg-ssr.ch/m/rsc_de/mp3_128', 'https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128'] },
-  { id: 'deepspaceone', name: 'Deep Space One', genre: 'Ambiente', description: 'Ambient profundo e espacial', urls: soma('deepspaceone') },
-  { id: 'dronezone', name: 'Drone Zone', genre: 'Ambiente', description: 'Texturas longas, quase sem ritmo', urls: soma('dronezone') },
-  { id: 'synphaera', name: 'Synphaera', genre: 'Ambiente', description: 'Eletrônico ambiente moderno', urls: soma('synphaera') },
-  { id: 'secretagent', name: 'Secret Agent', genre: 'Lounge', description: 'Trilha de espionagem, lounge', urls: soma('secretagent') },
+  {
+    id: 'rsc',
+    name: 'Swiss Classic',
+    genre: 'Clássica',
+    description: 'Orquestra e música de câmara',
+    urls: ['https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128', 'https://stream.srg-ssr.ch/m/rsc_de/mp3_128'],
+  },
+  {
+    id: 'classiqueplus',
+    name: 'France Musique Classique',
+    genre: 'Clássica',
+    description: 'Grandes obras clássicas, sem locução',
+    urls: ['https://icecast.radiofrance.fr/francemusiqueclassiqueplus-midfi.mp3', 'https://icecast.radiofrance.fr/francemusiqueclassiqueplus-hifi.aac'],
+  },
+  {
+    id: 'peacefulpiano',
+    name: 'Peaceful Piano',
+    genre: 'Clássica',
+    description: 'Piano clássico suave para leitura e foco',
+    urls: ['https://peacefulpiano.stream.publicradio.org/peacefulpiano.mp3', 'https://cms.stream.publicradio.org/cms.mp3'],
+  },
+  {
+    id: 'rsj',
+    name: 'Swiss Jazz',
+    genre: 'Jazz',
+    description: 'Jazz clássico, sem locução',
+    urls: ['https://stream.srg-ssr.ch/srgssr/rsj/mp3/128', 'https://stream.srg-ssr.ch/m/rsj/mp3_128'],
+  },
+  {
+    id: 'sonicuniverse',
+    name: 'Sonic Universe',
+    genre: 'Jazz',
+    description: 'Jazz moderno e experimental',
+    urls: soma('sonicuniverse'),
+  },
 ];
 
 export type AmbientId = 'chuva' | 'mar' | 'lareira' | 'marrom' | 'rosa' | 'branco';
@@ -34,18 +65,26 @@ let urlIndex = 0;
 
 export function onRadioStatus(fn: (s: RadioStatus) => void) { radioListener = fn; }
 
+function tryNextUrl() {
+  if (!audio || !currentUrls.length) return;
+  urlIndex++;
+  if (urlIndex < currentUrls.length) {
+    audio.src = currentUrls[urlIndex];
+    audio.play().catch(() => tryNextUrl());
+  } else {
+    radioListener('error');
+  }
+}
+
 function ensureAudio() {
   if (audio) return audio;
   audio = new Audio();
   audio.preload = 'none';
+  (audio as any).referrerPolicy = 'no-referrer';
+  audio.setAttribute('referrerpolicy', 'no-referrer');
   audio.addEventListener('playing', () => radioListener('playing'));
   audio.addEventListener('waiting', () => radioListener('loading'));
-  audio.addEventListener('error', () => {
-    if (!currentUrls.length) return;
-    urlIndex++;
-    if (urlIndex < currentUrls.length) { audio!.src = currentUrls[urlIndex]; audio!.play().catch(() => {}); }
-    else radioListener('error');
-  });
+  audio.addEventListener('error', () => tryNextUrl());
   return audio;
 }
 
@@ -55,7 +94,7 @@ export function playRadio(urls: string[], volume: number) {
   a.src = urls[0];
   a.volume = volume;
   radioListener('loading');
-  a.play().catch(() => {});
+  a.play().catch(() => tryNextUrl());
 }
 export function stopRadio() {
   if (!audio) return;

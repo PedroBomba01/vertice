@@ -39,7 +39,7 @@ export default function App() {
 
   useEffect(() => {
     useStore.getState().init();
-    bridge.onDownload((d) => {
+    const offDownload = bridge.onDownload((d) => {
       const s = useStore.getState();
       if (!d.ok) { s.notify(`O download de ${d.name} não terminou.`); return; }
       if (d.pdf) { s.openPdfPath(d.path, d.name.replace(/\.pdf$/i, '')); s.notify(`${d.name} salvo em Downloads e aberto no leitor.`); }
@@ -49,7 +49,7 @@ export default function App() {
     const news = () => useNews.getState().fetchRegion('', false, true);
     const first = setTimeout(news, 4000);
     const nid = setInterval(news, 30 * 60000);
-    return () => { clearTimeout(first); clearInterval(nid); };
+    return () => { offDownload?.(); clearTimeout(first); clearInterval(nid); };
   }, []);
   useEffect(() => {
     const id = setInterval(() => useStore.getState().tick(), 250);

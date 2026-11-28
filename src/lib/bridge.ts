@@ -10,7 +10,7 @@ export interface Bridge {
   load(): Promise<any | null>;
   save(data: any): Promise<boolean>;
   saveSync(data: any): boolean;
-  onDownload(fn: (p: { ok: boolean; path: string; name: string; pdf: boolean }) => void): void;
+  onDownload(fn: (p: { ok: boolean; path: string; name: string; pdf: boolean }) => void): (() => void) | void;
   openDataFolder(): Promise<string>;
   exportBackup(json: string): Promise<boolean>;
   importBackup(): Promise<string | null>;
@@ -20,6 +20,7 @@ export interface Bridge {
   pickImage(): Promise<string | null>;
   favicon(url: string): Promise<string | null>;
   detectApps(): Promise<Found[]>;
+  iconFor?(p: string): Promise<string | null>;
   notify(title: string, body: string): Promise<boolean>;
   external(url: string): Promise<boolean>;
   pdfPick(): Promise<{ path: string; name: string }[]>;
@@ -35,10 +36,10 @@ export interface Bridge {
   updateCheck(): Promise<boolean>;
   updateGet(): Promise<UpdateState>;
   updateInstall(): Promise<boolean>;
-  onUpdate(fn: (s: UpdateState) => void): void;
+  onUpdate(fn: (s: UpdateState) => void): (() => void) | void;
   clearWebData(): Promise<boolean>;
-  onWebOpen(fn: (p: { url: string; background: boolean }) => void): void;
-  onWebKey(fn: (k: string) => void): void;
+  onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
+  onWebKey(fn: (k: string) => void): (() => void) | void;
 }
 
 const w = window as any;
@@ -71,7 +72,7 @@ const web: Bridge = {
   async load() { try { const s = localStorage.getItem(KEY); return s ? JSON.parse(s) : null; } catch { return null; } },
   async save(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} return true; },
   saveSync(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} return true; },
-  onDownload() {},
+  onDownload() { return () => {}; },
   async openDataFolder() { return 'localStorage'; },
   async exportBackup(json) {
     const a = document.createElement('a');
@@ -92,6 +93,7 @@ const web: Bridge = {
     try { const u = new URL(/^https?:/i.test(url) ? url : 'https://' + url); return `https://www.google.com/s2/favicons?domain=${u.hostname}&sz=128`; } catch { return null; }
   },
   async detectApps() { return []; },
+  async iconFor() { return null; },
   async notify(title, body) {
     try {
       if ('Notification' in window) {
@@ -106,7 +108,7 @@ const web: Bridge = {
   async updateCheck() { return false; },
   async updateGet() { return { state: 'disabled', version: null, notes: '', progress: 0, error: null, current: 'prévia', enabled: false, checkedAt: 0 }; },
   async updateInstall() { return false; },
-  onUpdate() {},
+  onUpdate() { return () => {}; },
   async newsPci() { return { ok: false, error: 'web' }; },
   async pdfPick() {
     const f = await pickLocalFile('application/pdf,.pdf');
@@ -125,8 +127,8 @@ const web: Bridge = {
   async pdfSave() { return { ok: false, error: 'Na prévia não dá para gravar arquivos. No app instalado, as marcações vão para o PDF.' }; },
   async pdfReveal() { return false; },
   async pdfFromDrop(f) { return f.name.toLowerCase().endsWith('.pdf') ? keepFile(f) : null; },
-  onWebOpen() {},
-  onWebKey() {},
+  onWebOpen() { return () => {}; },
+  onWebKey() { return () => {}; },
 };
 
 export const bridge: Bridge = w.vertice

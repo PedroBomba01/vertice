@@ -69,6 +69,7 @@ const CHROME_UA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
 const WEB_PARTITION = 'persist:vertice-web';
 
 app.whenReady().then(() => {
+  session.defaultSession.setUserAgent(CHROME_UA());
   const ses = session.fromPartition(WEB_PARTITION);
   ses.setUserAgent(CHROME_UA());
   ses.setSpellCheckerLanguages(['pt-BR']);
@@ -231,7 +232,12 @@ ipcMain.handle('backup:import', async () => {
 /* ---------- Atalhos ---------- */
 ipcMain.handle('shortcut:open', async (_e, { kind, target }) => {
   try {
-    if (kind === 'site') { await shell.openExternal(normalizeUrl(target)); return { ok: true }; }
+    if (kind === 'site') {
+      const u = normalizeUrl(target);
+      if (!/^https?:/i.test(u)) return { ok: false, error: 'Endereço inválido.' };
+      await shell.openExternal(u);
+      return { ok: true };
+    }
     const err = await shell.openPath(target);
     return err ? { ok: false, error: err } : { ok: true };
   } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
@@ -503,7 +509,11 @@ ipcMain.handle('notify', async (_e, { title, body }) => {
   return true;
 });
 
-ipcMain.handle('external', async (_e, url) => { await shell.openExternal(normalizeUrl(url)); return true; });
+ipcMain.handle('external', async (_e, url) => {
+  const u = normalizeUrl(url);
+  if (/^(https?|mailto|tel):/i.test(u)) await shell.openExternal(u);
+  return true;
+});
 ipcMain.handle('web:clear', async () => {
   const ses = session.fromPartition(WEB_PARTITION);
   await ses.clearStorageData();

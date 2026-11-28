@@ -113,18 +113,24 @@ function Reader({ doc }: { doc: PdfDoc }) {
   const viewports = useRef(new Map<number, PageViewport>());
   const texts = useRef(new Map<number, string>());
   const loaded = useRef(false);
+  const loadGen = useRef(0);
   const menu = useMenu();
   const latest = useRef<{ notes: Note[]; dirty: boolean; page: number }>({ notes: [], dirty: false, page: doc.lastPage || 1 });
 
   /* carregar */
   const load = useCallback(async () => {
+    const gen = ++loadGen.current;
     setError(''); setPdf(null); loaded.current = false; lastQ.current = '';
+    viewports.current.clear(); texts.current.clear();
     const r = await bridge.pdfRead(doc.path);
+    if (gen !== loadGen.current) return;
     if (!r.ok) { setError(r.error); return; }
     bytes.current = r.data;
     try {
       const p = await loadPdf(r.data.slice());
+      if (gen !== loadGen.current) { (p as any)?.loadingTask?.destroy?.(); return; }
       const first = (await p.getPage(1)).getViewport({ scale: 1 });
+      if (gen !== loadGen.current) return;
       setSizes(Array.from({ length: p.numPages }, () => ({ w: first.width, h: first.height })));
       setPdf(p);
       updatePdf(doc.id, { pages: p.numPages });
@@ -132,20 +138,26 @@ function Reader({ doc }: { doc: PdfDoc }) {
       (async () => {
         const all: Size[] = [];
         for (let i = 1; i <= p.numPages; i++) {
-          const vp = (await p.getPage(i)).getViewport({ scale: 1 });
-          all.push({ w: vp.width, h: vp.height });
-          if (i % 40 === 0 || i === p.numPages) { const snap = [...all]; setSizes((prev) => prev.map((s, k) => snap[k] || s)); }
+          if (gen !== loadGen.current) return;
+          try {
+            const vp = (await p.getPage(i)).getViewport({ scale: 1 });
+            if (gen !== loadGen.current) return;
+            all.push({ w: vp.width, h: vp.height });
+            if (i % 40 === 0 || i === p.numPages) { const snap = [...all]; setSizes((prev) => prev.map((s, k) => snap[k] || s)); }
+          } catch { return; }
         }
       })();
       const saved = await bridge.pdfNotesGet(doc.path);
+      if (gen !== loadGen.current) return;
       setNotes(Array.isArray(saved) ? saved : []);
       hist.current = { past: [], future: [] };
       loaded.current = true;
     } catch (e: any) {
+      if (gen !== loadGen.current) return;
       setError(e?.name === 'PasswordException' ? 'Este PDF tem senha. Abra-o num leitor que aceite senha e salve uma cópia sem proteção.' : 'Não foi possível abrir este arquivo como PDF.');
     }
-  }, [doc.path]);
-  useEffect(() => { load(); }, [load]);
+  }, [doc.id, doc.path]);
+  useEffect(() => { load(); return () => { loadGen.current++; }; }, [load]);
   useEffect(() => () => { (pdf as any)?.loadingTask?.destroy?.(); }, [pdf]);
 
   /* largura disponível */
@@ -160,23 +172,23 @@ function Reader({ doc }: { doc: PdfDoc }) {
   const scale = zoom === 'fit' ? Math.max(0.3, Math.min(3, (stageW - 80) / maxW)) : zoom;
   const tops = useMemo(() => { const t: number[] = []; let y = 24; for (const s of sizes) { t.push(y); y += s.h * scale + GAP; } t.push(y); return t; }, [sizes, scale]);
 
-  const goTo = (n: number, smooth = false) => {
+  const goTo = useCallback((n: number, smooth = false) => {
     n = Math.max(1, Math.min(sizes.length, n));
     stage.current?.scrollTo({ top: tops[n - 1] - 12, behavior: smooth ? 'smooth' : 'auto' });
-  };
+  }, [sizes.length, tops]);
 
   // volta para a última página lida
   const restored = useRef(false);
   useEffect(() => {
     if (pdf && sizes.length && !restored.current) { restored.current = true; requestAnimationFrame(() => goTo(doc.lastPage || 1)); }
-  }, [pdf, sizes.length]);
+  }, [pdf, sizes.length, doc.lastPage, goTo]);
 
   // mantém a página atual ao mudar o zoom
   const prevScale = useRef(scale);
   useLayoutEffect(() => {
     if (prevScale.current !== scale && restored.current) goTo(page);
     prevScale.current = scale;
-  }, [scale]);
+  }, [scale, page, goTo]);
 
   const onScroll = () => {
     const el = stage.current; if (!el || !tops.length) return;
@@ -185,34 +197,75 @@ function Reader({ doc }: { doc: PdfDoc }) {
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (tops[mid] <= y) lo = mid; else hi = mid - 1; }
     if (lo + 1 !== page) setPage(lo + 1);
   };
-  useEffect(() => { if (restored.current) { const t = setTimeout(() => updatePdf(doc.id, { lastPage: page }), 600); return () => clearTimeout(t); } }, [page]);
+  useEffect(() => { if (restored.current) { const t = setTimeout(() => updatePdf(doc.id, { lastPage: page }), 600); return () => clearTimeout(t); } }, [page, doc.id]);
 
   /* anotações: histórico e gravação */
-  const commit = (next: Note[]) => {
-    hist.current.past.push(notes); hist.current.future = [];
-    if (hist.current.past.length > 200) hist.current.past.shift();
-    setNotes(next);
-  };
-  const undo = () => { const h = hist.current; if (!h.past.length) return; h.future.push(notes); setNotes(h.past.pop()!); };
-  const redo = () => { const h = hist.current; if (!h.future.length) return; h.past.push(notes); setNotes(h.future.pop()!); };
+  const applyMutation = useCallback((fn: (cur: Note[]) => Note[]) => {
+    setNotes((cur) => {
+      const next = fn(cur);
+      if (next === cur) return cur;
+      hist.current.past.push(cur);
+      hist.current.future = [];
+      if (hist.current.past.length > 200) hist.current.past.shift();
+      return next;
+    });
+  }, []);
+
+  const handleAddNote = useCallback((n: Note) => applyMutation((cur) => [...cur, n]), [applyMutation]);
+  const handleRemoveNote = useCallback((id: string) => applyMutation((cur) => cur.filter((x) => x.id !== id)), [applyMutation]);
+  const handleUpdateNote = useCallback((id: string, p: Partial<Note>) => applyMutation((cur) => cur.map((x) => (x.id === id ? ({ ...x, ...p } as Note) : x))), [applyMutation]);
+
+  const undo = useCallback(() => {
+    const h = hist.current;
+    if (!h.past.length) return;
+    setNotes((cur) => {
+      const prev = h.past.pop();
+      if (!prev) return cur;
+      h.future.push(cur);
+      return prev;
+    });
+  }, []);
+
+  const redo = useCallback(() => {
+    const h = hist.current;
+    if (!h.future.length) return;
+    setNotes((cur) => {
+      const next = h.future.pop();
+      if (!next) return cur;
+      h.past.push(cur);
+      return next;
+    });
+  }, []);
+
+  // Agrupa anotações por página para não re-renderizar todas as páginas a cada traço
+  const notesByPage = useMemo(() => {
+    const map = new Map<number, Note[]>();
+    for (const n of notes) {
+      const list = map.get(n.page);
+      if (list) list.push(n);
+      else map.set(n.page, [n]);
+    }
+    return map;
+  }, [notes]);
+
   useEffect(() => {
     if (!loaded.current) return;
     latest.current.notes = notes; latest.current.dirty = true;
     const t = setTimeout(() => { bridge.pdfNotesSet(doc.path, notes); updatePdf(doc.id, { notes: notes.length }); latest.current.dirty = false; }, 400);
     return () => clearTimeout(t);
-  }, [notes]);
+  }, [notes, doc.id, doc.path]);
   useEffect(() => { latest.current.page = page; }, [page]);
   // ao sair do leitor, grava o que ainda estava pendente
   useEffect(() => {
     const flush = () => { const l = latest.current; if (l.dirty) { bridge.pdfNotesSetSync(doc.path, l.notes); l.dirty = false; } };
     window.addEventListener('beforeunload', flush);
     return () => window.removeEventListener('beforeunload', flush);
-  }, []);
+  }, [doc.path]);
   useEffect(() => () => {
     const l = latest.current;
     if (l.dirty) { bridge.pdfNotesSet(doc.path, l.notes); updatePdf(doc.id, { notes: l.notes.length }); }
     if (restored.current) updatePdf(doc.id, { lastPage: l.page });
-  }, []);
+  }, [doc.id, doc.path]);
 
   /* marca-texto a partir da seleção */
   const onMouseUp = () => {
@@ -238,9 +291,13 @@ function Reader({ doc }: { doc: PdfDoc }) {
     }
     if (!byPage.size) return;
     const add: Note[] = [...byPage.entries()].map(([n, rs]) => ({ id: uid(), type: 'hl', page: n, rects: mergeRects(rs), color: hlColor }));
-    commit([...notes, ...add]);
+    applyMutation((cur) => [...cur, ...add]);
     sel.removeAllRanges();
   };
+
+  const setZoomSaved = useCallback((z: number | 'fit') => { setZoom(z); try { localStorage.setItem('vertice-pdf-zoom', String(z)); } catch {} }, []);
+  const zoomBy = useCallback((f: number) => setZoomSaved(Math.round(Math.max(0.4, Math.min(4, scale * f)) * 100) / 100), [scale, setZoomSaved]);
+  const onWheel = (e: React.WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.08 : 1 / 1.08); } };
 
   /* atalhos de teclado */
   useEffect(() => {
@@ -260,11 +317,7 @@ function Reader({ doc }: { doc: PdfDoc }) {
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  });
-
-  const setZoomSaved = (z: number | 'fit') => { setZoom(z); try { localStorage.setItem('vertice-pdf-zoom', String(z)); } catch {} };
-  const zoomBy = (f: number) => setZoomSaved(Math.round(Math.max(0.4, Math.min(4, scale * f)) * 100) / 100);
-  const onWheel = (e: React.WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.08 : 1 / 1.08); } };
+  }, [undo, redo, zoomBy, setZoomSaved]);
 
   /* busca */
   const runSearch = async (q: string) => {
@@ -376,16 +429,20 @@ function Reader({ doc }: { doc: PdfDoc }) {
           <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => openPdf(null)}>Voltar para PDFs</button></div>
         ) : !pdf ? <div className="pdf-error"><span className="spin" /></div> : (
           <div className="pdf-pages" style={{ height: tops[tops.length - 1] + 24 }}>
-            {sizes.map((s, i) => (
-              <PdfPage key={i} n={i + 1} pdf={pdf} size={s} scale={scale} top={tops[i]}
-                notes={notes} tool={tool} penColor={penColor} penW={penW} hlColor={hlColor} query={search.hits.includes(i + 1) ? search.q : ''}
-                editing={editing} setEditing={setEditing}
-                viewports={viewports.current}
-                onAdd={(n) => commit([...notes, n])}
-                onRemove={(id) => commit(notes.filter((x) => x.id !== id))}
-                onUpdate={(id, p) => setNotes((list) => list.map((x) => (x.id === id ? ({ ...x, ...p } as Note) : x)))}
-              />
-            ))}
+            {sizes.map((s, i) => {
+              const pNotes = notesByPage.get(i + 1) || EMPTY_NOTES;
+              const pageEditing = editing && pNotes.some((n) => n.id === editing) ? editing : null;
+              return (
+                <PdfPage key={i} n={i + 1} pdf={pdf} size={s} scale={scale} top={tops[i]}
+                  pageNotes={pNotes} tool={tool} penColor={penColor} penW={penW} hlColor={hlColor} query={search.hits.includes(i + 1) ? search.q : ''}
+                  editing={pageEditing} setEditing={setEditing}
+                  viewports={viewports.current}
+                  onAdd={handleAddNote}
+                  onRemove={handleRemoveNote}
+                  onUpdate={handleUpdateNote}
+                />
+              );
+            })}
           </div>
         )}
       </div>
@@ -394,6 +451,7 @@ function Reader({ doc }: { doc: PdfDoc }) {
   );
 }
 const lastQ = { current: '' };
+const EMPTY_NOTES: Note[] = [];
 
 function PageInput({ page, total, onGo }: { page: number; total: number; onGo: (n: number) => void }) {
   const [v, setV] = useState(String(page));
@@ -412,14 +470,14 @@ function PageInput({ page, total, onGo }: { page: number; total: number; onGo: (
 
 interface PageProps {
   n: number; pdf: PDFDocumentProxy; size: Size; scale: number; top: number;
-  notes: Note[]; tool: Tool; penColor: string; penW: number; hlColor: string; query: string;
+  pageNotes: Note[]; tool: Tool; penColor: string; penW: number; hlColor: string; query: string;
   editing: string | null; setEditing: (id: string | null) => void;
   viewports: Map<number, PageViewport>;
   onAdd: (n: Note) => void; onRemove: (id: string) => void; onUpdate: (id: string, p: Partial<Note>) => void;
 }
 
 const PdfPage = memo(function PdfPage(props: PageProps) {
-  const { n, pdf, size, scale, top, tool, query } = props;
+  const { n, pdf, size, scale, top, tool, query, pageNotes: mine } = props;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const textDiv = useRef<HTMLDivElement>(null);
@@ -462,11 +520,10 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
       if (!cancelled) markHits(textDiv.current, query);
     })();
     return () => { cancelled = true; task?.cancel?.(); tl?.cancel?.(); };
-  }, [near, scale]);
+  }, [near, scale, pdf, n]);
 
   useEffect(() => { if (textDiv.current) markHits(textDiv.current, query); }, [query]);
 
-  const mine = props.notes.filter((x) => x.page === n);
   const toV = (x: number, y: number) => (vp ? vp.convertToViewportPoint(x, y) : [0, 0]);
 
   /* caneta e marcador */
@@ -537,7 +594,7 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
         return isEd ? (
           <textarea key={x.id} className="pdf-text editing" style={style} autoFocus defaultValue={x.text} rows={Math.max(1, x.text.split('\n').length)}
             onInput={(e) => { const t = e.target as HTMLTextAreaElement; t.rows = Math.max(1, t.value.split('\n').length); t.style.width = '0px'; t.style.width = `${t.scrollWidth + 4}px`; }}
-            onBlur={(e) => { const v = e.target.value; if (!v.trim()) props.onRemove(x.id); else props.onUpdate(x.id, { text: v }); props.setEditing(null); }}
+            onBlur={(e) => { const v = e.target.value; if (!v.trim()) props.onRemove(x.id); else if (v !== x.text) props.onUpdate(x.id, { text: v }); props.setEditing(null); }}
             onKeyDown={(e) => { if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur(); e.stopPropagation(); }} />
         ) : (
           <div key={x.id} className={`pdf-text${tool === 'eraser' ? ' erasable' : ''}`} style={style}

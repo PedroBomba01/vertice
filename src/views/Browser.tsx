@@ -27,8 +27,9 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   // popups dos sites e atalhos de teclado vindos de dentro do webview
   useEffect(() => {
-    bridge.onWebOpen(({ url, background }) => { useWeb.getState().open(url, { background }); useStore.getState().go('web'); });
-    bridge.onWebKey((k) => handleKey(k));
+    const offOpen = bridge.onWebOpen(({ url, background }) => { useWeb.getState().open(url, { background }); useStore.getState().go('web'); });
+    const offKey = bridge.onWebKey((k) => handleKey(k));
+    return () => { offOpen?.(); offKey?.(); };
   }, []);
 
   useEffect(() => {

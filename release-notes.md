@@ -1,1 +1,5 @@
-Primeira versão com atualização automática. A partir desta, o Vértice avisa quando houver versão nova e se atualiza sozinho.
+- Rádios: adicionadas duas novas estações de música clássica (France Musique Classique e Peaceful Piano), corrigida a conexão dos streams e removidas as categorias Lo-fi e beats, Brasileira, Ambiente e Lounge.
+- Correção do navegador interno aparecendo por trás de outras telas (como Edital) ao trocar de seção com uma aba aberta.
+- Correção na contagem de minutos do Pomodoro quando a duração é alterada ou o ciclo é pausado e retomado.
+- Melhoria de desempenho no leitor de PDFs grandes (marcações, rolagem e histórico de desfazer em caixas de texto).
+- Otimização de uso de processador com o cronômetro parado e limpeza de vínculos ao excluir uma matéria.

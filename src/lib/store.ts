@@ -135,10 +135,10 @@ export const useStore = create<State>((set, get) => {
 
   // Converte o tempo de foco decorrido em sessão registrada
   const commitFocus = () => {
-    const { timer, data } = get();
+    const { timer } = get();
     if (timer.mode !== 'focus' || !timer.startedAt) return;
-    const remaining = timer.running && timer.endsAt ? Math.max(0, timer.endsAt - Date.now()) : timer.remaining;
-    const elapsed = durationOf(data.settings, 'focus') - remaining;
+    const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - Date.now())) : 0;
+    const elapsed = timer.accrued + activeRun;
     const minutes = Math.round(elapsed / 60000);
     if (minutes >= 1) {
       mut((d) => ({ ...d, sessions: [...d.sessions, { id: uid(), subjectId: timer.subjectId, start: timer.startedAt!, minutes }] }));
@@ -183,8 +183,7 @@ export const useStore = create<State>((set, get) => {
           mut((x) => ({ ...x, shortcuts, seeded: true }));
         } else if (d.shortcuts.some((s) => s.kind === 'app' && !s.icon)) {
           // atualiza ícones de programas
-          const w = window as any;
-          const shortcuts = await Promise.all(d.shortcuts.map(async (s) => s.kind !== 'site' && !s.icon ? { ...s, icon: await w.vertice.iconFor(s.target) } : s));
+          const shortcuts = await Promise.all(d.shortcuts.map(async (s) => s.kind !== 'site' && !s.icon && bridge.iconFor ? { ...s, icon: await bridge.iconFor(s.target) } : s));
           mut((x) => ({ ...x, shortcuts }));
         }
       }
@@ -215,8 +214,16 @@ export const useStore = create<State>((set, get) => {
     },
     updateSubject(id, patch) { mapSubject(id, (s) => ({ ...s, ...patch })); },
     removeSubject(id) {
-      mut((d) => ({ ...d, subjects: d.subjects.filter((s) => s.id !== id), tasks: d.tasks.map((t) => (t.subjectId === id ? { ...t, subjectId: undefined } : t)) }));
-      set({ subjectId: get().data.subjects[0]?.id ?? null });
+      mut((d) => ({
+        ...d,
+        subjects: d.subjects.filter((s) => s.id !== id),
+        tasks: d.tasks.map((t) => (t.subjectId === id ? { ...t, subjectId: undefined } : t)),
+        pdfs: (d.pdfs || []).map((p) => (p.subjectId === id ? { ...p, subjectId: undefined } : p)),
+      }));
+      set((s) => ({
+        subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
+        timer: s.timer.subjectId === id ? { ...s.timer, subjectId: undefined } : s.timer,
+      }));
     },
     moveSubject(id, dir) {
       mut((d) => {
@@ -383,12 +390,16 @@ export const useStore = create<State>((set, get) => {
     start() {
       const { timer } = get();
       if (timer.running) return;
-      set({ timer: { ...timer, running: true, endsAt: Date.now() + timer.remaining, startedAt: timer.startedAt ?? Date.now() } });
+      const now = Date.now();
+      set({ timer: { ...timer, running: true, endsAt: now + timer.remaining, startedAt: timer.startedAt ?? now } });
     },
     pause() {
       const { timer } = get();
       if (!timer.running || !timer.endsAt) return;
-      set({ timer: { ...timer, running: false, endsAt: null, remaining: Math.max(0, timer.endsAt - Date.now()) } });
+      const now = Date.now();
+      const rem = Math.max(0, timer.endsAt - now);
+      const added = Math.max(0, timer.remaining - rem);
+      set({ timer: { ...timer, running: false, endsAt: null, remaining: rem, accrued: timer.accrued + added } });
     },
     reset() {
       commitFocus();
@@ -403,15 +414,20 @@ export const useStore = create<State>((set, get) => {
     },
     setTimerSubject(id) { set((s) => ({ timer: { ...s.timer, subjectId: id } })); },
     tick() {
-      const now = Date.now();
       const { timer, data } = get();
-      if (!timer.running || !timer.endsAt) { set({ now }); return; }
+      if (!timer.running || !timer.endsAt) return;
+      const now = Date.now();
       const remaining = timer.endsAt - now;
-      if (remaining > 0) { set({ now, timer: { ...timer, remaining } }); return; }
+      if (remaining > 0) {
+        const added = Math.max(0, timer.remaining - remaining);
+        set({ now, timer: { ...timer, remaining, accrued: timer.accrued + added } });
+        return;
+      }
 
       // terminou
       const s = data.settings;
-      set({ timer: { ...timer, remaining: 0 } });
+      const finalAdded = Math.max(0, timer.remaining);
+      set({ timer: { ...timer, remaining: 0, endsAt: null, running: false, accrued: timer.accrued + finalAdded } });
       commitFocus();
       const wasFocus = timer.mode === 'focus';
       const completed = wasFocus ? timer.completed + 1 : timer.mode === 'long' ? 0 : timer.completed;
@@ -453,8 +469,8 @@ export const useStore = create<State>((set, get) => {
 });
 
 // Mantém o tempo de foco contado mesmo se o usuário trocar de modo no meio
-export const focusElapsedMs = (t: Timer, s: Settings) => {
+export const focusElapsedMs = (t: Timer) => {
   if (t.mode !== 'focus' || !t.startedAt) return 0;
-  return durationOf(s, 'focus') - t.remaining;
+  return t.accrued;
 };
 export { durationOf };
