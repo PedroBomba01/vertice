@@ -131,11 +131,10 @@ function Sidebar() {
   const subjects = useStore((s) => s.data.subjects);
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
-  const { start, pause, stopStation, openPdf } = useStore.getState();
+  const { start, pause, stopStation, openPdf, setTimerSubject } = useStore.getState();
 
   const total = durationOf(settings, timer.mode);
   const progress = 1 - timer.remaining / total;
-  const subject = subjects.find((s) => s.id === timer.subjectId);
   const active = timer.running || timer.startedAt !== null;
   const station = [...STATIONS, ...custom].find((s) => s.id === sound.stationId);
   const tabCount = useWeb((s) => s.tabs.length);
@@ -176,7 +175,7 @@ function Sidebar() {
         <div className={`mini${timer.running ? ' live' : ''}${timer.mode !== 'focus' ? ' pause' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Pomodoro">
           <button style={{ display: 'contents', textAlign: 'left' }} onClick={() => go('foco')} title="Abrir o pomodoro e os sons">
             <span className="t num">{fmtClock(timer.remaining)}</span>
-            <span className="l">{timer.mode === 'focus' && subject ? subject.name : active ? MODE_LABEL[timer.mode] : 'Pomodoro'}</span>
+            <span className="l">{active ? MODE_LABEL[timer.mode] : 'Pomodoro'}</span>
           </button>
           <span className="ctl">
             <button className="icon-btn" onClick={() => (timer.running ? pause() : start())} aria-label={timer.running ? 'Pausar' : 'Iniciar'}>
@@ -184,6 +183,17 @@ function Sidebar() {
             </button>
           </span>
           {active && <span className="bar"><i style={{ width: `${progress * 100}%` }} /></span>}
+          <select
+            className="field mini-subj"
+            value={timer.subjectId || ''}
+            onChange={(e) => setTimerSubject(e.target.value || undefined)}
+            aria-label="Matéria estudada"
+          >
+            <option value="">Sem matéria</option>
+            {subjects.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </select>
         </div>
       </div>
     </aside>

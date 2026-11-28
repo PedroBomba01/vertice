@@ -84,6 +84,7 @@ export interface Data {
   settings: Settings;
   questionLogs?: QuestionLog[];
   pdfs?: PdfDoc[];
+  editalPdfId?: string;
   seeded?: boolean;
   welcomed?: boolean;
 }

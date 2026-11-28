@@ -405,26 +405,82 @@ async function fetchHtml(url) {
   try { return new TextDecoder(charset === 'iso-8859-1' ? 'windows-1252' : charset).decode(buf); } catch { return buf.toString('utf8'); }
 }
 
+const pciDates = new Map();
+function collectPciDates(html) {
+  const parts = html.split(/<h2[^>]*class=["']principal["'][^>]*>/i);
+  for (let i = 1; i < parts.length; i++) {
+    const end = parts[i].indexOf('</h2>');
+    if (end < 0) continue;
+    const d = parts[i].slice(0, end).trim();
+    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(d)) continue;
+    const body = parts[i].slice(end + 5);
+    for (const m of body.matchAll(/href=["'](?:https?:\/\/[^"']+)?\/noticias\/([a-z0-9-]+)\/?["']/gi)) {
+      const slug = m[1].replace(/-+$/, '');
+      if (!pciDates.has(slug)) pciDates.set(slug, d);
+    }
+  }
+}
+
 ipcMain.handle('news:pci', async (_e, region) => {
   try {
     const url = `${PCI}/noticias/${REGIONS.includes(region) ? region + '/' : ''}`;
     const html = await fetchHtml(url);
+    collectPciDates(html);
+    if (REGIONS.includes(region) && pciDates.size < 400) {
+      await Promise.all(['', '1', '2', '3', '4', '5'].map(async (p) => {
+        try { collectPciDates(await fetchHtml(`${PCI}/noticias/${p}`)); } catch {}
+      }));
+    }
+
+    const icons = new Map();
+    const iconUrls = [...html.matchAll(/href=["']((?:https?:\/\/[^"']*)?\/icons\?[^"']+)["']/gi)].map((m) => m[1]);
+    await Promise.all(iconUrls.map(async (u) => {
+      try {
+        const full = u.startsWith('http') ? u : `${PCI}${u}`;
+        const css = await fetchHtml(full.replace(/&amp;/g, '&'));
+        for (const m of css.matchAll(/\.n(\d+)\s*\{\s*background-image:\s*url\(['"]?([^'")]+)['"]?\)/gi)) {
+          icons.set(m[1], m[2]);
+        }
+      } catch {}
+    }));
+
     const seen = new Set();
     const items = [];
     const host = new URL(PCI).host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`<a\\b[^>]*href=["']((?:https?:\\/\\/${host})?\\/noticias\\/([a-z0-9-]+)\\/?)["'][^>]*>([\\s\\S]*?)<\\/a>`, 'gi');
+    const re = new RegExp(`<a\\b([^>]*)href=["']((?:https?:\\/\\/${host})?\\/noticias\\/([a-z0-9-]+)\\/?)["']([^>]*)>([\\s\\S]*?)<\\/a>`, 'gi');
     let m;
     while ((m = re.exec(html))) {
-      const slug = m[2].replace(/-+$/, '');
+      const slug = m[3].replace(/-+$/, '');
       if (REGIONS.includes(slug) || seen.has(slug)) continue;
-      const title = decodeEntities(m[3].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+      const attrs = m[1] + ' ' + m[4];
+      const inner = m[5];
+      const title = decodeEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
       if (title.length < 18) continue;
+      const idMatch = attrs.match(/\bn(\d+)\b/);
+      const imgMatch = inner.match(/\b(?:data-src|src)=["'](https?:\/\/[^"']+)["']/i);
+      const image = (idMatch && icons.get(idMatch[1])) || (imgMatch && imgMatch[1]) || undefined;
       seen.add(slug);
-      items.push({ url: `${PCI}/noticias/${m[2]}`, title });
+      items.push({ url: `${PCI}/noticias/${m[3]}`, slug, title, date: pciDates.get(slug), image });
       if (items.length >= 120) break;
     }
     if (!items.length) return { ok: false, error: 'parse' };
-    return { ok: true, items, fetchedAt: Date.now() };
+
+    const missing = items.filter((i) => !i.date).slice(0, 12);
+    if (missing.length) {
+      await Promise.all(missing.map(async (it) => {
+        try {
+          const art = await fetchHtml(it.url);
+          const iso = art.match(/<abbr[^>]*class=["']published["'][^>]*title=["'](\d{4})-(\d{2})-(\d{2})/i);
+          if (iso) {
+            const d = `${iso[3]}/${iso[2]}/${iso[1]}`;
+            pciDates.set(it.slug, d);
+            it.date = d;
+          }
+        } catch {}
+      }));
+    }
+
+    return { ok: true, items: items.map(({ slug, ...rest }) => rest), fetchedAt: Date.now() };
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }

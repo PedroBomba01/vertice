@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import { BookOpenCheck, FileText, GripVertical, IndentDecrease, IndentIncrease, MoreHorizontal, Plus, Search, Trash2, Upload, ArrowUp, ArrowDown, Palette, StickyNote } from 'lucide-react';
+import { BookOpenCheck, FileText, FolderOpen, GripVertical, IndentDecrease, IndentIncrease, MoreHorizontal, Paperclip, Plus, Search, Trash2, Upload, ArrowUp, ArrowDown, Palette, StickyNote } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { bridge } from '../lib/bridge';
 import type { Ink, Subject, Topic } from '../lib/types';
 import { INKS, fmtMinutes, parseEdital, pct, subjectStats } from '../lib/util';
 import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
@@ -9,11 +10,52 @@ import { ask } from '../lib/confirm';
 export default function Edital() {
   const subjects = useStore((s) => s.data.subjects);
   const sessions = useStore((s) => s.data.sessions);
+  const pdfs = useStore((s) => s.data.pdfs);
+  const editalPdfId = useStore((s) => s.data.editalPdfId);
   const selectedId = useStore((s) => s.subjectId);
-  const { selectSubject } = useStore.getState();
+  const { selectSubject, addPdfs, openPdf, setEditalPdf, notify } = useStore.getState();
   const [modal, setModal] = useState<null | 'new' | 'import' | { edit: Subject }>(null);
+  const docMenu = useMenu();
 
   const subject = subjects.find((s) => s.id === selectedId) ?? subjects[0];
+  const editalPdf = (pdfs || []).find((p) => p.id === editalPdfId) ?? null;
+
+  const pickEditalPdf = async () => {
+    const list = await bridge.pdfPick();
+    if (!list.length) return;
+    const ids = addPdfs([list[0]]);
+    if (ids[0]) {
+      setEditalPdf(ids[0]);
+      notify(`Edital anexado: ${list[0].name}.`);
+    }
+  };
+
+  const openEditalDocMenu = (e: React.MouseEvent) => {
+    if (!editalPdf) return;
+    docMenu.open(e, [
+      { label: 'Abrir edital no leitor', icon: <FileText />, onClick: () => openPdf(editalPdf.id) },
+      ...(bridge.native ? [{ label: 'Mostrar na pasta', icon: <FolderOpen />, onClick: () => bridge.pdfReveal(editalPdf.path) }] : []),
+      { label: 'Trocar PDF do edital', icon: <Paperclip />, onClick: pickEditalPdf },
+      'sep',
+      { label: 'Desanexar edital', icon: <Trash2 />, danger: true, onClick: () => { setEditalPdf(undefined); notify('Edital desanexado.'); } },
+    ]);
+  };
+
+  const editalDocControl = editalPdf ? (
+    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+      <button className="btn" onClick={() => openPdf(editalPdf.id)} onContextMenu={openEditalDocMenu} title={`Abrir ${editalPdf.name}`}>
+        <FileText />
+        <span style={{ maxWidth: 190, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{editalPdf.name}</span>
+      </button>
+      <button className="icon-btn" onClick={openEditalDocMenu} aria-label="Opções do edital anexado" title="Opções do edital anexado">
+        <MoreHorizontal />
+      </button>
+    </div>
+  ) : (
+    <button className="btn" onClick={pickEditalPdf} title="Anexar o PDF do último edital para abrir rapidamente aqui">
+      <Paperclip />Anexar PDF do edital
+    </button>
+  );
 
   const totals = useMemo(() => {
     let wDone = 0, wAll = 0, done = 0, all = 0;
@@ -27,15 +69,20 @@ export default function Edital() {
   if (!subjects.length) {
     return (
       <div className="page">
-        <div className="page-head"><div><h1>Edital</h1><p>O edital verticalizado, matéria por matéria.</p></div></div>
+        <div className="page-head">
+          <div><h1>Edital</h1><p>O edital verticalizado, matéria por matéria.</p></div>
+          <div className="actions">{editalDocControl}</div>
+        </div>
         <Empty icon={<BookOpenCheck size={20} />} title="Monte seu edital" text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro e o Vértice separa matérias e tópicos.">
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button className="btn primary" onClick={() => setModal('import')}><Upload />Colar edital</button>
             <button className="btn" onClick={() => setModal('new')}><Plus />Nova matéria</button>
+            {!editalPdf && <button className="btn" onClick={pickEditalPdf}><Paperclip />Anexar PDF do edital</button>}
           </div>
         </Empty>
         {modal === 'new' && <SubjectModal onClose={() => setModal(null)} />}
         {modal === 'import' && <ImportModal onClose={() => setModal(null)} />}
+        {docMenu.node}
       </div>
     );
   }
@@ -45,6 +92,7 @@ export default function Edital() {
       <div className="page-head">
         <div><h1>Edital</h1><p>{subjects.length} matérias, {totals.all} tópicos.</p></div>
         <div className="actions">
+          {editalDocControl}
           <button className="btn" onClick={() => setModal('import')}><Upload />Colar edital</button>
           <button className="btn primary" onClick={() => setModal('new')}><Plus />Nova matéria</button>
         </div>
@@ -74,6 +122,7 @@ export default function Edital() {
       {modal === 'new' && <SubjectModal onClose={() => setModal(null)} />}
       {modal === 'import' && <ImportModal onClose={() => setModal(null)} defaultSubject={subject?.id} />}
       {modal && typeof modal === 'object' && <SubjectModal subject={modal.edit} onClose={() => setModal(null)} />}
+      {docMenu.node}
     </div>
   );
 }
@@ -128,7 +177,6 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         </div>
         <div className="subj-stats">
           <div><b className="num">{st.done}/{st.total}</b><span>tópicos estudados</span></div>
-          <div><b className="num">{st.rev}</b><span>revisões feitas</span></div>
           <div><b className="num">{st.qT ? `${pct(st.qR, st.qT)}%` : '–'}</b><span>{st.qT ? `de ${st.qT} questões` : 'questões'}</span></div>
           <div><b className="num">{minutes ? fmtMinutes(minutes) : '–'}</b><span>de foco</span></div>
           <div><b className="num">{subject.weight}</b><span>peso</span></div>
@@ -149,7 +197,6 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         <div className="topics-head" role="row">
           <span />
           <span>Tópico</span>
-          <span>Revisões</span>
           <span className="r">Acertos / questões</span>
           <span className="r">%</span>
           <span />
@@ -180,11 +227,6 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                   <Mark ink={subject.ink} soft progress={t.done ? 1 : 0}>{t.title}</Mark>
                 )}
                 {t.notes && <button className="note-dot" title="Tem anotação" onClick={() => setNotes(t)} aria-label="Ver anotação" />}
-              </div>
-              <div className="revs" role="group" aria-label="Revisões">
-                {[1, 2, 3].map((n) => (
-                  <button key={n} className={`rev${t.revisions >= n ? ' on' : ''}`} onClick={() => updateTopic(subject.id, t.id, { revisions: t.revisions >= n ? n - 1 : n })} aria-pressed={t.revisions >= n} title={`${n}ª revisão`}>R{n}</button>
-                ))}
               </div>
               <div className="qs">
                 <NumberCell value={t.qRight} label="Acertos" onChange={(v) => updateTopic(subject.id, t.id, { qRight: v })} />

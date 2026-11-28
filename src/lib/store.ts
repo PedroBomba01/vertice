@@ -78,6 +78,7 @@ interface State {
   openPdfPath(path: string, name?: string): void;
   updatePdf(id: string, p: Partial<PdfDoc>): void;
   removePdf(id: string): void;
+  setEditalPdf(id?: string): void;
 
   // ajustes
   updateSettings(p: Partial<Settings>): void;
@@ -344,9 +345,10 @@ export const useStore = create<State>((set, get) => {
     },
     updatePdf(id, p) { mut((d) => ({ ...d, pdfs: (d.pdfs || []).map((x) => (x.id === id ? { ...x, ...p } : x)) })); },
     removePdf(id) {
-      mut((d) => ({ ...d, pdfs: (d.pdfs || []).filter((x) => x.id !== id) }));
+      mut((d) => ({ ...d, pdfs: (d.pdfs || []).filter((x) => x.id !== id), editalPdfId: d.editalPdfId === id ? undefined : d.editalPdfId }));
       if (get().pdfOpen === id) set({ pdfOpen: null });
     },
+    setEditalPdf(id) { mut((d) => ({ ...d, editalPdfId: id })); },
 
     undoLog(id) {
       const l = (get().data.questionLogs || []).find((x) => x.id === id);

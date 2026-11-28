@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AppWindow, CheckCheck, ExternalLink, Newspaper, RotateCw, Search } from 'lucide-react';
-import { useNews, REGIONS, isNew, type NewsItem } from '../lib/news';
+import { useNews, REGIONS, isNew, todayBr, type NewsItem } from '../lib/news';
 import { useWeb } from '../lib/web';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
@@ -22,6 +22,7 @@ export default function News() {
   }, [feed, q]);
   const fresh = items.filter((i) => isNew(st, i.url)).length;
   const time = feed ? new Date(feed.fetchedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+  const today = todayBr();
 
   return (
     <div className="news">
@@ -64,10 +65,17 @@ export default function News() {
           {items.map((i) => {
             const nw = isNew(st, i.url);
             const read = st.seen.has(i.url);
+            const isToday = i.date === today;
             return (
               <button key={i.url + i.title} role="listitem" className={`news-item${selected?.url === i.url && selected.title === i.title ? ' on' : ''}${read ? ' read' : ''}`} onClick={() => open(i)}>
                 {nw && <i className="new-dot" aria-label="Nova" />}
-                <span>{i.title}</span>
+                <div className="news-thumb">
+                  {i.image ? <img src={i.image} alt="" loading="lazy" /> : <Newspaper size={16} />}
+                </div>
+                <div className="news-item-body">
+                  <span className="news-item-title">{i.title}</span>
+                  {i.date && <span className={`news-date num${isToday ? ' today' : ''}`}>{i.date}</span>}
+                </div>
               </button>
             );
           })}

@@ -1,3 +1,7 @@
+- Notícias: a lista agora exibe a foto/brasão da instituição e a data de publicação (destacada em verde quando publicada hoje).
+- Edital: agora é possível deixar o PDF do último edital anexado no topo da tela para abri-lo rapidamente no leitor interno.
+- Pomodoro: adicionada seleção rápida da matéria estudada diretamente dentro do card do Pomodoro na barra lateral.
+- Edital: removida a coluna e a contagem de revisões (R1, R2, R3), deixando mais espaço para o título dos tópicos.
 - Rádios: adicionadas duas novas estações de música clássica (France Musique Classique e Peaceful Piano), corrigida a conexão dos streams e removidas as categorias Lo-fi e beats, Brasileira, Ambiente e Lounge.
 - Correção do navegador interno aparecendo por trás de outras telas (como Edital) ao trocar de seção com uma aba aberta.
 - Correção na contagem de minutos do Pomodoro quando a duração é alterada ou o ciclo é pausado e retomado.

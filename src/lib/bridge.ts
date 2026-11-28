@@ -32,7 +32,7 @@ export interface Bridge {
   pdfSave(o: { path: string; data: Uint8Array; mode: 'overwrite' | 'copy' }): Promise<{ ok: boolean; path?: string; error?: string; canceled?: boolean }>;
   pdfReveal(p: string): Promise<boolean>;
   pdfFromDrop(f: File): Promise<string | null>;
-  newsPci(region: string): Promise<{ ok: true; items: { url: string; title: string }[]; fetchedAt: number } | { ok: false; error: string }>;
+  newsPci(region: string): Promise<{ ok: true; items: { url: string; title: string; date?: string; image?: string }[]; fetchedAt: number } | { ok: false; error: string }>;
   updateCheck(): Promise<boolean>;
   updateGet(): Promise<UpdateState>;
   updateInstall(): Promise<boolean>;
