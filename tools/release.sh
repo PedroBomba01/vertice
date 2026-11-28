@@ -11,6 +11,5 @@ rm -rf release
 WINEDEBUG=-all npx electron-builder --win dir --x64
 (cd build && LANG=C.UTF-8 LC_ALL=C.UTF-8 makensis -V2 -DVERSION="$VER" installer.nsi)
 echo "Instalador: release/Vertice-Setup-$VER.exe"
-if [[ "$REPO" != OWNER/* ]]; then
-  gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --repo "$REPO" --title "Vértice $VER" --notes "${1:-Melhorias e correções.}"
-fi
+# A publicação acontece no GitHub Actions: suba a versão no package.json,
+# escreva release-notes.md e envie para a main.

@@ -1,9 +1,12 @@
 name: Publicar versão
 
-# Ao enviar uma tag vX.Y.Z, gera o instalador no Windows e publica no Releases.
+# Quando a versão do package.json muda na main, gera o instalador no Windows
+# e publica no Releases (a tag vX.Y.Z é criada aqui mesmo).
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['package.json', '.github/workflows/release.yml']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -19,23 +22,29 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Instalar dependências
-        run: npm ci
-
       - name: Conferir versão
+        id: ver
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(node -p "require('./package.json').version")
-          if [ "v$VER" != "${GITHUB_REF_NAME}" ]; then echo "package.json ($VER) não bate com a tag ${GITHUB_REF_NAME}"; exit 1; fi
           echo "VER=$VER" >> $GITHUB_ENV
+          if gh release view "v$VER" >/dev/null 2>&1; then echo "v$VER já publicada"; echo "skip=1" >> $GITHUB_OUTPUT; fi
+
+      - name: Instalar dependências
+        if: steps.ver.outputs.skip != '1'
+        run: npm ci
 
       - name: Compilar
+        if: steps.ver.outputs.skip != '1'
         run: |
           npx tsc --noEmit
           npx vite build
           npx electron-builder --win dir --x64 --publish never
 
       - name: Gerar instalador
+        if: steps.ver.outputs.skip != '1'
         shell: pwsh
         run: |
           if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
@@ -44,10 +53,11 @@ jobs:
           Get-Item "release\Vertice-Setup-$env:VER.exe"
 
       - name: Publicar
+        if: steps.ver.outputs.skip != '1'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES="${{ github.event.head_commit.message }}"
+          NOTES="Melhorias e correções."
           [ -f release-notes.md ] && NOTES=$(cat release-notes.md)
-          gh release create "$GITHUB_REF_NAME" "release/Vertice-Setup-$VER.exe" --title "Vértice $VER" --notes "$NOTES"
+          gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "$NOTES"
