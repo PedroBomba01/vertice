@@ -1,0 +1,53 @@
+name: Publicar versão
+
+# Ao enviar uma tag vX.Y.Z, gera o instalador no Windows e publica no Releases.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Conferir versão
+        shell: bash
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          if [ "v$VER" != "${GITHUB_REF_NAME}" ]; then echo "package.json ($VER) não bate com a tag ${GITHUB_REF_NAME}"; exit 1; fi
+          echo "VER=$VER" >> $GITHUB_ENV
+
+      - name: Compilar
+        run: |
+          npx tsc --noEmit
+          npx vite build
+          npx electron-builder --win dir --x64 --publish never
+
+      - name: Gerar instalador
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /INPUTCHARSET UTF8 /V2 "/DVERSION=$env:VER" build\installer.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "release\Vertice-Setup-$env:VER.exe"
+
+      - name: Publicar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="${{ github.event.head_commit.message }}"
+          [ -f release-notes.md ] && NOTES=$(cat release-notes.md)
+          gh release create "$GITHUB_REF_NAME" "release/Vertice-Setup-$VER.exe" --title "Vértice $VER" --notes "$NOTES"
