@@ -52,6 +52,15 @@ export default function SettingsView() {
         <section className="set-group">
           <h2 className="sec">Você</h2>
           <p>Aparece na saudação e na contagem regressiva do Início.</p>
+          <div className="set-row">
+            <div><div className="t">Aparência</div><div className="d">Alterne entre o fundo escuro e o modo claro de leitura.</div></div>
+            <div className="c">
+              <div className="seg" role="group" aria-label="Aparência">
+                <button aria-pressed={(s.theme || 'dark') === 'dark'} onClick={() => set({ theme: 'dark' })}>Escuro</button>
+                <button aria-pressed={s.theme === 'light'} onClick={() => set({ theme: 'light' })}>Claro</button>
+              </div>
+            </div>
+          </div>
           <div className="set-row"><div><div className="t">Seu nome</div></div><div className="c"><input className="field" value={s.name} onChange={(e) => set({ name: e.target.value })} placeholder="Como quer ser chamado" /></div></div>
           <div className="set-row"><div><div className="t">Concurso ou prova</div></div><div className="c"><input className="field" value={s.exam} onChange={(e) => set({ exam: e.target.value })} placeholder="Ex.: Analista do TRF" /></div></div>
           <div className="set-row"><div><div className="t">Data da prova</div><div className="d">Mostra quantos dias faltam.</div></div><div className="c"><input type="date" className="field" value={s.examDate || ''} onChange={(e) => set({ examDate: e.target.value || undefined })} /></div></div>

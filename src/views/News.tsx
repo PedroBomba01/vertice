@@ -15,7 +15,11 @@ export default function News() {
 
   const feed = feeds[region];
   const items = useMemo(() => {
-    const list = feed?.items || [];
+    const dateVal = (d?: string) => {
+      const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || '');
+      return m ? Number(m[3] + m[2] + m[1]) : 0;
+    };
+    const list = [...(feed?.items || [])].sort((a, b) => dateVal(b.date) - dateVal(a.date));
     if (!q.trim()) return list;
     const nq = fold(q.trim());
     return list.filter((i) => fold(i.title).includes(nq));

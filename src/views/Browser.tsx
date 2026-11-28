@@ -194,7 +194,7 @@ function LogPanel({ source, onClose }: { source?: string; onClose: () => void })
   return (
     <aside className="log-panel" style={subject ? inkVar(subject.ink) : undefined} aria-label="Registrar questões">
       <header><h3>Registrar questões</h3><button className="icon-btn sm" onClick={onClose} aria-label="Fechar"><X /></button></header>
-      {subjects.length === 0 ? <p className="muted" style={{ fontSize: 13 }}>Crie as matérias no Edital para registrar questões.</p> : (
+      {subjects.length === 0 ? <p className="muted" style={{ fontSize: 13 }}>Crie as matérias em Matérias para registrar questões.</p> : (
         <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="log-form">
           <div>
             <label className="label" htmlFor="lg-s">Matéria</label>

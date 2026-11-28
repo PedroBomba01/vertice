@@ -1,5 +1,5 @@
 import { Component, useEffect, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Pause, Play, Settings2, Home, Globe, FileText, Newspaper } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, Moon, Pause, Play, Settings2, Sun, Home, Globe, FileText, Newspaper } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import News from './views/News';
 import { useNews, unseenCount } from './lib/news';
@@ -22,7 +22,7 @@ import Welcome from './views/Welcome';
 
 const NAV: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
-  { id: 'edital', label: 'Edital', icon: BookOpenCheck, key: '2' },
+  { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
   { id: 'pdf', label: 'PDFs', icon: FileText, key: '3' },
   { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '4' },
   { id: 'web', label: 'Navegador', icon: Globe, key: '5' },
@@ -35,7 +35,22 @@ export default function App() {
   const loaded = useStore((s) => s.loaded);
   const view = useStore((s) => s.view);
   const toast = useStore((s) => s.toast);
+  const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const prev = root.dataset.theme;
+    if (prev && prev !== theme) {
+      root.classList.add('theme-transition');
+    }
+    root.dataset.theme = theme;
+    bridge.setTheme?.(theme);
+    if (prev && prev !== theme) {
+      const t = setTimeout(() => root.classList.remove('theme-transition'), 360);
+      return () => clearTimeout(t);
+    }
+  }, [theme]);
 
   useEffect(() => {
     useStore.getState().init();
@@ -131,7 +146,7 @@ function Sidebar() {
   const subjects = useStore((s) => s.data.subjects);
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
-  const { start, pause, stopStation, openPdf, setTimerSubject } = useStore.getState();
+  const { start, pause, stopStation, openPdf, setTimerSubject, updateSettings } = useStore.getState();
 
   const total = durationOf(settings, timer.mode);
   const progress = 1 - timer.remaining / total;
@@ -140,10 +155,22 @@ function Sidebar() {
   const tabCount = useWeb((s) => s.tabs.length);
   const newsCount = useNews(unseenCount);
   const mod = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl ';
+  const isLight = settings.theme === 'light';
 
   return (
     <aside className="side">
-      <div className="brand"><Logo /><b>Vértice</b></div>
+      <div className="brand">
+        <Logo />
+        <b>Vértice</b>
+        <button
+          className="icon-btn sm theme-toggle"
+          onClick={() => updateSettings({ theme: isLight ? 'dark' : 'light' })}
+          aria-label={isLight ? 'Ativar modo escuro' : 'Ativar modo claro'}
+          title={isLight ? 'Mudar para modo escuro' : 'Mudar para modo claro'}
+        >
+          {isLight ? <Moon /> : <Sun />}
+        </button>
+      </div>
       <nav className="nav" aria-label="Seções">
         {NAV.map((n) => (
           <button key={n.id} aria-current={view === n.id ? 'page' : undefined} onClick={() => (n.id === 'pdf' && view === 'pdf' ? openPdf(null) : go(n.id))} title={`${n.label} (${mod}${n.key})`}>

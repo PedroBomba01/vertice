@@ -1,6 +1,52 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+
+let localUrlPromise = null;
+function getLocalAppUrl() {
+  if (localUrlPromise) return localUrlPromise;
+  localUrlPromise = new Promise((resolve) => {
+    const distDir = path.join(__dirname, '..', 'dist');
+    const mime = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.mjs': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.ico': 'image/x-icon',
+      '.woff': 'font/woff',
+      '.woff2': 'font/woff2',
+      '.ttf': 'font/ttf',
+      '.pdf': 'application/pdf',
+    };
+    const srv = http.createServer((req, res) => {
+      try {
+        const u = new URL(req.url || '/', 'http://localhost');
+        let rel = decodeURIComponent(u.pathname);
+        if (rel === '/' || rel === '') rel = '/index.html';
+        const safe = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
+        let fp = path.join(distDir, safe);
+        if (!fp.startsWith(distDir) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) {
+          fp = path.join(distDir, 'index.html');
+        }
+        const ext = path.extname(fp).toLowerCase();
+        res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream' });
+        fs.createReadStream(fp).pipe(res);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      resolve(`http://localhost:${addr.port}`);
+    });
+  });
+  return localUrlPromise;
+}
 
 const isDev = !!process.env.VITE_DEV_URL;
 const dataDir = () => app.getPath('userData');
@@ -52,10 +98,22 @@ function createWindow() {
   win.on('close', keepBounds);
 
   if (isDev) win.loadURL(process.env.VITE_DEV_URL);
-  else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  else getLocalAppUrl().then((u) => { if (win && !win.isDestroyed()) win.loadURL(u); });
 
-  // Links abertos pelo app vão para o navegador padrão
+  // Links abertos pelo app vão para o navegador padrão, exceto o popup de login do Google/Firebase
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\/([a-z0-9-]+\.firebaseapp\.com\/__\/auth\/|accounts\.google\.com\/)/i.test(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          title: 'Entrar com Google',
+          icon: path.join(__dirname, '..', 'build', 'icon.png'),
+        },
+      };
+    }
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
@@ -175,6 +233,20 @@ else {
   });
 }
 app.on('window-all-closed', () => app.quit());
+
+ipcMain.handle('theme:set', (_e, theme) => {
+  if (!win || win.isDestroyed()) return false;
+  try {
+    const light = theme === 'light';
+    win.setTitleBarOverlay?.({
+      color: light ? '#f6f7f9' : '#000000',
+      symbolColor: light ? '#4b5563' : '#8f8f8f',
+      height: 38,
+    });
+    win.setBackgroundColor?.(light ? '#f6f7f9' : '#000000');
+  } catch {}
+  return true;
+});
 
 /* ---------- Dados ---------- */
 ipcMain.handle('data:load', async () => {
@@ -479,6 +551,12 @@ ipcMain.handle('news:pci', async (_e, region) => {
         } catch {}
       }));
     }
+
+    const dateNum = (d) => {
+      const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || '');
+      return m ? Number(m[3] + m[2] + m[1]) : 0;
+    };
+    items.sort((a, b) => dateNum(b.date) - dateNum(a.date));
 
     return { ok: true, items: items.map(({ slug, ...rest }) => rest), fetchedAt: Date.now() };
   } catch (e) {

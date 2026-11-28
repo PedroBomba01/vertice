@@ -1,7 +1,7 @@
 {
   "name": "vertice",
-  "version": "1.0.6",
-  "description": "V\u00e9rtice \u2014 estudos",
+  "version": "1.1.4",
+  "description": "Vértice — estudos",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,7 @@
     "dist": "vite build && electron-builder --win nsis --x64"
   },
   "keywords": [],
-  "author": "V\u00e9rtice",
+  "author": "Vértice",
   "license": "ISC",
   "devDependencies": {
     "@types/react": "^19.3.3",
@@ -30,12 +30,14 @@
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
   },
-  "dependencies": {},
-  "productName": "V\u00e9rtice",
+  "dependencies": {
+    "firebase": "^13.4.0"
+  },
+  "productName": "Vértice",
   "type": "module",
   "build": {
     "appId": "app.vertice.estudos",
-    "productName": "V\u00e9rtice",
+    "productName": "Vértice",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -65,7 +67,7 @@
       "perMachine": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "V\u00e9rtice",
+      "shortcutName": "Vértice",
       "artifactName": "Vertice-Setup-${version}.exe",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico"

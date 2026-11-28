@@ -57,10 +57,13 @@ interface State {
   importEdital(blocks: { subject?: string; topics: { title: string; level: number }[] }[], fallbackSubjectId?: string): number;
 
   // tarefas
-  addTask(t: Partial<Task> & { title: string }): void;
+  addTask(t: Partial<Task> & { title: string }): Task;
   updateTask(id: string, patch: Partial<Task>): void;
   removeTask(id: string): void;
   clearDone(): void;
+  setTasks(tasks: Task[]): void;
+  setGoogleTaskListId(id?: string): void;
+  toggleHiddenGoogleTaskList(id: string): void;
 
   // atalhos
   addShortcut(s: Omit<Shortcut, 'id'>): void;
@@ -73,8 +76,12 @@ interface State {
 
   // pdfs
   pdfOpen: string | null;
+  pdfSplit: string | null;
   addPdfs(list: { path: string; name: string }[]): string[];
   openPdf(id: string | null): void;
+  openPdfSplit(id: string | null): void;
+  closePdfSplit(): void;
+  closePdfTab(id: string): void;
   openPdfPath(path: string, name?: string): void;
   updatePdf(id: string, p: Partial<PdfDoc>): void;
   removePdf(id: string): void;
@@ -219,7 +226,7 @@ export const useStore = create<State>((set, get) => {
         ...d,
         subjects: d.subjects.filter((s) => s.id !== id),
         tasks: d.tasks.map((t) => (t.subjectId === id ? { ...t, subjectId: undefined } : t)),
-        pdfs: (d.pdfs || []).map((p) => (p.subjectId === id ? { ...p, subjectId: undefined } : p)),
+        pdfs: (d.pdfs || []).map((p) => (p.subjectId === id ? { ...p, subjectId: undefined, topicId: undefined } : p)),
       }));
       set((s) => ({
         subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
@@ -251,7 +258,13 @@ export const useStore = create<State>((set, get) => {
         }),
       }));
     },
-    removeTopic(subjectId, topicId) { mapSubject(subjectId, (s) => ({ ...s, topics: s.topics.filter((t) => t.id !== topicId) })); },
+    removeTopic(subjectId, topicId) {
+      mut((d) => ({
+        ...d,
+        subjects: d.subjects.map((s) => (s.id === subjectId ? { ...s, topics: s.topics.filter((t) => t.id !== topicId) } : s)),
+        pdfs: (d.pdfs || []).map((p) => (p.topicId === topicId ? { ...p, topicId: undefined } : p)),
+      }));
+    },
     moveTopic(subjectId, from, to) {
       mapSubject(subjectId, (s) => {
         const arr = [...s.topics];
@@ -288,12 +301,26 @@ export const useStore = create<State>((set, get) => {
     },
 
     /* tarefas */
-    addTask(t) { mut((d) => ({ ...d, tasks: [{ id: uid(), done: false, priority: 0, createdAt: Date.now(), ...t }, ...d.tasks] })); },
+    addTask(t) {
+      const task: Task = { id: uid(), done: false, priority: 0, createdAt: Date.now(), ...t };
+      mut((d) => ({ ...d, tasks: [task, ...d.tasks] }));
+      return task;
+    },
     updateTask(id, patch) {
       mut((d) => ({ ...d, tasks: d.tasks.map((t) => (t.id === id ? { ...t, ...patch, doneAt: patch.done === true ? Date.now() : patch.done === false ? undefined : t.doneAt } : t)) }));
     },
     removeTask(id) { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => t.id !== id) })); },
     clearDone() { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => !t.done) })); },
+    setTasks(tasks) { mut((d) => ({ ...d, tasks })); },
+    setGoogleTaskListId(googleTaskListId) { mut((d) => ({ ...d, googleTaskListId })); },
+    toggleHiddenGoogleTaskList(id) {
+      mut((d) => {
+        const cur = new Set(d.hiddenGoogleTaskListIds || []);
+        if (cur.has(id)) cur.delete(id);
+        else cur.add(id);
+        return { ...d, hiddenGoogleTaskListIds: [...cur] };
+      });
+    },
 
     /* atalhos */
     addShortcut(s) { mut((d) => ({ ...d, shortcuts: [...d.shortcuts, { id: uid(), ...s }] })); },
@@ -321,6 +348,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     pdfOpen: null,
+    pdfSplit: null,
     addPdfs(list) {
       const ids: string[] = [];
       mut((d) => {
@@ -336,8 +364,60 @@ export const useStore = create<State>((set, get) => {
       return ids;
     },
     openPdf(id) {
-      if (id) mut((d) => ({ ...d, pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)) }));
-      set({ pdfOpen: id, view: 'pdf' });
+      if (id) {
+        mut((d) => {
+          const openPdfIds = [...(d.openPdfIds || [])];
+          if (!openPdfIds.includes(id)) openPdfIds.push(id);
+          return {
+            ...d,
+            openPdfIds,
+            pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)),
+          };
+        });
+      }
+      set((s) => ({
+        pdfOpen: id,
+        pdfSplit: id === null ? null : s.pdfSplit === id ? s.pdfOpen : s.pdfSplit,
+        view: 'pdf',
+      }));
+    },
+    openPdfSplit(id) {
+      if (!id) {
+        set({ pdfSplit: null });
+        return;
+      }
+      mut((d) => {
+        const openPdfIds = [...(d.openPdfIds || [])];
+        if (!openPdfIds.includes(id)) openPdfIds.push(id);
+        return {
+          ...d,
+          openPdfIds,
+          pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)),
+        };
+      });
+      if (!get().pdfOpen) set({ pdfOpen: id, pdfSplit: null, view: 'pdf' });
+      else set({ pdfSplit: id, view: 'pdf' });
+    },
+    closePdfSplit() {
+      set({ pdfSplit: null });
+    },
+    closePdfTab(id) {
+      const curOpen = get().pdfOpen;
+      const curSplit = get().pdfSplit;
+      const list = [...(get().data.openPdfIds || [])];
+      const idx = list.indexOf(id);
+      const nextList = list.filter((x) => x !== id);
+      mut((d) => ({ ...d, openPdfIds: nextList }));
+      if (curOpen === id) {
+        if (curSplit && curSplit !== id) {
+          set({ pdfOpen: curSplit, pdfSplit: null });
+        } else {
+          const nextActive = nextList[idx] ?? nextList[idx - 1] ?? null;
+          set({ pdfOpen: nextActive, pdfSplit: null });
+        }
+      } else if (curSplit === id) {
+        set({ pdfSplit: null });
+      }
     },
     openPdfPath(path, name) {
       const [id] = get().addPdfs([{ path, name: name || path.split(/[\\/]/).pop()!.replace(/\.pdf$/i, '') }]);
@@ -345,8 +425,22 @@ export const useStore = create<State>((set, get) => {
     },
     updatePdf(id, p) { mut((d) => ({ ...d, pdfs: (d.pdfs || []).map((x) => (x.id === id ? { ...x, ...p } : x)) })); },
     removePdf(id) {
-      mut((d) => ({ ...d, pdfs: (d.pdfs || []).filter((x) => x.id !== id), editalPdfId: d.editalPdfId === id ? undefined : d.editalPdfId }));
-      if (get().pdfOpen === id) set({ pdfOpen: null });
+      const list = [...(get().data.openPdfIds || [])];
+      const idx = list.indexOf(id);
+      const nextList = list.filter((x) => x !== id);
+      mut((d) => ({
+        ...d,
+        pdfs: (d.pdfs || []).filter((x) => x.id !== id),
+        openPdfIds: nextList,
+        editalPdfId: d.editalPdfId === id ? undefined : d.editalPdfId,
+      }));
+      if (get().pdfOpen === id) {
+        const curSplit = get().pdfSplit;
+        if (curSplit && curSplit !== id) set({ pdfOpen: curSplit, pdfSplit: null });
+        else set({ pdfOpen: nextList[idx] ?? nextList[idx - 1] ?? null, pdfSplit: null });
+      } else if (get().pdfSplit === id) {
+        set({ pdfSplit: null });
+      }
     },
     setEditalPdf(id) { mut((d) => ({ ...d, editalPdfId: id })); },
 

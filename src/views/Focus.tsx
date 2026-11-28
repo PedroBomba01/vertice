@@ -70,9 +70,7 @@ export default function Focus() {
             <div><b className="num">{fmtMinutes(todayMin)}</b><span>de foco hoje</span></div>
             <div><b className="num">{todays.length}</b><span>{todays.length === 1 ? 'sessão' : 'sessões'} hoje</span></div>
             {subject && <div><b className="num">{fmtMinutes(subjMin)}</b><span>em {subject.name} hoje</span></div>}
-            <div><b className="num">{settings.focus}/{settings.short}/{settings.long}</b><span>minutos por etapa</span></div>
           </div>
-          <p className="faint" style={{ fontSize: 12.5, marginTop: 18 }}>Espaço inicia e pausa. As durações ficam em Ajustes.</p>
           <AmbientPanel />
         </section>
 

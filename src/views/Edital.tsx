@@ -70,10 +70,10 @@ export default function Edital() {
     return (
       <div className="page">
         <div className="page-head">
-          <div><h1>Edital</h1><p>O edital verticalizado, matéria por matéria.</p></div>
+          <div><h1>Matérias</h1><p>Suas matérias e tópicos do edital verticalizado.</p></div>
           <div className="actions">{editalDocControl}</div>
         </div>
-        <Empty icon={<BookOpenCheck size={20} />} title="Monte seu edital" text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro e o Vértice separa matérias e tópicos.">
+        <Empty icon={<BookOpenCheck size={20} />} title="Monte suas matérias" text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro e o Vértice separa matérias e tópicos.">
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button className="btn primary" onClick={() => setModal('import')}><Upload />Colar edital</button>
             <button className="btn" onClick={() => setModal('new')}><Plus />Nova matéria</button>
@@ -90,7 +90,7 @@ export default function Edital() {
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>Edital</h1><p>{subjects.length} matérias, {totals.all} tópicos.</p></div>
+        <div><h1>Matérias</h1><p>{subjects.length} matérias, {totals.all} tópicos.</p></div>
         <div className="actions">
           {editalDocControl}
           <button className="btn" onClick={() => setModal('import')}><Upload />Colar edital</button>
@@ -128,7 +128,8 @@ export default function Edital() {
 }
 
 function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes: number; onEdit: () => void }) {
-  const { updateSubject, addTopics, updateTopic, removeTopic, moveTopic, moveSubject, removeSubject } = useStore.getState();
+  const pdfs = useStore((s) => s.data.pdfs) || [];
+  const { updateSubject, addTopics, updateTopic, removeTopic, moveTopic, moveSubject, removeSubject, openPdf, addPdfs, updatePdf, notify } = useStore.getState();
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [q, setQ] = useState('');
   const [draft, setDraft] = useState('');
@@ -137,6 +138,30 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   const [drag, setDrag] = useState<{ from: number; over: number | null; after: boolean } | null>(null);
   const menu = useMenu();
   const st = subjectStats(subject);
+
+  const subjectPdfs = useMemo(
+    () => pdfs.filter((p) => p.subjectId === subject.id && !p.topicId),
+    [pdfs, subject.id]
+  );
+  const pdfsByTopic = useMemo(() => {
+    const m = new Map<string, typeof pdfs>();
+    for (const p of pdfs) {
+      if (p.subjectId === subject.id && p.topicId) {
+        const list = m.get(p.topicId) || [];
+        list.push(p);
+        m.set(p.topicId, list);
+      }
+    }
+    return m;
+  }, [pdfs, subject.id]);
+
+  const pickPdfFor = async (topicId?: string) => {
+    const list = await bridge.pdfPick();
+    if (!list.length) return;
+    const ids = addPdfs(list);
+    for (const id of ids) updatePdf(id, { subjectId: subject.id, topicId });
+    notify(topicId ? 'PDF vinculado ao tópico.' : `PDF vinculado a ${subject.name}.`);
+  };
 
   const visible = subject.topics
     .map((t, i) => ({ t, i }))
@@ -152,6 +177,19 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   };
 
   const subjectMenu = (e: React.MouseEvent) => menu.open(e, [
+    { label: 'Vincular novo PDF à matéria…', icon: <Paperclip />, onClick: () => pickPdfFor(undefined) },
+    ...(pdfs.length ? [
+      'sep' as const,
+      ...pdfs.slice(0, 12).map((p) => ({
+        label: p.subjectId === subject.id && !p.topicId ? `✓ ${p.name}` : `Vincular: ${p.name}`,
+        icon: <FileText />,
+        onClick: () => updatePdf(p.id, {
+          subjectId: p.subjectId === subject.id && !p.topicId ? undefined : subject.id,
+          topicId: undefined,
+        }),
+      })),
+    ] : []),
+    'sep',
     { label: 'Cor e peso', icon: <Palette />, onClick: onEdit },
     { label: 'Mover para cima', icon: <ArrowUp />, onClick: () => moveSubject(subject.id, -1) },
     { label: 'Mover para baixo', icon: <ArrowDown />, onClick: () => moveSubject(subject.id, 1) },
@@ -161,6 +199,18 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
 
   const topicMenu = (e: React.MouseEvent, t: Topic) => menu.open(e, [
     { label: t.notes ? 'Ver anotações' : 'Adicionar anotação', icon: <StickyNote />, onClick: () => setNotes(t) },
+    { label: 'Vincular novo PDF a este tópico…', icon: <Paperclip />, onClick: () => pickPdfFor(t.id) },
+    ...(pdfs.length ? [
+      ...pdfs.slice(0, 10).map((p) => ({
+        label: p.topicId === t.id ? `✓ PDF: ${p.name}` : `Vincular PDF: ${p.name}`,
+        icon: <FileText />,
+        onClick: () => updatePdf(p.id, {
+          subjectId: p.topicId === t.id ? p.subjectId : subject.id,
+          topicId: p.topicId === t.id ? undefined : t.id,
+        }),
+      })),
+    ] : []),
+    'sep',
     { label: 'Renomear', icon: <FileText />, onClick: () => setEditing(t.id) },
     { label: 'Avançar nível', icon: <IndentIncrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.min(2, t.level + 1) }) },
     { label: 'Recuar nível', icon: <IndentDecrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.max(0, t.level - 1) }) },
@@ -181,6 +231,21 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
           <div><b className="num">{minutes ? fmtMinutes(minutes) : '–'}</b><span>de foco</span></div>
           <div><b className="num">{subject.weight}</b><span>peso</span></div>
         </div>
+        {subjectPdfs.length > 0 && (
+          <div className="edital-pdfs" aria-label="PDFs vinculados à matéria">
+            {subjectPdfs.map((p) => (
+              <button
+                key={p.id}
+                className="edital-pdf-btn"
+                onClick={() => openPdf(p.id)}
+                title={`Abrir PDF: ${p.name}`}
+              >
+                <FileText size={13} />
+                <span>{p.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="progress-line"><i style={{ width: `${st.progress * 100}%` }} /></div>
       </div>
 
@@ -203,6 +268,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         </div>
         {visible.map(({ t, i }) => {
           const acc = t.qTotal ? t.qRight / t.qTotal : null;
+          const topicPdfs = pdfsByTopic.get(t.id) || [];
           const cls = ['topic', `l${t.level}`, t.done ? 'done' : '', drag?.from === i ? 'dragging' : '', drag?.over === i && drag.from !== i ? (drag.after ? 'drop-after' : 'drop-before') : ''].join(' ');
           return (
             <div
@@ -227,6 +293,17 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                   <Mark ink={subject.ink} soft progress={t.done ? 1 : 0}>{t.title}</Mark>
                 )}
                 {t.notes && <button className="note-dot" title="Tem anotação" onClick={() => setNotes(t)} aria-label="Ver anotação" />}
+                {topicPdfs.map((p) => (
+                  <button
+                    key={p.id}
+                    className="topic-pdf-btn"
+                    onClick={(e) => { e.stopPropagation(); openPdf(p.id); }}
+                    title={`Abrir PDF: ${p.name}`}
+                  >
+                    <FileText size={12} />
+                    <span>{p.name}</span>
+                  </button>
+                ))}
               </div>
               <div className="qs">
                 <NumberCell value={t.qRight} label="Acertos" onChange={(v) => updateTopic(subject.id, t.id, { qRight: v })} />

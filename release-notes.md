@@ -1,3 +1,11 @@
+- Foco: removidos o indicador de minutos por etapa e a frase de dica abaixo do resumo diário para manter a tela mais limpa.
+- Aparência e Fluidez: adicionado Modo Claro com paleta moderna de alto contraste e transições suaves ao alternar entre modo claro/escuro e ao trocar de abas e seções do app.
+- PDFs: agora é possível visualizar 2 PDFs ao mesmo tempo, um ao lado do outro (pelo botão de tela dividida na barra de ferramentas do leitor ou no ícone das abas).
+- Navegação: a seção "Edital" foi renomeada para "Matérias".
+- Tarefas: adicionada opção para ocultar listas sincronizadas que você não deseja que apareçam no seletor do app.
+- PDFs e Matérias: agora os PDFs abrem em abas (estilo navegador) para manter vários documentos abertos ao mesmo tempo, e podem ser vinculados a uma matéria ou tópico específico.
+- Notícias: lista ordenada sempre pelas notícias mais recentes primeiro.
+- Tarefas: corrigido o bloqueio de segurança (CSP) que impedia abrir o login do Google Tasks, além de sincronização de tarefas, prazos e conclusões.
 - Notícias: a lista agora exibe a foto/brasão da instituição e a data de publicação (destacada em verde quando publicada hoje).
 - Edital: agora é possível deixar o PDF do último edital anexado no topo da tela para abri-lo rapidamente no leitor interno.
 - Pomodoro: adicionada seleção rápida da matéria estudada diretamente dentro do card do Pomodoro na barra lateral.

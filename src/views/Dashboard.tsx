@@ -1,12 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Flame } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { addDays, dayKey, diffDays, fmtMinutes, greeting, longDate, pct, relDay, subjectStats, todayKey, weekdayShort, inkHex } from '../lib/util';
+import { addDays, dayKey, diffDays, fmtMinutes, greeting, longDate, pct, relDay, subjectStats, todayKey, weekdayShort } from '../lib/util';
 import { AppIcon, Check, Mark, inkVar } from '../components/ui';
+import { ask } from '../lib/confirm';
+import { useGoogleTasks } from '../lib/googleTasks';
 
 export default function Dashboard() {
   const data = useStore((s) => s.data);
   const { go, selectSubject, updateTask, openShortcut } = useStore.getState();
+  const gt = useGoogleTasks();
   const { subjects, sessions, tasks, shortcuts, settings } = data;
   const today = todayKey();
 
@@ -69,7 +72,7 @@ export default function Dashboard() {
           <div className="k-sub">{lastWeek ? `${week >= lastWeek ? '+' : '−'}${Math.abs(pct(week - lastWeek, lastWeek))}% sobre a semana anterior` : 'Sem semana anterior'}</div>
         </div>
         <div className="kpi">
-          <div className="k-label">Edital</div>
+          <div className="k-label">Matérias</div>
           <div className="k-value num">{pct(doneTopics, allTopics.length)}<small>%</small></div>
           <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
         </div>
@@ -106,7 +109,7 @@ export default function Dashboard() {
 
       <section className="grid-2">
         <div>
-          <div className="sec-row"><h2 className="sec">Progresso no edital</h2><button className="link" onClick={() => go('edital')}>Abrir edital</button></div>
+          <div className="sec-row"><h2 className="sec">Progresso nas matérias</h2><button className="link" onClick={() => go('edital')}>Abrir matérias</button></div>
           {subjects.length ? (
             <div className="subj-list">
               {subjects.map((s) => {
@@ -131,7 +134,20 @@ export default function Dashboard() {
                 const late = !t.done && t.due && t.due < today;
                 return (
                   <div key={t.id} className={`row${t.done ? ' done' : ''}`}>
-                    <Check on={t.done} onChange={(v) => updateTask(t.id, { done: v })} ink={s?.ink} round label={t.title} />
+                    <Check on={t.done} onChange={async (v) => {
+                      if (gt.connected) {
+                        const ok = await ask(v ? `Marcar "${t.title}" como concluída no Google Tasks?` : `Reabrir "${t.title}" no Google Tasks?`, {
+                          text: 'Essa alteração será atualizada também na sua lista do Google Tasks.',
+                          action: v ? 'Concluir tarefa' : 'Reabrir tarefa',
+                        });
+                        if (!ok) return;
+                      }
+                      updateTask(t.id, { done: v });
+                      if (gt.connected) {
+                        const updated = useStore.getState().data.tasks.find((x) => x.id === t.id);
+                        if (updated) await gt.pushUpdate(updated);
+                      }
+                    }} ink={s?.ink} round label={t.title} />
                     <span className="tt">{t.title}</span>
                     {t.due && <span className={`when${late ? ' late' : ''}`}>{late ? 'Atrasada' : relDay(t.due)}</span>}
                   </div>
@@ -168,20 +184,20 @@ function BarChart({ days, byDay, goal, fmt = fmtMinutes, label = 'Minutos estuda
   return (
     <div className="chart" onMouseLeave={() => setHover(null)}>
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
-        {goal ? <line x1={0} x2={W} y1={y(goal)} y2={y(goal)} stroke="rgba(255,194,51,.55)" strokeDasharray="2 4" /> : null}
-        <line x1={0} x2={W} y1={H - padB} y2={H - padB} stroke="rgba(255,255,255,.08)" />
+        {goal ? <line x1={0} x2={W} y1={y(goal)} y2={y(goal)} stroke="var(--amber)" strokeOpacity="0.65" strokeDasharray="2 4" /> : null}
+        <line x1={0} x2={W} y1={H - padB} y2={H - padB} stroke="var(--line-2)" />
         {days.map((d, i) => {
           const v = byDay[d] || 0;
           const x = i * (bw + gap);
           const h = Math.max(v ? 3 : 0, H - padB - y(v));
           const isToday = d === today;
-          const fill = isToday ? '#ffc233' : goal ? (v >= goal ? '#ff6a1f' : 'rgba(255,106,31,.38)') : 'rgba(255,106,31,.6)';
+          const fill = isToday ? 'var(--amber)' : goal ? (v >= goal ? 'var(--fire)' : 'color-mix(in srgb, var(--fire) 45%, transparent)') : 'color-mix(in srgb, var(--fire) 65%, transparent)';
           return (
             <g key={d} onMouseEnter={() => setHover(i)}>
               <rect x={x - gap / 2} y={0} width={bw + gap} height={H} fill="transparent" />
-              {v === 0 && <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill="rgba(255,255,255,.1)" />}
-              <rect x={x} y={H - padB - h} width={bw} height={h} rx={3} fill={hover === i ? '#ff8a4c' : fill} style={{ transition: 'fill .15s' }} />
-              <text x={x + bw / 2} y={H - 6} textAnchor="middle" fontSize="11" fill={isToday ? '#ffc233' : '#5c5c5c'} fontFamily="Geist">
+              {v === 0 && <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill="var(--line-2)" />}
+              <rect x={x} y={H - padB - h} width={bw} height={h} rx={3} fill={hover === i ? 'var(--fire-hi)' : fill} style={{ transition: 'fill .15s' }} />
+              <text x={x + bw / 2} y={H - 6} textAnchor="middle" fontSize="11" fill={isToday ? 'var(--amber)' : 'var(--text-3)'} fontWeight={isToday ? '600' : '400'} fontFamily="Geist">
                 {isToday ? 'hoje' : i % 2 === 1 ? weekdayShort(d) : ''}
               </text>
             </g>

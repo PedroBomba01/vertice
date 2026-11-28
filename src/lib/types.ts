@@ -31,6 +31,8 @@ export interface Task {
   priority: 0 | 1 | 2; // normal, alta, urgente
   createdAt: number;
   doneAt?: number;
+  googleId?: string;
+  googleUpdatedAt?: number;
 }
 
 export type ShortcutKind = 'app' | 'site' | 'file';
@@ -72,6 +74,7 @@ export interface Settings {
   autoStart: boolean;
   chime: boolean;
   notifications: boolean;
+  theme?: 'dark' | 'light';
 }
 
 export interface Data {
@@ -84,7 +87,10 @@ export interface Data {
   settings: Settings;
   questionLogs?: QuestionLog[];
   pdfs?: PdfDoc[];
+  openPdfIds?: string[];
   editalPdfId?: string;
+  googleTaskListId?: string;
+  hiddenGoogleTaskListIds?: string[];
   seeded?: boolean;
   welcomed?: boolean;
 }
@@ -92,6 +98,6 @@ export interface Data {
 export type TimerMode = 'focus' | 'short' | 'long';
 export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'noticias';
 
-export interface PdfDoc { id: string; path: string; name: string; pages: number; lastPage: number; openedAt: number; addedAt: number; subjectId?: string; notes?: number }
+export interface PdfDoc { id: string; path: string; name: string; pages: number; lastPage: number; openedAt: number; addedAt: number; subjectId?: string; topicId?: string; notes?: number }
 
 export interface QuestionLog { id: string; at: number; subjectId: string; topicId?: string; right: number; total: number; source?: string }

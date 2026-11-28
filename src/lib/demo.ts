@@ -12,6 +12,7 @@ export const defaultSettings: Settings = {
   autoStart: false,
   chime: true,
   notifications: true,
+  theme: 'dark',
 };
 
 export const emptyData = (): Data => ({

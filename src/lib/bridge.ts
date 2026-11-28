@@ -40,6 +40,7 @@ export interface Bridge {
   clearWebData(): Promise<boolean>;
   onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
   onWebKey(fn: (k: string) => void): (() => void) | void;
+  setTheme?(theme: 'dark' | 'light'): Promise<boolean>;
 }
 
 const w = window as any;
@@ -129,6 +130,7 @@ const web: Bridge = {
   async pdfFromDrop(f) { return f.name.toLowerCase().endsWith('.pdf') ? keepFile(f) : null; },
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
+  async setTheme() { return true; },
 };
 
 export const bridge: Bridge = w.vertice
