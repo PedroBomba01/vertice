@@ -274,7 +274,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
             <div
               key={t.id} className={cls} role="row"
               draggable={!q && filter === 'all' && editing !== t.id}
-              onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; setDrag({ from: i, over: null, after: false }); }}
+              onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); setDrag({ from: i, over: null, after: false }); }}
               onDragOver={(e) => { if (!drag) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setDrag({ ...drag, over: i, after: e.clientY > r.top + r.height / 2 }); }}
               onDrop={(e) => { e.preventDefault(); if (drag && drag.over !== null) { let to = drag.over + (drag.after ? 1 : 0); if (drag.from < to) to--; if (to !== drag.from) moveTopic(subject.id, drag.from, to); } setDrag(null); }}
               onDragEnd={() => setDrag(null)}

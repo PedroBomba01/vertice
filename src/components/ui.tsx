@@ -123,7 +123,7 @@ export function Logo({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden>
       <rect x="2" y="14.5" width="20" height="6.5" rx="1.6" fill="#FF6A1F" transform="skewX(-8)" style={{ transformOrigin: '12px 18px' }} />
-      <path d="M4 3.5 12 19 20 3.5" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M4 3.5 12 19 20 3.5" stroke="var(--white)" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

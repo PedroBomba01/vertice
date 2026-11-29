@@ -62,8 +62,6 @@ interface State {
   removeTask(id: string): void;
   clearDone(): void;
   setTasks(tasks: Task[]): void;
-  setGoogleTaskListId(id?: string): void;
-  toggleHiddenGoogleTaskList(id: string): void;
 
   // atalhos
   addShortcut(s: Omit<Shortcut, 'id'>): void;
@@ -205,11 +203,11 @@ export const useStore = create<State>((set, get) => {
       set({ toast: { id, text } });
       setTimeout(() => { if (get().toast?.id === id) set({ toast: null }); }, 3200);
     },
-    loadDemo() { const d = { ...demoData(), welcomed: true }; set({ data: d, subjectId: d.subjects[0]?.id ?? null }); persist(d); },
+    loadDemo() { const d = { ...demoData(), welcomed: true }; set({ data: d, subjectId: d.subjects[0]?.id ?? null, pdfOpen: null, pdfSplit: null }); persist(d); },
     startEmpty() { mut((d) => ({ ...d, welcomed: true })); },
     replaceData(d) {
       const data = { ...emptyData(), ...d, settings: { ...defaultSettings, ...(d.settings || {}) } };
-      set({ data, subjectId: data.subjects[0]?.id ?? null }); persist(data);
+      set({ data, subjectId: data.subjects[0]?.id ?? null, pdfOpen: null, pdfSplit: null }); persist(data);
     },
 
     /* edital */
@@ -312,15 +310,6 @@ export const useStore = create<State>((set, get) => {
     removeTask(id) { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => t.id !== id) })); },
     clearDone() { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => !t.done) })); },
     setTasks(tasks) { mut((d) => ({ ...d, tasks })); },
-    setGoogleTaskListId(googleTaskListId) { mut((d) => ({ ...d, googleTaskListId })); },
-    toggleHiddenGoogleTaskList(id) {
-      mut((d) => {
-        const cur = new Set(d.hiddenGoogleTaskListIds || []);
-        if (cur.has(id)) cur.delete(id);
-        else cur.add(id);
-        return { ...d, hiddenGoogleTaskListIds: [...cur] };
-      });
-    },
 
     /* atalhos */
     addShortcut(s) { mut((d) => ({ ...d, shortcuts: [...d.shortcuts, { id: uid(), ...s }] })); },
@@ -382,7 +371,7 @@ export const useStore = create<State>((set, get) => {
       }));
     },
     openPdfSplit(id) {
-      if (!id) {
+      if (!id || id === get().pdfOpen) {
         set({ pdfSplit: null });
         return;
       }

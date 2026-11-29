@@ -69,7 +69,7 @@ export default function Shortcuts({ embedded = false }: { embedded?: boolean }) 
               key={s.id}
               className={`tile${drag?.over === i && drag.from !== i ? ' drop' : ''}`}
               draggable
-              onDragStart={() => setDrag({ from: i, over: null })}
+              onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); setDrag({ from: i, over: null }); }}
               onDragOver={(e) => { if (drag) { e.preventDefault(); setDrag({ ...drag, over: i }); } }}
               onDrop={() => { if (drag && drag.over !== null && drag.from !== drag.over) moveShortcut(drag.from, drag.over); setDrag(null); }}
               onDragEnd={() => setDrag(null)}
@@ -110,7 +110,7 @@ function ShortcutModal({ shortcut, onClose }: { shortcut?: Shortcut; onClose: ()
   const nameTouched = useRef(!!shortcut);
   const favTimer = useRef<any>(null);
 
-  useEffect(() => { bridge.detectApps().then(setDetected); }, []);
+  useEffect(() => { bridge.detectApps().then(setDetected); return () => clearTimeout(favTimer.current); }, []);
 
   const setSite = (url: string, n?: string) => {
     setTarget(url);

@@ -1,52 +1,6 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const http = require('http');
-
-let localUrlPromise = null;
-function getLocalAppUrl() {
-  if (localUrlPromise) return localUrlPromise;
-  localUrlPromise = new Promise((resolve) => {
-    const distDir = path.join(__dirname, '..', 'dist');
-    const mime = {
-      '.html': 'text/html; charset=utf-8',
-      '.js': 'text/javascript; charset=utf-8',
-      '.mjs': 'text/javascript; charset=utf-8',
-      '.css': 'text/css; charset=utf-8',
-      '.json': 'application/json; charset=utf-8',
-      '.svg': 'image/svg+xml',
-      '.png': 'image/png',
-      '.ico': 'image/x-icon',
-      '.woff': 'font/woff',
-      '.woff2': 'font/woff2',
-      '.ttf': 'font/ttf',
-      '.pdf': 'application/pdf',
-    };
-    const srv = http.createServer((req, res) => {
-      try {
-        const u = new URL(req.url || '/', 'http://localhost');
-        let rel = decodeURIComponent(u.pathname);
-        if (rel === '/' || rel === '') rel = '/index.html';
-        const safe = path.normalize(rel).replace(/^(\.\.(\/|\\|$))+/, '');
-        let fp = path.join(distDir, safe);
-        if (!fp.startsWith(distDir) || !fs.existsSync(fp) || fs.statSync(fp).isDirectory()) {
-          fp = path.join(distDir, 'index.html');
-        }
-        const ext = path.extname(fp).toLowerCase();
-        res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream' });
-        fs.createReadStream(fp).pipe(res);
-      } catch {
-        res.writeHead(404);
-        res.end();
-      }
-    });
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      resolve(`http://localhost:${addr.port}`);
-    });
-  });
-  return localUrlPromise;
-}
 
 const isDev = !!process.env.VITE_DEV_URL;
 const dataDir = () => app.getPath('userData');
@@ -64,9 +18,20 @@ function loadBounds() {
   return null;
 }
 
+function initialLightTheme() {
+  try {
+    if (!fs.existsSync(dataFile())) return false;
+    const raw = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
+    return raw?.settings?.theme === 'light';
+  } catch {
+    return false;
+  }
+}
+
 function createWindow() {
   Menu.setApplicationMenu(null); // sem menu: evita Ctrl+W fechar o app e Ctrl+R recarregar a interface
   const saved = loadBounds();
+  const light = initialLightTheme();
   win = new BrowserWindow({
     width: saved?.width || 1360,
     height: saved?.height || 860,
@@ -74,12 +39,16 @@ function createWindow() {
     y: saved?.y,
     minWidth: 1040,
     minHeight: 680,
-    backgroundColor: '#000000',
+    backgroundColor: light ? '#f6f7f9' : '#000000',
     show: false,
     title: 'Vértice',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#000000', symbolColor: '#8f8f8f', height: 38 },
+    titleBarOverlay: {
+      color: light ? '#f6f7f9' : '#000000',
+      symbolColor: light ? '#4b5563' : '#8f8f8f',
+      height: 38,
+    },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -98,22 +67,10 @@ function createWindow() {
   win.on('close', keepBounds);
 
   if (isDev) win.loadURL(process.env.VITE_DEV_URL);
-  else getLocalAppUrl().then((u) => { if (win && !win.isDestroyed()) win.loadURL(u); });
+  else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
 
-  // Links abertos pelo app vão para o navegador padrão, exceto o popup de login do Google/Firebase
+  // Links abertos pelo app vão para o navegador padrão
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\/([a-z0-9-]+\.firebaseapp\.com\/__\/auth\/|accounts\.google\.com\/)/i.test(url)) {
-      return {
-        action: 'allow',
-        overrideBrowserWindowOptions: {
-          width: 520,
-          height: 680,
-          autoHideMenuBar: true,
-          title: 'Entrar com Google',
-          icon: path.join(__dirname, '..', 'build', 'icon.png'),
-        },
-      };
-    }
     if (/^https?:/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });

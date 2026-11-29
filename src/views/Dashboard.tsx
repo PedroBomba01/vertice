@@ -3,13 +3,10 @@ import { Flame } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, longDate, pct, relDay, subjectStats, todayKey, weekdayShort } from '../lib/util';
 import { AppIcon, Check, Mark, inkVar } from '../components/ui';
-import { ask } from '../lib/confirm';
-import { useGoogleTasks } from '../lib/googleTasks';
 
 export default function Dashboard() {
   const data = useStore((s) => s.data);
   const { go, selectSubject, updateTask, openShortcut } = useStore.getState();
-  const gt = useGoogleTasks();
   const { subjects, sessions, tasks, shortcuts, settings } = data;
   const today = todayKey();
 
@@ -134,20 +131,7 @@ export default function Dashboard() {
                 const late = !t.done && t.due && t.due < today;
                 return (
                   <div key={t.id} className={`row${t.done ? ' done' : ''}`}>
-                    <Check on={t.done} onChange={async (v) => {
-                      if (gt.connected) {
-                        const ok = await ask(v ? `Marcar "${t.title}" como concluída no Google Tasks?` : `Reabrir "${t.title}" no Google Tasks?`, {
-                          text: 'Essa alteração será atualizada também na sua lista do Google Tasks.',
-                          action: v ? 'Concluir tarefa' : 'Reabrir tarefa',
-                        });
-                        if (!ok) return;
-                      }
-                      updateTask(t.id, { done: v });
-                      if (gt.connected) {
-                        const updated = useStore.getState().data.tasks.find((x) => x.id === t.id);
-                        if (updated) await gt.pushUpdate(updated);
-                      }
-                    }} ink={s?.ink} round label={t.title} />
+                    <Check on={t.done} onChange={(v) => updateTask(t.id, { done: v })} ink={s?.ink} round label={t.title} />
                     <span className="tt">{t.title}</span>
                     {t.due && <span className={`when${late ? ' late' : ''}`}>{late ? 'Atrasada' : relDay(t.due)}</span>}
                   </div>

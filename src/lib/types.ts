@@ -31,8 +31,6 @@ export interface Task {
   priority: 0 | 1 | 2; // normal, alta, urgente
   createdAt: number;
   doneAt?: number;
-  googleId?: string;
-  googleUpdatedAt?: number;
 }
 
 export type ShortcutKind = 'app' | 'site' | 'file';
@@ -89,8 +87,6 @@ export interface Data {
   pdfs?: PdfDoc[];
   openPdfIds?: string[];
   editalPdfId?: string;
-  googleTaskListId?: string;
-  hiddenGoogleTaskListIds?: string[];
   seeded?: boolean;
   welcomed?: boolean;
 }

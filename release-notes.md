@@ -1,17 +1,12 @@
+- Tarefas: removida completamente a sincronização com o Google Tasks e dependências do Firebase.
+- Dados locais: corrigida a abertura do app instalado para preservar abas do navegador, notícias lidas, preferências do leitor de PDF e volume entre reinicializações.
+- Modo claro: corrigida a cor da logo do Vértice na barra lateral e aplicada a cor do tema salvo já na abertura da janela, evitando piscada escura inicial.
+- Matérias e Atalhos: corrigido o arrastar-e-soltar para reordenar tópicos e atalhos, além do alinhamento de PDFs vinculados em títulos longos.
 - Foco: removidos o indicador de minutos por etapa e a frase de dica abaixo do resumo diário para manter a tela mais limpa.
 - Aparência e Fluidez: adicionado Modo Claro com paleta moderna de alto contraste e transições suaves ao alternar entre modo claro/escuro e ao trocar de abas e seções do app.
 - PDFs: agora é possível visualizar 2 PDFs ao mesmo tempo, um ao lado do outro (pelo botão de tela dividida na barra de ferramentas do leitor ou no ícone das abas).
 - Navegação: a seção "Edital" foi renomeada para "Matérias".
-- Tarefas: adicionada opção para ocultar listas sincronizadas que você não deseja que apareçam no seletor do app.
 - PDFs e Matérias: agora os PDFs abrem em abas (estilo navegador) para manter vários documentos abertos ao mesmo tempo, e podem ser vinculados a uma matéria ou tópico específico.
-- Notícias: lista ordenada sempre pelas notícias mais recentes primeiro.
-- Tarefas: corrigido o bloqueio de segurança (CSP) que impedia abrir o login do Google Tasks, além de sincronização de tarefas, prazos e conclusões.
-- Notícias: a lista agora exibe a foto/brasão da instituição e a data de publicação (destacada em verde quando publicada hoje).
-- Edital: agora é possível deixar o PDF do último edital anexado no topo da tela para abri-lo rapidamente no leitor interno.
+- Notícias: lista ordenada sempre pelas notícias mais recentes primeiro, com foto/brasão da instituição e data de publicação destacada quando for de hoje.
 - Pomodoro: adicionada seleção rápida da matéria estudada diretamente dentro do card do Pomodoro na barra lateral.
-- Edital: removida a coluna e a contagem de revisões (R1, R2, R3), deixando mais espaço para o título dos tópicos.
-- Rádios: adicionadas duas novas estações de música clássica (France Musique Classique e Peaceful Piano), corrigida a conexão dos streams e removidas as categorias Lo-fi e beats, Brasileira, Ambiente e Lounge.
-- Correção do navegador interno aparecendo por trás de outras telas (como Edital) ao trocar de seção com uma aba aberta.
-- Correção na contagem de minutos do Pomodoro quando a duração é alterada ou o ciclo é pausado e retomado.
-- Melhoria de desempenho no leitor de PDFs grandes (marcações, rolagem e histórico de desfazer em caixas de texto).
-- Otimização de uso de processador com o cronômetro parado e limpeza de vínculos ao excluir uma matéria.
+- Rádios: adicionadas duas novas estações de música clássica (France Musique Classique e Peaceful Piano) e corrigida a conexão dos streams.

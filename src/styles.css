@@ -403,7 +403,7 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .topic { padding: 9px 6px; border-bottom: 1px solid var(--line); border-radius: 0; transition: background 0.12s; position: relative; }
 .topic:hover { background: var(--raise); }
 .topic .ttl { min-width: 0; display: flex; align-items: center; gap: 8px; }
-.topic .ttl .mark { font-size: 14px; }
+.topic .ttl .mark { font-size: 14px; min-width: 0; flex: 0 1 auto; }
 .topic.l1 .ttl { padding-left: 22px; }
 .topic.l2 .ttl { padding-left: 44px; }
 .topic.l1 .ttl .mark, .topic.l2 .ttl .mark { font-size: 13.5px; color: var(--text-2); }
@@ -665,7 +665,7 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .edital-pdf-btn:hover { background: var(--raise-2); border-color: var(--ink, var(--fire)); }
 .edital-pdf-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.topic-pdf-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; margin-left: 8px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--raise-2); color: var(--text-2); font-size: 11.5px; max-width: 180px; vertical-align: middle; transition: background 0.12s, color 0.12s, border-color 0.12s; }
+.topic-pdf-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--raise-2); color: var(--text-2); font-size: 11.5px; max-width: 180px; flex-shrink: 0; vertical-align: middle; transition: background 0.12s, color 0.12s, border-color 0.12s; }
 .topic-pdf-btn:hover { background: var(--raise-3); color: var(--white); border-color: var(--ink, var(--fire)); }
 .topic-pdf-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -816,22 +816,6 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .upd .bar i { display: block; height: 100%; background: var(--fire); transition: width 0.4s linear; }
 .upd-notes { white-space: pre-wrap; font: 12.5px/1.6 var(--sans); color: var(--text-2); background: var(--raise); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 12px 0 0; max-height: 220px; overflow: auto; user-select: text; }
 
-/* ---------- Google Tasks ---------- */
-.gsi-material-button { display: inline-flex; align-items: center; height: 34px; padding: 0 13px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--raise); color: var(--text); font-size: 13px; font-weight: 500; position: relative; overflow: hidden; transition: background 0.12s, border-color 0.12s; }
-.gsi-material-button:hover:not(:disabled) { background: var(--raise-2); border-color: #2f2f33; }
-.gsi-material-button:disabled { opacity: 0.5; cursor: default; }
-.gsi-material-button-content-wrapper { display: inline-flex; align-items: center; gap: 9px; }
-.gsi-material-button-icon { width: 16px; height: 16px; flex-shrink: 0; }
-.gsi-material-button-contents { white-space: nowrap; }
-.gtasks-bar { display: flex; align-items: center; gap: 8px; }
-.gtasks-list { height: 34px; max-width: 210px; font-size: 13px; }
-.gtasks-hide-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; }
-.gtasks-hide-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--raise); color: var(--text); font-size: 13.5px; text-align: left; transition: background 0.12s, border-color 0.12s, opacity 0.12s; }
-.gtasks-hide-row:hover { background: var(--raise-2); border-color: var(--line-2); }
-.gtasks-hide-row.hidden-row { opacity: 0.55; background: transparent; }
-.gtasks-hide-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
-.gtasks-hide-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); flex-shrink: 0; }
-
 /* ---------- modo claro: superfícies e contrastes ---------- */
 :root[data-theme='light'] .side { background: #eef1f5; }
 :root[data-theme='light'] .mini { background: #ffffff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
@@ -864,9 +848,6 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 :root[data-theme='light'] .reader, :root[data-theme='light'] .reader-shell, :root[data-theme='light'] .reader-pane { background: #e2e8f0; }
 :root[data-theme='light'] .pdf-page { box-shadow: 0 2px 14px rgba(15, 23, 42, 0.14); }
 :root[data-theme='light'] .nav kbd.news-badge { color: #ffffff; }
-:root[data-theme='light'] .gsi-material-button { background: #ffffff; }
-:root[data-theme='light'] .gsi-material-button:hover:not(:disabled) { background: var(--raise); border-color: var(--line-2); }
-:root[data-theme='light'] .gtasks-hide-row { background: #ffffff; }
 
 /* ---------- transições suaves de tema e troca de abas ---------- */
 .theme-transition,

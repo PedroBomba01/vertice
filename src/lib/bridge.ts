@@ -76,10 +76,12 @@ const web: Bridge = {
   onDownload() { return () => {}; },
   async openDataFolder() { return 'localStorage'; },
   async exportBackup(json) {
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    a.href = url;
     a.download = `vertice-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     return true;
   },
   async importBackup() { const f = await pickLocalFile('.json'); return f ? await f.text() : null; },
