@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Data, PdfDoc, PdfExcerpt, PlaylistTrack, Settings, Shortcut, Station, Subject, Task, TimerMode, Topic, View } from './types';
+import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, Settings, Shortcut, Station, StudyQuestion, Subject, Task, TimerMode, Topic, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData } from './demo';
 import { newTopic, nextInk, uid } from './util';
@@ -20,7 +20,7 @@ interface Timer {
 
 interface Sound {
   stationId: string | null;
-  status: 'idle' | 'loading' | 'playing' | 'error';
+  status: 'idle' | 'loading' | 'playing' | 'paused' | 'error';
   radioVolume: number;
   ambient: Partial<Record<AmbientId, number>>;
   playlistId: string | null;
@@ -63,6 +63,8 @@ interface State {
   importEdital(blocks: { subject?: string; topics: { title: string; level: number }[] }[], fallbackSubjectId?: string): number;
 
   // tarefas
+  tasksOpen: boolean;
+  toggleTasks(open?: boolean): void;
   addTask(t: Partial<Task> & { title: string }): Task;
   updateTask(id: string, patch: Partial<Task>): void;
   removeTask(id: string): void;
@@ -95,6 +97,20 @@ interface State {
   removePdf(id: string): void;
   setEditalPdf(id?: string): void;
 
+  // redações
+  addEssay(e: Omit<Essay, 'id' | 'createdAt' | 'updatedAt'>): string;
+  updateEssay(id: string, patch: Partial<Essay>): void;
+  removeEssay(id: string): void;
+  addEssayTheme(t: Omit<EssayThemeItem, 'id' | 'createdAt'>): string;
+  removeEssayTheme(id: string): void;
+
+  // questões
+  addQuestions(items: Omit<StudyQuestion, 'id' | 'createdAt' | 'attempts'>[]): string[];
+  answerQuestion(id: string, selectedOptionId: string, eliminatedIds?: string[]): boolean;
+  updateQuestion(id: string, patch: Partial<StudyQuestion>): void;
+  removeQuestion(id: string): void;
+  resetQuestionAttempts(ids?: string[]): void;
+
   // ajustes
   updateSettings(p: Partial<Settings>): void;
 
@@ -109,6 +125,7 @@ interface State {
 
   // som e playlists
   playStation(st: Station): void;
+  toggleStationPlay(): void;
   stopStation(): void;
   setRadioVolume(v: number): void;
   setAmbient(id: AmbientId, v: number): void;
@@ -226,7 +243,14 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
-    go(view) { if (view === 'atalhos') set({ view: 'ajustes', settingsTab: 'atalhos' }); else if (view === 'ajustes') set({ view, settingsTab: 'geral' }); else set({ view }); },
+    go(view) {
+      if (view === 'tarefas') { set((s) => ({ tasksOpen: !s.tasksOpen })); return; }
+      if (view === 'atalhos') set({ view: 'ajustes', settingsTab: 'atalhos' });
+      else if (view === 'ajustes') set({ view, settingsTab: 'geral' });
+      else set({ view });
+    },
+    tasksOpen: false,
+    toggleTasks(open) { set((s) => ({ tasksOpen: open ?? !s.tasksOpen })); },
     settingsTab: 'geral',
     setSettingsTab(settingsTab) { set({ settingsTab }); },
     notify(text) {
@@ -272,20 +296,28 @@ export const useStore = create<State>((set, get) => {
     },
     updateSubject(id, patch) { mapSubject(id, (s) => ({ ...s, ...patch })); },
     removeSubject(id) {
-      mut((d) => ({
-        ...d,
-        subjects: d.subjects.filter((s) => s.id !== id),
-        tasks: d.tasks.map((t) => (t.subjectId === id ? { ...t, subjectId: undefined } : t)),
-        pdfs: (d.pdfs || []).map((p) => {
-          const excerpts = p.excerpts?.filter((ex) => ex.subjectId !== id);
-          return {
-            ...p,
-            subjectId: p.subjectId === id ? undefined : p.subjectId,
-            topicId: p.subjectId === id ? undefined : p.topicId,
-            excerpts: excerpts?.length ? excerpts : undefined,
-          };
-        }),
-      }));
+      mut((d) => {
+        const removedSubject = d.subjects.find((s) => s.id === id);
+        return {
+          ...d,
+          subjects: d.subjects.filter((s) => s.id !== id),
+          tasks: d.tasks.map((t) => (t.subjectId === id ? { ...t, subjectId: undefined } : t)),
+          questions: (d.questions || []).map((q) =>
+            q.subjectId === id
+              ? { ...q, subjectId: undefined, topicId: undefined, customSubject: q.customSubject || removedSubject?.name }
+              : q,
+          ),
+          pdfs: (d.pdfs || []).map((p) => {
+            const excerpts = p.excerpts?.filter((ex) => ex.subjectId !== id);
+            return {
+              ...p,
+              subjectId: p.subjectId === id ? undefined : p.subjectId,
+              topicId: p.subjectId === id ? undefined : p.topicId,
+              excerpts: excerpts?.length ? excerpts : undefined,
+            };
+          }),
+        };
+      });
       set((s) => ({
         subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
         timer: s.timer.subjectId === id ? { ...s.timer, subjectId: undefined } : s.timer,
@@ -319,6 +351,7 @@ export const useStore = create<State>((set, get) => {
       mut((d) => ({
         ...d,
         subjects: d.subjects.map((s) => (s.id === subjectId ? { ...s, topics: s.topics.filter((t) => t.id !== topicId) } : s)),
+        questions: (d.questions || []).map((q) => (q.topicId === topicId ? { ...q, topicId: undefined } : q)),
         pdfs: (d.pdfs || []).map((p) => {
           const excerpts = p.excerpts?.filter((ex) => ex.topicId !== topicId);
           return {
@@ -585,6 +618,85 @@ export const useStore = create<State>((set, get) => {
     },
     setEditalPdf(id) { mut((d) => ({ ...d, editalPdfId: id })); },
 
+    /* redações */
+    addEssay(e) {
+      const id = uid();
+      const now = Date.now();
+      const essay: Essay = { ...e, id, createdAt: now, updatedAt: now };
+      mut((d) => ({ ...d, essays: [essay, ...(d.essays || [])] }));
+      return id;
+    },
+    updateEssay(id, patch) {
+      mut((d) => ({
+        ...d,
+        essays: (d.essays || []).map((e) => (e.id === id ? { ...e, ...patch, updatedAt: Date.now() } : e)),
+      }));
+    },
+    removeEssay(id) {
+      mut((d) => ({ ...d, essays: (d.essays || []).filter((e) => e.id !== id) }));
+    },
+    addEssayTheme(t) {
+      const id = uid();
+      const item: EssayThemeItem = { ...t, id, createdAt: Date.now() };
+      mut((d) => ({ ...d, essayThemes: [item, ...(d.essayThemes || [])] }));
+      return id;
+    },
+    removeEssayTheme(id) {
+      mut((d) => ({ ...d, essayThemes: (d.essayThemes || []).filter((t) => t.id !== id) }));
+    },
+
+    /* questões */
+    addQuestions(items) {
+      const now = Date.now();
+      const created: StudyQuestion[] = items.map((it, idx) => ({
+        ...it,
+        id: uid() + idx,
+        attempts: [],
+        createdAt: now + idx,
+      }));
+      mut((d) => ({ ...d, questions: [...created, ...(d.questions || [])] }));
+      return created.map((q) => q.id);
+    },
+    answerQuestion(id, selectedOptionId, eliminatedIds) {
+      let isCorrect = false;
+      mut((d) => ({
+        ...d,
+        questions: (d.questions || []).map((q) => {
+          if (q.id !== id) return q;
+          isCorrect = q.correctOptionId.trim().toUpperCase() === selectedOptionId.trim().toUpperCase();
+          return {
+            ...q,
+            attempts: [
+              ...(q.attempts || []),
+              {
+                answeredAt: Date.now(),
+                selectedOptionId,
+                eliminatedIds: eliminatedIds?.length ? eliminatedIds : undefined,
+                correct: isCorrect,
+              },
+            ],
+          };
+        }),
+      }));
+      return isCorrect;
+    },
+    updateQuestion(id, patch) {
+      mut((d) => ({
+        ...d,
+        questions: (d.questions || []).map((q) => (q.id === id ? { ...q, ...patch } : q)),
+      }));
+    },
+    removeQuestion(id) {
+      mut((d) => ({ ...d, questions: (d.questions || []).filter((q) => q.id !== id) }));
+    },
+    resetQuestionAttempts(ids) {
+      const idSet = ids ? new Set(ids) : null;
+      mut((d) => ({
+        ...d,
+        questions: (d.questions || []).map((q) => (!idSet || idSet.has(q.id) ? { ...q, attempts: [] } : q)),
+      }));
+    },
+
     updateSettings(p) {
       mut((d) => ({ ...d, settings: { ...d.settings, ...p } }));
       const { timer, data } = get();
@@ -660,6 +772,17 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({
         sound: { ...s.sound, stationId: st.id, status: 'loading', playlistId: null, trackId: null, trackPlaying: false },
       }));
+    },
+    toggleStationPlay() {
+      const { sound, data } = get();
+      if (!sound.stationId) return;
+      if (sound.status === 'playing' || sound.status === 'loading') {
+        audio.pauseRadio();
+        set((s) => ({ sound: { ...s.sound, status: 'paused' } }));
+      } else {
+        const st = [...audio.STATIONS, ...data.stations].find((s) => s.id === sound.stationId);
+        if (st) get().playStation(st);
+      }
     },
     stopStation() { audio.stopRadio(); set((s) => ({ sound: { ...s.sound, stationId: null, status: 'idle' } })); },
     setRadioVolume(v) {
@@ -775,4 +898,5 @@ export const useStore = create<State>((set, get) => {
   };
 });
 
+export const ANKI_SUBJECT_ID = '__anki__';
 export { durationOf };

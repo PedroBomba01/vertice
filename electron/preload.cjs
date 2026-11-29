@@ -40,4 +40,6 @@ contextBridge.exposeInMainWorld('vertice', {
   onWebOpen: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:open', h); return () => ipcRenderer.removeListener('web:open', h); },
   onWebKey: (fn) => { const h = (_e, k) => fn(k); ipcRenderer.on('web:key', h); return () => ipcRenderer.removeListener('web:key', h); },
   setTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
+  timerSync: (state) => ipcRenderer.send('timer:sync', state),
+  onTimerAction: (fn) => { const h = (_e, a) => fn(a); ipcRenderer.on('timer:action', h); return () => ipcRenderer.removeListener('timer:action', h); },
 });

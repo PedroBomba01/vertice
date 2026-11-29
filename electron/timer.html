@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <title>Vértice — Pomodoro</title>
+  <style>
+    :root {
+      --bg: #080808;
+      --border: #242426;
+      --text: #f5f5f5;
+      --muted: #9a9aa2;
+      --btn-hover: rgba(255, 255, 255, 0.1);
+      --track: rgba(255, 255, 255, 0.08);
+      --fire: #f97316;
+      --red: #f05252;
+      --water: #38bdf8;
+      --shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    }
+    html[data-theme="light"] {
+      --bg: #ffffff;
+      --border: #d8dde6;
+      --text: #111827;
+      --muted: #5b6472;
+      --btn-hover: rgba(17, 24, 39, 0.08);
+      --track: rgba(17, 24, 39, 0.08);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: 'Geist', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+    body { padding: 4px; }
+    .card {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 10px 2px 13px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      color: var(--text);
+      overflow: hidden;
+      -webkit-app-region: drag;
+      cursor: grab;
+    }
+    .card:active { cursor: grabbing; }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--fire);
+      flex-shrink: 0;
+      animation: pulse 2s ease-in-out infinite;
+    }
+    .card.pause .dot { background: var(--water); }
+    .card.last .dot { background: var(--red); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .info {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .clock {
+      font-size: 22px;
+      font-weight: 650;
+      line-height: 1.08;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .card.last .clock { color: var(--red); }
+    .meta {
+      font-size: 11.5px;
+      line-height: 1.25;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .acts {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+      -webkit-app-region: no-drag;
+    }
+    button {
+      width: 26px;
+      height: 26px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    button:hover { background: var(--btn-hover); color: var(--text); }
+    button:focus-visible { outline: 1.5px solid var(--fire); outline-offset: -1px; }
+    button svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+    .bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2.5px;
+      background: var(--track);
+    }
+    .bar i {
+      display: block;
+      height: 100%;
+      width: 0%;
+      background: var(--fire);
+      transition: width 0.35s linear;
+    }
+    .card.pause .bar i { background: var(--water); }
+    .card.last .bar i { background: var(--red); }
+  </style>
+</head>
+<body>
+  <div id="card" class="card" title="Arraste para mover · Duplo clique para voltar ao Vértice">
+    <span class="dot" aria-hidden="true"></span>
+    <div class="info">
+      <div id="clock" class="clock">25:00</div>
+      <div id="meta" class="meta">Foco</div>
+    </div>
+    <div class="acts">
+      <button id="btn-pause" type="button" title="Pausar pomodoro" aria-label="Pausar pomodoro">
+        <svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+      </button>
+      <button id="btn-open" type="button" title="Abrir Vértice" aria-label="Abrir Vértice">
+        <svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+      </button>
+      <button id="btn-close" type="button" title="Ocultar agora" aria-label="Ocultar agora">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+    <span class="bar" aria-hidden="true"><i id="fill"></i></span>
+  </div>
+  <script>
+    const card = document.getElementById('card');
+    const clockEl = document.getElementById('clock');
+    const metaEl = document.getElementById('meta');
+    const fillEl = document.getElementById('fill');
+
+    function applyState(s) {
+      if (!s) return;
+      document.documentElement.dataset.theme = s.theme === 'light' ? 'light' : 'dark';
+      clockEl.textContent = s.clock || '00:00';
+      metaEl.textContent = s.label || 'Foco';
+      const pct = Math.max(0, Math.min(100, Number(s.progress || 0) * 100));
+      fillEl.style.width = pct.toFixed(1) + '%';
+      card.classList.toggle('pause', s.mode !== 'focus');
+      card.classList.toggle('last', s.mode === 'focus' && !!s.lastMinute);
+    }
+
+    if (window.timerOverlay) {
+      window.timerOverlay.onState(applyState);
+      document.getElementById('btn-pause').addEventListener('click', () => window.timerOverlay.pause());
+      document.getElementById('btn-open').addEventListener('click', () => window.timerOverlay.focusApp());
+      document.getElementById('btn-close').addEventListener('click', () => window.timerOverlay.dismiss());
+      card.addEventListener('dblclick', (e) => {
+        if (e.target && e.target.closest && e.target.closest('.acts')) return;
+        window.timerOverlay.focusApp();
+      });
+    }
+  </script>
+</body>
+</html>

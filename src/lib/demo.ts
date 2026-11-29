@@ -12,11 +12,25 @@ export const defaultSettings: Settings = {
   autoStart: false,
   chime: true,
   notifications: true,
+  floatingTimer: true,
   theme: 'dark',
 };
 
 export const emptyData = (): Data => ({
-  version: 1, subjects: [], tasks: [], shortcuts: [], sessions: [], stations: [], settings: { ...defaultSettings },
+  version: 1,
+  subjects: [],
+  tasks: [],
+  shortcuts: [],
+  sessions: [],
+  stations: [],
+  pdfs: [],
+  openPdfIds: [],
+  editalPdfId: undefined,
+  playlists: [],
+  essays: [],
+  essayThemes: [],
+  questions: [],
+  settings: { ...defaultSettings },
 });
 
 const ed: Record<string, string[]> = {

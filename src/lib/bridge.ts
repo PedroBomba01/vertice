@@ -3,6 +3,7 @@
 
 type Found = { path: string; name: string; icon: string | null };
 export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'disabled'; version: string | null; notes: string; progress: number; error: string | null; current: string; enabled?: boolean; checkedAt: number }
+export interface TimerOverlayState { running: boolean; enabled: boolean; clock: string; progress: number; mode: 'focus' | 'short' | 'long'; label: string; theme: 'dark' | 'light'; lastMinute: boolean }
 
 export interface Bridge {
   native: boolean;
@@ -44,6 +45,8 @@ export interface Bridge {
   onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
   onWebKey(fn: (k: string) => void): (() => void) | void;
   setTheme?(theme: 'dark' | 'light'): Promise<boolean>;
+  timerSync?(state: TimerOverlayState): void;
+  onTimerAction?(fn: (action: 'pause') => void): (() => void) | void;
 }
 
 const w = window as any;
@@ -171,6 +174,8 @@ const web: Bridge = {
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
   async setTheme() { return true; },
+  timerSync() {},
+  onTimerAction() { return () => {}; },
 };
 
 export const bridge: Bridge = w.vertice

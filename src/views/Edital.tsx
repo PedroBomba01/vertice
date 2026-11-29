@@ -4,7 +4,7 @@ import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
 import type { Ink, PdfDoc, PdfExcerpt, Subject, Topic } from '../lib/types';
-import { INKS, fmtMinutes, parseEdital, pct, subjectStats } from '../lib/util';
+import { INKS, fmtMinutes, parseEdital, pct, subjectPctColor, subjectStats } from '../lib/util';
 import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 
@@ -105,17 +105,18 @@ export default function Edital() {
         <nav className="subjects" aria-label="Matérias">
           {subjects.map((s) => {
             const st = subjectStats(s);
+            const p = Math.round(st.progress * 100);
             return (
               <button key={s.id} className="item" aria-current={s.id === subject?.id} onClick={() => selectSubject(s.id)}>
                 <span className="name"><Mark ink={s.ink} progress={st.progress}>{s.name}</Mark></span>
-                <span className="pc num">{Math.round(st.progress * 100)}%</span>
+                <span className="pc num" style={{ color: subjectPctColor(p) }}>{p}%</span>
                 <span className="sub num">{st.done} de {st.total} tópicos{s.weight !== 1 ? `, peso ${s.weight}` : ''}</span>
               </button>
             );
           })}
           <div className="total">
-            <div><span>Concluído</span><b className="num">{pct(totals.done, totals.all)}%</b></div>
-            <div><span>Ponderado pelos pesos</span><b className="num">{Math.round(totals.weighted * 100)}%</b></div>
+            <div><span>Concluído</span><b className="num" style={{ color: subjectPctColor(pct(totals.done, totals.all)) }}>{pct(totals.done, totals.all)}%</b></div>
+            <div><span>Ponderado pelos pesos</span><b className="num" style={{ color: subjectPctColor(Math.round(totals.weighted * 100)) }}>{Math.round(totals.weighted * 100)}%</b></div>
           </div>
         </nav>
 

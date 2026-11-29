@@ -3,7 +3,7 @@ import {
   ChevronDown, ChevronUp, FolderOpen, ListMusic, Music, Pause, Pencil, Play, Plus,
   Repeat, Repeat1, RotateCcw, Shuffle, SkipBack, SkipForward, Trash2, Video, VideoOff, Volume1, Volume2,
 } from 'lucide-react';
-import { useStore, durationOf } from '../lib/store';
+import { ANKI_SUBJECT_ID, useStore, durationOf } from '../lib/store';
 import { AMBIENTS, STATIONS } from '../lib/audio';
 import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
@@ -27,11 +27,14 @@ export default function Focus() {
   const total = durationOf(settings, timer.mode);
   const progress = 1 - timer.remaining / total;
   const [mm, ss] = fmtClock(timer.remaining).split(':');
-  const subject = subjects.find((s) => s.id === timer.subjectId);
+  const isAnki = timer.subjectId === ANKI_SUBJECT_ID;
+  const subject = isAnki ? undefined : subjects.find((s) => s.id === timer.subjectId);
+  const selectedId = isAnki ? ANKI_SUBJECT_ID : subject?.id;
+  const selectedLabel = isAnki ? 'Anki' : subject?.name;
   const today = todayKey();
   const todays = sessions.filter((s) => dayKey(s.start) === today);
   const todayMin = todays.reduce((a, b) => a + b.minutes, 0);
-  const subjMin = subject ? todays.filter((s) => s.subjectId === subject.id).reduce((a, b) => a + b.minutes, 0) : 0;
+  const subjMin = selectedId ? todays.filter((s) => s.subjectId === selectedId).reduce((a, b) => a + b.minutes, 0) : 0;
   const inCycle = timer.completed % settings.longEvery;
 
   return (
@@ -46,6 +49,7 @@ export default function Focus() {
               Estudando
               <select className="field" value={timer.subjectId || ''} onChange={(e) => setTimerSubject(e.target.value || undefined)}>
                 <option value="">Sem matéria</option>
+                <option value={ANKI_SUBJECT_ID}>Anki</option>
                 {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </label>
@@ -74,7 +78,7 @@ export default function Focus() {
           <div className="focus-today">
             <div><b className="num">{fmtMinutes(todayMin)}</b><span>de foco hoje</span></div>
             <div><b className="num">{todays.length}</b><span>{todays.length === 1 ? 'sessão' : 'sessões'} hoje</span></div>
-            {subject && <div><b className="num">{fmtMinutes(subjMin)}</b><span>em {subject.name} hoje</span></div>}
+            {selectedLabel && <div><b className="num">{fmtMinutes(subjMin)}</b><span>em {selectedLabel} hoje</span></div>}
           </div>
           <AmbientPanel />
         </section>
@@ -89,13 +93,13 @@ function SoundPanel() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
   const playlists = useStore((s) => s.data.playlists) || [];
-  const { playStation, stopStation, setRadioVolume, removeStation } = useStore.getState();
+  const { playStation, toggleStationPlay, setRadioVolume, removeStation } = useStore.getState();
   const [tab, setTab] = useState<'radios' | 'playlists'>(() => (sound.playlistId ? 'playlists' : 'radios'));
   const [adding, setAdding] = useState(false);
   const all = [...STATIONS, ...custom];
   const genres = [...new Set(all.map((s) => s.genre))];
 
-  const toggle = (st: Station) => (sound.stationId === st.id ? stopStation() : playStation(st));
+  const toggle = (st: Station) => (sound.stationId === st.id ? toggleStationPlay() : playStation(st));
 
   return (
     <aside className="sound" aria-label="Som">
@@ -124,15 +128,16 @@ function SoundPanel() {
                   <div className="genre">{g}</div>
                   {all.filter((s) => s.genre === g).map((st) => {
                     const on = sound.stationId === st.id;
+                    const playing = on && (sound.status === 'playing' || sound.status === 'loading');
                     return (
                       <div key={st.id} className={`station${on ? ' on' : ''}`} role="button" tabIndex={0} onClick={() => toggle(st)} onKeyDown={(e) => e.key === 'Enter' && toggle(st)} aria-pressed={on}>
-                        <span className="pb">{on ? <Pause /> : <Play />}</span>
+                        <span className="pb">{playing ? <Pause /> : <Play />}</span>
                         <span style={{ minWidth: 0 }}>
                           <div className="n">{st.name}</div>
                           <div className="d">{st.description}</div>
                         </span>
                         {on ? (
-                          <span className="st">{sound.status === 'loading' ? 'conectando' : sound.status === 'error' ? 'sem sinal' : <span className="eq"><i /><i /><i /></span>}</span>
+                          <span className="st">{sound.status === 'loading' ? 'conectando' : sound.status === 'error' ? 'sem sinal' : sound.status === 'paused' ? 'pausado' : <span className="eq"><i /><i /><i /></span>}</span>
                         ) : st.custom ? (
                           <button className="icon-btn sm" onClick={(e) => { e.stopPropagation(); removeStation(st.id); }} aria-label={`Remover ${st.name}`}><Trash2 /></button>
                         ) : <span />}

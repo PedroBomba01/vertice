@@ -69,6 +69,27 @@ export const fmtClock = (ms: number) => {
 };
 export const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 
+export const todayStudyColor = (minutes: number) => {
+  if (minutes < 60) return 'var(--red)';
+  if (minutes < 120) return 'var(--fire)';
+  if (minutes < 180) return 'var(--amber)';
+  return 'var(--go)';
+};
+
+export const weekStudyColor = (minutes: number) => {
+  if (minutes < 480) return 'var(--red)';
+  if (minutes < 960) return 'var(--fire)';
+  if (minutes <= 1440) return 'var(--amber)';
+  return 'var(--go)';
+};
+
+export const subjectPctColor = (p: number) => {
+  if (p <= 20) return 'var(--red)';
+  if (p <= 50) return 'var(--fire)';
+  if (p < 75) return 'var(--amber)';
+  return 'var(--go)';
+};
+
 /* ---------- edital ---------- */
 export const subjectStats = (s: Subject) => {
   const total = s.topics.length;

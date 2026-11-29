@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Flame } from 'lucide-react';
-import { useStore } from '../lib/store';
-import { addDays, dayKey, diffDays, fmtMinutes, greeting, longDate, pct, relDay, subjectStats, todayKey, weekdayShort } from '../lib/util';
+import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
+import { addDays, dayKey, diffDays, fmtMinutes, greeting, longDate, pct, relDay, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
 import { AppIcon, Check, Mark, inkVar } from '../components/ui';
 
 export default function Dashboard() {
   const data = useStore((s) => s.data);
-  const { go, selectSubject, updateTask, openShortcut } = useStore.getState();
+  const { go, selectSubject, updateTask, openShortcut, toggleTasks } = useStore.getState();
   const { subjects, sessions, tasks, shortcuts, settings } = data;
   const today = todayKey();
 
@@ -24,6 +24,10 @@ export default function Dashboard() {
 
   const allTopics = subjects.flatMap((s) => s.topics);
   const doneTopics = allTopics.filter((t) => t.done).length;
+  const subjectsPct = pct(doneTopics, allTopics.length);
+  const studyColor = todayStudyColor(todayMin);
+  const weekColor = weekStudyColor(week);
+  const matColor = subjectPctColor(subjectsPct);
 
   const days = Array.from({ length: 14 }, (_, i) => addDays(today, i - 13));
   const perSubject = useMemo(() => {
@@ -33,6 +37,15 @@ export default function Dashboard() {
     return m;
   }, [sessions, today]);
   const splitTotal = Object.values(perSubject).reduce((a, b) => a + b, 0);
+  const splitItems = useMemo(() => {
+    const items = subjects
+      .filter((s) => perSubject[s.id])
+      .map((s) => ({ id: s.id, name: s.name, minutes: perSubject[s.id], style: inkVar(s.ink) }));
+    if (perSubject[ANKI_SUBJECT_ID]) {
+      items.push({ id: ANKI_SUBJECT_ID, name: 'Anki', minutes: perSubject[ANKI_SUBJECT_ID], style: inkVar('azul') });
+    }
+    return items.sort((a, b) => b.minutes - a.minutes);
+  }, [subjects, perSubject]);
 
   const open = tasks
     .filter((t) => !t.done || (t.doneAt && dayKey(t.doneAt) === today))
@@ -57,18 +70,18 @@ export default function Dashboard() {
       <section className="kpis" aria-label="Resumo">
         <div className="kpi">
           <div className="k-label">Estudado hoje</div>
-          <div className="k-value num">{fmtMinutes(todayMin)}<small>de {fmtMinutes(settings.goalMinutes)}</small></div>
-          <div className={`goal${todayMin >= settings.goalMinutes ? ' met' : ''}`}><i style={{ width: `${Math.min(100, pct(todayMin, settings.goalMinutes))}%` }} /></div>
+          <div className="k-value num"><span style={{ color: studyColor }}>{fmtMinutes(todayMin)}</span><small>de {fmtMinutes(settings.goalMinutes)}</small></div>
+          <div className="goal"><i style={{ width: `${Math.min(100, pct(todayMin, settings.goalMinutes))}%`, background: studyColor }} /></div>
           <div className="k-sub">{streak > 1 ? <span className="streak"><Flame />{streak} dias seguidos estudando</span> : todayMin >= settings.goalMinutes ? 'Meta do dia cumprida' : todayMin ? 'Bom começo' : 'Inicie um foco para registrar o dia'}</div>
         </div>
         <div className="kpi">
           <div className="k-label">Últimos 7 dias</div>
-          <div className="k-value num">{fmtMinutes(week)}</div>
+          <div className="k-value num" style={{ color: weekColor }}>{fmtMinutes(week)}</div>
           <div className="k-sub">{lastWeek ? `${week >= lastWeek ? '+' : '−'}${Math.abs(pct(week - lastWeek, lastWeek))}% sobre a semana anterior` : 'Sem semana anterior'}</div>
         </div>
         <div className="kpi">
           <div className="k-label">Matérias</div>
-          <div className="k-value num">{pct(doneTopics, allTopics.length)}<small>%</small></div>
+          <div className="k-value num" style={{ color: matColor }}>{subjectsPct}<small style={{ color: 'inherit' }}>%</small></div>
           <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
         </div>
       </section>
@@ -83,12 +96,12 @@ export default function Dashboard() {
           {splitTotal ? (
             <>
               <div className="split">
-                {subjects.filter((s) => perSubject[s.id]).map((s) => <i key={s.id} style={{ ...inkVar(s.ink), flexGrow: perSubject[s.id] }} title={s.name} />)}
+                {splitItems.map((it) => <i key={it.id} style={{ ...it.style, flexGrow: it.minutes }} title={it.name} />)}
                 {perSubject._ ? <i style={{ background: 'var(--text-3)', flexGrow: perSubject._ }} title="Sem matéria" /> : null}
               </div>
               <div className="legend">
-                {subjects.filter((s) => perSubject[s.id]).sort((a, b) => perSubject[b.id] - perSubject[a.id]).map((s) => (
-                  <div key={s.id}><i className="dot" style={inkVar(s.ink)} /><span>{s.name}</span><b className="num">{fmtMinutes(perSubject[s.id])}</b></div>
+                {splitItems.map((it) => (
+                  <div key={it.id}><i className="dot" style={it.style} /><span>{it.name}</span><b className="num">{fmtMinutes(it.minutes)}</b></div>
                 ))}
                 {perSubject._ ? <div><i className="dot" style={{ background: 'var(--text-3)' }} /><span>Sem matéria</span><b className="num">{fmtMinutes(perSubject._)}</b></div> : null}
               </div>
@@ -104,11 +117,12 @@ export default function Dashboard() {
             <div className="subj-list">
               {subjects.map((s) => {
                 const st = subjectStats(s);
+                const p = Math.round(st.progress * 100);
                 return (
                   <button key={s.id} className="subj-row" onClick={() => { selectSubject(s.id); go('edital'); }}>
                     <span className="name"><Mark ink={s.ink} progress={st.progress}>{s.name}</Mark></span>
                     <span className="meta num">{st.done}/{st.total} tópicos</span>
-                    <span className="p num">{Math.round(st.progress * 100)}%</span>
+                    <span className="p num" style={{ color: subjectPctColor(p) }}>{p}%</span>
                   </button>
                 );
               })}
@@ -116,7 +130,7 @@ export default function Dashboard() {
           ) : <p className="faint">Adicione as matérias do seu edital para acompanhar o progresso.</p>}
         </div>
         <div>
-          <div className="sec-row"><h2 className="sec">Próximas tarefas</h2><button className="link" onClick={() => go('tarefas')}>Ver todas</button></div>
+          <div className="sec-row"><h2 className="sec">Próximas tarefas</h2><button className="link" onClick={() => toggleTasks(true)}>Ver todas</button></div>
           {open.length ? (
             <div className="task-mini">
               {open.map((t) => {
@@ -168,13 +182,14 @@ function BarChart({ days, byDay, goal, fmt = fmtMinutes, label = 'Minutos estuda
           const x = i * (bw + gap);
           const h = Math.max(v ? 3 : 0, H - padB - y(v));
           const isToday = d === today;
-          const fill = isToday ? 'var(--amber)' : goal ? (v >= goal ? 'var(--fire)' : 'color-mix(in srgb, var(--fire) 45%, transparent)') : 'color-mix(in srgb, var(--fire) 65%, transparent)';
+          const barColor = todayStudyColor(v);
+          const fill = hover === i || isToday ? barColor : `color-mix(in srgb, ${barColor} 82%, transparent)`;
           return (
             <g key={d} onMouseEnter={() => setHover(i)}>
               <rect x={x - gap / 2} y={0} width={bw + gap} height={H} fill="transparent" />
-              {v === 0 && <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill="var(--line-2)" />}
-              <rect x={x} y={H - padB - h} width={bw} height={h} rx={3} fill={hover === i ? 'var(--fire-hi)' : fill} style={{ transition: 'fill .15s' }} />
-              <text x={x + bw / 2} y={H - 6} textAnchor="middle" fontSize="11" fill={isToday ? 'var(--amber)' : 'var(--text-3)'} fontWeight={isToday ? '600' : '400'} fontFamily="Geist">
+              {v === 0 && <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill={hover === i || isToday ? 'var(--red)' : 'color-mix(in srgb, var(--red) 55%, transparent)'} />}
+              <rect x={x} y={H - padB - h} width={bw} height={h} rx={3} fill={fill} style={{ transition: 'fill .15s' }} />
+              <text x={x + bw / 2} y={H - 6} textAnchor="middle" fontSize="11" fill={isToday ? barColor : 'var(--text-3)'} fontWeight={isToday ? '600' : '400'} fontFamily="Geist">
                 {isToday ? 'hoje' : i % 2 === 1 ? weekdayShort(d) : ''}
               </text>
             </g>

@@ -83,7 +83,101 @@ export interface Settings {
   autoStart: boolean;
   chime: boolean;
   notifications: boolean;
+  floatingTimer?: boolean;
   theme?: 'dark' | 'light';
+}
+
+export type EssayBanca = 'cebraspe' | 'fgv' | 'fcc' | 'vunesp' | 'aocp' | 'idecan' | 'livre';
+
+export interface EssayCriterion {
+  id: string;
+  name: string;
+  score: number;
+  maxScore: number;
+  feedback: string;
+}
+
+export interface EssayReview {
+  reviewedAt: number;
+  source: 'claude' | 'local' | 'manual';
+  totalScore: number;
+  maxScore: number;
+  summary: string;
+  criteria: EssayCriterion[];
+  strengths: string[];
+  improvements: string[];
+  grammarCorrections: { excerpt: string; correction: string; explanation: string }[];
+  rewriteSuggestion?: string;
+}
+
+export interface EssayThemeItem {
+  id: string;
+  title: string;
+  banca: EssayBanca;
+  axis: string;
+  motivatingTexts: string[];
+  command: string;
+  createdAt: number;
+}
+
+export interface Essay {
+  id: string;
+  title: string;
+  theme: string;
+  axis?: string;
+  banca: EssayBanca;
+  command?: string;
+  motivatingTexts?: string[];
+  maxScore: number;
+  minLines: number;
+  maxLines: number;
+  content: string;
+  linesCount: number;
+  wordsCount: number;
+  durationMinutes?: number;
+  status: 'draft' | 'reviewed';
+  createdAt: number;
+  updatedAt: number;
+  review?: EssayReview;
+}
+
+export type QuestionFormat = 'mc5' | 'mc4' | 'tf';
+export type QuestionDifficulty = 'facil' | 'media' | 'dificil';
+export type QuestionAiSource = 'gemini' | 'claude' | 'local';
+
+export interface QuestionOption {
+  id: string; // 'A' | 'B' | 'C' | 'D' | 'E' ou 'C' | 'E'
+  text: string;
+  explanation: string;
+}
+
+export interface QuestionAttempt {
+  answeredAt: number;
+  selectedOptionId: string;
+  eliminatedIds?: string[];
+  correct: boolean;
+}
+
+export interface StudyQuestion {
+  id: string;
+  deckId?: string;
+  banca: EssayBanca;
+  format: QuestionFormat;
+  difficulty: QuestionDifficulty;
+  aiSource: QuestionAiSource;
+  subjectId?: string;
+  topicId?: string;
+  customSubject?: string;
+  sourceTitle?: string;
+  sourceExcerpt?: string;
+  stem: string;
+  options: QuestionOption[];
+  correctOptionId: string;
+  generalExplanation: string;
+  attempts: QuestionAttempt[];
+  bookmarked?: boolean;
+  userNote?: string;
+  createdAt: number;
 }
 
 export interface Data {
@@ -98,12 +192,15 @@ export interface Data {
   pdfs?: PdfDoc[];
   openPdfIds?: string[];
   editalPdfId?: string;
+  essays?: Essay[];
+  essayThemes?: EssayThemeItem[];
+  questions?: StudyQuestion[];
   seeded?: boolean;
   welcomed?: boolean;
 }
 
 export type TimerMode = 'focus' | 'short' | 'long';
-export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias';
+export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
 
 export interface PdfExcerpt {
   id: string;

@@ -63,7 +63,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   function handleKey(k: string) {
     const w = useWeb.getState();
     const s = useStore.getState();
-    if (/^[1-7,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
+    if (/^[1-8,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
     if (k === 't') openNewTab();
     if (k === 'w' && s.view === 'web' && w.active) w.close(w.active);
     if (k === 'l' && s.view === 'web') { addrRef.current?.focus(); addrRef.current?.select(); }

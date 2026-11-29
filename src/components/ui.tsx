@@ -71,26 +71,30 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   );
 }
 
+let menuSeq = 0;
 export type MenuItem = { label: string; icon?: ReactNode; onClick: () => void; danger?: boolean } | 'sep';
 export function useMenu() {
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [menu, setMenu] = useState<{ id: number; x: number; y: number; items: MenuItem[] } | null>(null);
   const open = (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, items: MenuItem[]) => {
     e.preventDefault?.(); e.stopPropagation?.();
-    setMenu({ x: e.clientX, y: e.clientY, items });
+    setMenu({ id: ++menuSeq, x: e.clientX, y: e.clientY, items });
   };
-  const node = menu ? <Menu {...menu} onClose={() => setMenu(null)} /> : null;
+  const node = menu ? <Menu key={menu.id} x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} /> : null;
   return { open, node };
 }
 function Menu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const [pos, setPos] = useState({ left: x, top: y });
+  const [pos, setPos] = useState<{ left: number; top: number; ready: boolean }>({ left: 0, top: 0, ready: false });
   useLayoutEffect(() => {
-    const r = ref.current!.getBoundingClientRect();
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
     setPos({
       left: Math.max(8, Math.min(x, innerWidth - r.width - 8)),
       top: Math.max(8, Math.min(y, innerHeight - r.height - 8)),
+      ready: true,
     });
   }, [x, y, items.length]);
   useEffect(() => {
@@ -108,11 +112,11 @@ function Menu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[
     };
   }, []);
   return createPortal(
-    <div className="menu" ref={ref} style={pos} role="menu">
+    <div className="menu" ref={ref} style={{ left: pos.left, top: pos.top, visibility: pos.ready ? 'visible' : 'hidden' }} role="menu">
       {items.map((it, i) =>
         it === 'sep' ? <hr key={i} /> : (
-          <button key={i} role="menuitem" className={it.danger ? 'danger' : ''} onClick={() => { onClose(); it.onClick(); }}>
-            {it.icon}{it.label}
+          <button key={i} role="menuitem" title={it.label} className={it.danger ? 'danger' : ''} onClick={() => { onClose(); it.onClick(); }}>
+            {it.icon}<span className="menu-lbl">{it.label}</span>
           </button>
         ),
       )}

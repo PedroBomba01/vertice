@@ -1,12 +1,14 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Highlighter, Moon, Pause, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, ListChecks, Moon, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
+import Questions from './views/Questions';
+import Essays from './views/Essays';
 import News from './views/News';
 import { useNews, unseenCount } from './lib/news';
 import Browser from './views/Browser';
 import { useWeb } from './lib/web';
-import { useStore, durationOf } from './lib/store';
+import { ANKI_SUBJECT_ID, useStore, durationOf } from './lib/store';
 import { bridge } from './lib/bridge';
 import { STATIONS } from './lib/audio';
 import { fmtClock } from './lib/util';
@@ -22,15 +24,21 @@ import Focus from './views/Focus';
 import SettingsView from './views/Settings';
 import Welcome from './views/Welcome';
 
-const NAV: { id: View; label: string; icon: any; key: string }[] = [
+const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
   { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
-  { id: 'pdf', label: 'PDFs', icon: FileText, key: '3' },
-  { id: 'marcacoes', label: 'Marcações', icon: Highlighter, key: '4' },
-  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '5' },
+  { id: 'pdf', label: 'Arquivos', icon: FileText, key: '3' },
+  { id: 'questoes', label: 'Questões', icon: ListChecks, key: '4' },
+  { id: 'redacoes', label: 'Redações', icon: PenTool, key: '5' },
   { id: 'web', label: 'Navegador', icon: Globe, key: '6' },
-  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '7' },
 ];
+
+const NAV_BOTTOM: { id: View; label: string; icon: any; key: string }[] = [
+  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '7' },
+  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '8' },
+];
+
+const NAV = [...NAV_TOP, ...NAV_BOTTOM];
 
 const MODE_LABEL = { focus: 'Foco', short: 'Pausa curta', long: 'Pausa longa' } as const;
 
@@ -39,7 +47,11 @@ export default function App() {
   const view = useStore((s) => s.view);
   const toast = useStore((s) => s.toast);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
+  const timer = useStore((s) => s.timer);
+  const settings = useStore((s) => s.data.settings);
+  const subjects = useStore((s) => s.data.subjects);
   const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
+  const lastTimerSyncRef = useRef('');
 
   useEffect(() => {
     const root = document.documentElement;
@@ -71,8 +83,38 @@ export default function App() {
   }, []);
   useEffect(() => {
     const id = setInterval(() => useStore.getState().tick(), 250);
-    return () => clearInterval(id);
+    const offAction = bridge.onTimerAction?.((action) => {
+      if (action === 'pause') useStore.getState().pause();
+    });
+    return () => { clearInterval(id); offAction?.(); };
   }, []);
+
+  useEffect(() => {
+    const total = durationOf(settings, timer.mode);
+    const clock = fmtClock(timer.remaining);
+    const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
+    const subjectName = timer.subjectId === ANKI_SUBJECT_ID
+      ? 'Anki'
+      : subjects.find((s) => s.id === timer.subjectId)?.name;
+    const label = timer.mode === 'focus' && subjectName
+      ? `${MODE_LABEL.focus} · ${subjectName}`
+      : MODE_LABEL[timer.mode];
+    const enabled = settings.floatingTimer !== false;
+    const lastMinute = timer.mode === 'focus' && timer.running && timer.remaining < 60000;
+    const key = `${timer.running}|${enabled}|${clock}|${timer.mode}|${label}|${theme}|${lastMinute}`;
+    if (key === lastTimerSyncRef.current) return;
+    lastTimerSyncRef.current = key;
+    bridge.timerSync?.({
+      running: timer.running,
+      enabled,
+      clock,
+      progress,
+      mode: timer.mode,
+      label,
+      theme,
+      lastMinute,
+    });
+  }, [timer.running, timer.remaining, timer.mode, timer.subjectId, settings, subjects, theme]);
 
   useEffect(() => {
     const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
@@ -96,7 +138,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-7,]$/.test(e.key)) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-8,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
         const v = e.key === ',' ? 'ajustes' : NAV[Number(e.key) - 1].id;
@@ -129,7 +171,8 @@ export default function App() {
             {view === 'inicio' && <Dashboard />}
             {view === 'edital' && <Edital />}
             {view === 'marcacoes' && <Highlights />}
-            {view === 'tarefas' && <Tasks />}
+            {view === 'questoes' && <Questions />}
+            {view === 'redacoes' && <Essays />}
             {view === 'foco' && <Focus />}
             {view === 'ajustes' && <SettingsView />}
           </main>
@@ -137,6 +180,7 @@ export default function App() {
         </Guard>
         <Browser visible={view === 'web'} />
       </div>
+      <Tasks />
       {toast && <div className="toast" role="status">{toast.text}</div>}
       <PlaylistHost />
       <ConfirmHost />
@@ -146,6 +190,8 @@ export default function App() {
 
 function Sidebar() {
   const view = useStore((s) => s.view);
+  const tasksOpen = useStore((s) => s.tasksOpen);
+  const openTasksCount = useStore((s) => s.data.tasks.filter((t) => !t.done).length);
   const go = useStore((s) => s.go);
   const timer = useStore((s) => s.timer);
   const settings = useStore((s) => s.data.settings);
@@ -153,7 +199,7 @@ function Sidebar() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
   const playlists = useStore((s) => s.data.playlists) || [];
-  const { start, pause, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, setTimerSubject, updateSettings } = useStore.getState();
+  const { start, pause, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
   const total = durationOf(settings, timer.mode);
@@ -200,12 +246,37 @@ function Sidebar() {
         </button>
       </div>
       <nav className="nav" aria-label="Seções">
-        {NAV.map((n) => (
-          <button key={n.id} aria-current={view === n.id ? 'page' : undefined} onClick={() => (n.id === 'pdf' && view === 'pdf' ? openPdf(null) : go(n.id))} title={`${n.label} (${mod}${n.key})`}>
-            <n.icon />{n.label}{n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}{n.id === 'noticias' && newsCount > 0 && <kbd className="num news-badge">{newsCount}</kbd>}
-          </button>
-        ))}
+        {NAV_TOP.map((n) => {
+          const isCurrent = n.id === 'pdf' ? view === 'pdf' || view === 'marcacoes' : view === n.id;
+          return (
+            <button
+              key={n.id}
+              aria-current={isCurrent ? 'page' : undefined}
+              onClick={() => {
+                if (n.id === 'pdf') {
+                  openPdf(null);
+                  go('pdf');
+                } else {
+                  go(n.id);
+                }
+              }}
+              title={`${n.label} (${mod}${n.key})`}
+            >
+              <n.icon />{n.label}{n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}
+            </button>
+          );
+        })}
         <div className="nav-sep" />
+        {NAV_BOTTOM.map((n) => {
+          const isCurrent = n.id === 'tarefas' ? tasksOpen : view === n.id;
+          return (
+            <button key={n.id} aria-current={isCurrent ? 'page' : undefined} onClick={() => go(n.id)} title={`${n.label} (${mod}${n.key})`}>
+              <n.icon />{n.label}
+              {n.id === 'tarefas' && openTasksCount > 0 && <kbd className="num">{openTasksCount}</kbd>}
+              {n.id === 'noticias' && newsCount > 0 && <kbd className="num news-badge">{newsCount}</kbd>}
+            </button>
+          );
+        })}
         <button aria-current={view === 'ajustes' ? 'page' : undefined} onClick={() => go('ajustes')} title={`Ajustes (${mod},)`}>
           <Settings2 />Ajustes
         </button>
@@ -225,10 +296,18 @@ function Sidebar() {
                 <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
                 <span className="pl-now-text">
                   <b>{station.name}</b>
-                  {sound.status === 'loading' ? <span>conectando…</span> : sound.status === 'error' ? <span>sem sinal</span> : null}
+                  {sound.status === 'loading' ? <span>conectando…</span> : sound.status === 'error' ? <span>sem sinal</span> : sound.status === 'paused' ? <span>pausado</span> : null}
                 </span>
               </button>
-              <button className="icon-btn sm" onClick={stopStation} aria-label="Parar rádio"><Pause /></button>
+              <button
+                className="icon-btn sm"
+                onClick={toggleStationPlay}
+                aria-label={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar rádio' : 'Tocar rádio'}
+                title={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar' : 'Continuar'}
+              >
+                {sound.status === 'playing' || sound.status === 'loading' ? <Pause /> : <Play />}
+              </button>
+              <button className="icon-btn sm" onClick={stopStation} aria-label="Fechar rádio" title="Fechar rádio"><X /></button>
             </div>
             {volumeBar}
           </div>
@@ -271,6 +350,7 @@ function Sidebar() {
             aria-label="Matéria estudada"
           >
             <option value="">Sem matéria</option>
+            <option value={ANKI_SUBJECT_ID}>Anki</option>
             {subjects.map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}

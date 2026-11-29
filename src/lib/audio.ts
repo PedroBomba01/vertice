@@ -57,7 +57,7 @@ export const AMBIENTS: { id: AmbientId; name: string; description: string }[] = 
 ];
 
 /* ---------------- rádio ---------------- */
-type RadioStatus = 'idle' | 'loading' | 'playing' | 'error';
+type RadioStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 let audio: HTMLAudioElement | null = null;
 let radioListener: (s: RadioStatus) => void = () => {};
 let currentUrls: string[] = [];
@@ -84,7 +84,7 @@ function ensureAudio() {
   audio.setAttribute('referrerpolicy', 'no-referrer');
   audio.addEventListener('playing', () => radioListener('playing'));
   audio.addEventListener('waiting', () => radioListener('loading'));
-  audio.addEventListener('error', () => tryNextUrl());
+  audio.addEventListener('error', () => { if (currentUrls.length) tryNextUrl(); });
   return audio;
 }
 
@@ -96,12 +96,20 @@ export function playRadio(urls: string[], volume: number) {
   radioListener('loading');
   a.play().catch(() => tryNextUrl());
 }
-export function stopRadio() {
+export function pauseRadio() {
   if (!audio) return;
+  currentUrls = [];
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
+  radioListener('paused');
+}
+export function stopRadio() {
+  if (!audio) return;
   currentUrls = [];
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
   radioListener('idle');
 }
 export function setRadioVolume(v: number) { if (audio) audio.volume = v; }

@@ -7,6 +7,14 @@ const dataDir = () => app.getPath('userData');
 const dataFile = () => path.join(dataDir(), 'vertice-data.json');
 
 let win;
+let timerWin = null;
+let timerReady = false;
+let timerDismissed = false;
+let timerPos = null;
+let timerBlurCheck = null;
+let timerState = { running: false, enabled: true, clock: '25:00', progress: 0, mode: 'focus', label: 'Foco', theme: 'dark', lastMinute: false };
+const TIMER_W = 252;
+const TIMER_H = 74;
 
 const boundsFile = () => path.join(dataDir(), 'janela.json');
 function loadBounds() {
@@ -64,7 +72,21 @@ function createWindow() {
   const keepBounds = () => {
     try { fs.mkdirSync(dataDir(), { recursive: true }); fs.writeFileSync(boundsFile(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })); } catch {}
   };
-  win.on('close', keepBounds);
+  win.on('close', () => {
+    keepBounds();
+    clearTimeout(timerBlurCheck);
+    if (timerWin && !timerWin.isDestroyed()) timerWin.destroy();
+    timerWin = null;
+    timerReady = false;
+  });
+  win.on('blur', () => scheduleTimerCheck(130));
+  win.on('minimize', () => syncTimerVisibility(true));
+  win.on('focus', () => {
+    clearTimeout(timerBlurCheck);
+    timerDismissed = false;
+    hideTimerOverlay();
+  });
+  win.on('restore', () => scheduleTimerCheck(100));
 
   if (isDev) win.loadURL(process.env.VITE_DEV_URL);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
@@ -76,6 +98,110 @@ function createWindow() {
   });
 }
 
+function getTimerPosition() {
+  const refBounds = timerPos
+    ? { x: timerPos.x, y: timerPos.y, width: TIMER_W, height: TIMER_H }
+    : (win && !win.isDestroyed() ? win.getBounds() : null);
+  const area = refBounds
+    ? screen.getDisplayMatching(refBounds).workArea
+    : screen.getPrimaryDisplay().workArea;
+  if (timerPos) {
+    const x = Math.max(area.x + 8, Math.min(area.x + area.width - TIMER_W - 8, timerPos.x));
+    const y = Math.max(area.y + 8, Math.min(area.y + area.height - TIMER_H - 8, timerPos.y));
+    return { x, y };
+  }
+  return {
+    x: area.x + area.width - TIMER_W - 18,
+    y: area.y + area.height - TIMER_H - 18,
+  };
+}
+
+function shouldShowTimerOverlay(forceAway = false) {
+  if (!timerState.running || !timerState.enabled || timerDismissed) return false;
+  if (!win || win.isDestroyed()) return false;
+  if (forceAway || win.isMinimized() || !win.isVisible()) return true;
+  const anyMainFocused = BrowserWindow.getAllWindows().some((w) => w !== timerWin && !w.isDestroyed() && w.isFocused());
+  return !anyMainFocused;
+}
+
+function hideTimerOverlay() {
+  if (timerWin && !timerWin.isDestroyed() && timerWin.isVisible()) timerWin.hide();
+}
+
+function ensureTimerWindow() {
+  if (timerWin && !timerWin.isDestroyed()) return timerWin;
+  timerReady = false;
+  const pos = getTimerPosition();
+  timerWin = new BrowserWindow({
+    width: TIMER_W,
+    height: TIMER_H,
+    x: pos.x,
+    y: pos.y,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    title: 'Vértice — Pomodoro',
+    webPreferences: {
+      preload: path.join(__dirname, 'timer-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+  timerWin.setAlwaysOnTop(true, 'floating');
+  try { timerWin.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true }); } catch {}
+  timerWin.on('moved', () => {
+    if (!timerWin || timerWin.isDestroyed()) return;
+    const [x, y] = timerWin.getPosition();
+    timerPos = { x, y };
+  });
+  timerWin.on('closed', () => {
+    timerWin = null;
+    timerReady = false;
+  });
+  timerWin.webContents.once('did-finish-load', () => {
+    timerReady = true;
+    if (!timerWin || timerWin.isDestroyed()) return;
+    timerWin.webContents.send('timer:state', timerState);
+    if (shouldShowTimerOverlay()) {
+      const p = getTimerPosition();
+      timerWin.setPosition(p.x, p.y, false);
+      timerWin.showInactive();
+    }
+  });
+  timerWin.loadFile(path.join(__dirname, 'timer.html'));
+  return timerWin;
+}
+
+function syncTimerVisibility(forceAway = false) {
+  if (!shouldShowTimerOverlay(forceAway)) {
+    hideTimerOverlay();
+    return;
+  }
+  const tw = ensureTimerWindow();
+  if (timerReady && tw && !tw.isDestroyed()) {
+    tw.webContents.send('timer:state', timerState);
+    if (!tw.isVisible()) {
+      const p = getTimerPosition();
+      tw.setPosition(p.x, p.y, false);
+      tw.showInactive();
+    }
+  }
+}
+
+function scheduleTimerCheck(delay = 130) {
+  clearTimeout(timerBlurCheck);
+  timerBlurCheck = setTimeout(() => syncTimerVisibility(false), delay);
+}
+
 app.setAppUserModelId('app.vertice.estudos');
 
 /* ---------- Navegador interno ---------- */
@@ -84,6 +210,7 @@ const CHROME_UA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
 const WEB_PARTITION = 'persist:vertice-web';
 
 app.whenReady().then(() => {
+  app.userAgentFallback = CHROME_UA();
   session.defaultSession.setUserAgent(CHROME_UA());
   const ses = session.fromPartition(WEB_PARTITION);
   ses.setUserAgent(CHROME_UA());
@@ -154,8 +281,27 @@ app.on('web-contents-created', (_e, contents) => {
     params.partition = WEB_PARTITION;
   });
   if (contents.getType() === 'webview') {
-    // Links que abririam nova janela viram nova aba no Vértice
+    // Popups de autenticação (window.open) abrem como janela filha mantendo window.opener e a mesma sessão;
+    // demais links que abririam nova janela viram nova aba no Vértice.
     contents.setWindowOpenHandler(({ url, disposition }) => {
+      if (disposition === 'new-window' && /^https?:/i.test(url)) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            parent: win && !win.isDestroyed() ? win : undefined,
+            width: 520,
+            height: 680,
+            autoHideMenuBar: true,
+            backgroundColor: initialLightTheme() ? '#f6f7f9' : '#000000',
+            webPreferences: {
+              partition: WEB_PARTITION,
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+            },
+          },
+        };
+      }
       const host = contents.hostWebContents;
       if (/^https?:/i.test(url) && host) host.send('web:open', { url, background: disposition === 'background-tab' });
       else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
@@ -163,10 +309,15 @@ app.on('web-contents-created', (_e, contents) => {
     });
     contents.on('before-input-event', (_ev, input) => {
       // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr/Shift para não quebrar teclado ABNT2)
-      if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && /^[1-7twlr,]$/i.test(input.key) && contents.hostWebContents) {
+      if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && /^[1-8twlr,]$/i.test(input.key) && contents.hostWebContents) {
         _ev.preventDefault();
         contents.hostWebContents.send('web:key', input.key.toLowerCase());
       }
+    });
+  } else if (contents.getType() === 'window') {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
     });
   }
 });
@@ -674,6 +825,45 @@ ipcMain.handle('web:clear', async () => {
   await ses.clearStorageData();
   await ses.clearCache();
   return true;
+});
+
+ipcMain.on('timer:sync', (_e, next) => {
+  if (!next || typeof next !== 'object') return;
+  const wasRunning = timerState.running;
+  timerState = {
+    running: !!next.running,
+    enabled: next.enabled !== false,
+    clock: String(next.clock || '00:00'),
+    progress: Number(next.progress) || 0,
+    mode: next.mode === 'short' || next.mode === 'long' ? next.mode : 'focus',
+    label: String(next.label || 'Foco').slice(0, 64),
+    theme: next.theme === 'light' ? 'light' : 'dark',
+    lastMinute: !!next.lastMinute,
+  };
+  if (!wasRunning && timerState.running) timerDismissed = false;
+  if (timerWin && !timerWin.isDestroyed() && timerReady) {
+    timerWin.webContents.send('timer:state', timerState);
+  }
+  syncTimerVisibility(false);
+});
+
+ipcMain.on('timer:overlay:pause', () => {
+  if (win && !win.isDestroyed()) win.webContents.send('timer:action', 'pause');
+});
+
+ipcMain.on('timer:overlay:focus', () => {
+  timerDismissed = false;
+  hideTimerOverlay();
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+});
+
+ipcMain.on('timer:overlay:dismiss', () => {
+  timerDismissed = true;
+  hideTimerOverlay();
 });
 
 /* ---------- utilidades ---------- */

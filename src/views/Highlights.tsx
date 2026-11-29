@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, extractHighlightText, loadPdf, type Note } from '../lib/pdf';
@@ -265,6 +265,9 @@ export default function Highlights() {
           </p>
         </div>
         <div className="actions">
+          <button className="btn" onClick={() => { openPdf(null); go('pdf'); }}>
+            <ArrowLeft />Voltar para Arquivos
+          </button>
           {extracting && <span className="faint" style={{ fontSize: 12.5, alignSelf: 'center', marginRight: 6 }}>Lendo textos dos PDFs…</span>}
           {filtered.length > 0 && (
             <button className="btn" onClick={handleCopyAll} title="Copiar todos os highlights filtrados">
@@ -283,7 +286,7 @@ export default function Highlights() {
           title="Nenhum highlight ainda"
           text="Abra um PDF, use a ferramenta Marca-texto (H) para destacar trechos importantes e eles aparecerão organizados aqui."
         >
-          <button className="btn primary" onClick={() => go('pdf')}><FileText />Ir para PDFs</button>
+          <button className="btn primary" onClick={() => go('pdf')}><FileText />Ir para Arquivos</button>
         </Empty>
       ) : (
         <>

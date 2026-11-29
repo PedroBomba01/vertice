@@ -1,23 +1,149 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CalendarDays, CheckSquare, Flag, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarDays, CheckSquare, ChevronDown, ChevronUp, Flag, GripHorizontal, Plus, Trash2, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import type { Task } from '../lib/types';
-import { addDays, dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
+import { addDays, dayKey, relDay, shortDate, todayKey } from '../lib/util';
 import { Check, Empty, inkVar } from '../components/ui';
 import { ask } from '../lib/confirm';
 
 type Filter = 'hoje' | 'semana' | 'todas' | 'feitas';
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+interface PadRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  collapsed?: boolean;
+}
+
+const STORAGE_KEY = 'vertice-tasks-pad-v1';
+const MIN_W = 320;
+const MIN_H = 280;
+
+function clampRect(r: PadRect): PadRect {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const w = Math.max(MIN_W, Math.min(r.w, vw - 24));
+  const h = Math.max(MIN_H, Math.min(r.h, vh - 48));
+  const maxX = Math.max(12, vw - w - 12);
+  const maxY = Math.max(38, vh - (r.collapsed ? 48 : h) - 12);
+  const x = Math.max(12, Math.min(r.x, maxX));
+  const y = Math.max(38, Math.min(r.y, maxY));
+  return { x, y, w, h, collapsed: !!r.collapsed };
+}
+
+function loadRect(): PadRect {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const fallback: PadRect = { x: Math.max(250, vw - 440 - 28), y: 56, w: 430, h: 520, collapsed: false };
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return clampRect(fallback);
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && typeof parsed.w === 'number' && typeof parsed.h === 'number') {
+      return clampRect(parsed);
+    }
+  } catch {}
+  return clampRect(fallback);
+}
 
 export default function Tasks() {
+  const tasksOpen = useStore((s) => s.tasksOpen);
   const tasks = useStore((s) => s.data.tasks);
   const subjects = useStore((s) => s.data.subjects);
-  const { addTask } = useStore.getState();
+  const { addTask, toggleTasks } = useStore.getState();
   const today = todayKey();
+
+  const [rect, setRect] = useState<PadRect>(loadRect);
+  const [interacting, setInteracting] = useState(false);
   const [filter, setFilter] = useState<Filter>('todas');
   const [title, setTitle] = useState('');
   const [due, setDue] = useState<string>(today);
   const [subjectId, setSubjectId] = useState('');
   const [priority, setPriority] = useState<0 | 1 | 2>(0);
+  const rectRef = useRef(rect);
+  rectRef.current = rect;
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(rect)); } catch {}
+  }, [rect]);
+
+  useEffect(() => {
+    const onResize = () => setRect((r) => clampRect(r));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const startMove = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button, input, select, label')) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const init = rectRef.current;
+    setInteracting(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const next = clampRect({
+        ...init,
+        x: init.x + (ev.clientX - startX),
+        y: init.y + (ev.clientY - startY),
+      });
+      setRect(next);
+    };
+    const onUp = () => {
+      setInteracting(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startResize = (dir: ResizeDir, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const init = rectRef.current;
+    setInteracting(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      let { x, y, w, h } = init;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      if (dir.includes('e')) {
+        w = Math.max(MIN_W, Math.min(vw - x - 12, init.w + dx));
+      }
+      if (dir.includes('s')) {
+        h = Math.max(MIN_H, Math.min(vh - y - 12, init.h + dy));
+      }
+      if (dir.includes('w')) {
+        const maxLeft = init.x + init.w - MIN_W;
+        const newX = Math.max(12, Math.min(maxLeft, init.x + dx));
+        w = init.w + (init.x - newX);
+        x = newX;
+      }
+      if (dir.includes('n')) {
+        const maxTop = init.y + init.h - MIN_H;
+        const newY = Math.max(38, Math.min(maxTop, init.y + dy));
+        h = init.h + (init.y - newY);
+        y = newY;
+      }
+      setRect({ x, y, w, h, collapsed: false });
+    };
+    const onUp = () => {
+      setInteracting(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const submit = () => {
     const clean = title.trim();
@@ -56,94 +182,186 @@ export default function Tasks() {
     return out;
   }, [tasks, filter, today]);
 
-  // últimos 7 dias de tarefas concluídas
-  const week = Array.from({ length: 7 }, (_, i) => addDays(today, i - 6)).map((k) => ({ k, n: tasks.filter((t) => t.doneAt && dayKey(t.doneAt) === k).length }));
-  const doneWeek = week.reduce((a, b) => a + b.n, 0);
+  const since7d = addDays(today, -6);
+  const doneWeek = tasks.filter((t) => t.doneAt && dayKey(t.doneAt) >= since7d).length;
   const dueToday = tasks.filter((t) => t.due === today);
   const doneToday = dueToday.filter((t) => t.done).length;
 
+  if (!tasksOpen) return null;
+
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>Tarefas</h1>
-          <p>{counts.todas ? `${counts.todas} abertas, ${counts.hoje} para hoje.` : 'Tudo em dia.'}</p>
-        </div>
-      </div>
+    <>
+      {interacting && <div className="tasks-pad-shield" />}
+      <aside
+        className={`tasks-pad${rect.collapsed ? ' collapsed' : ''}${interacting ? ' interacting' : ''}`}
+        style={{
+          left: rect.x,
+          top: rect.y,
+          width: rect.w,
+          height: rect.collapsed ? 'auto' : rect.h,
+        }}
+        aria-label="Bloco de tarefas"
+      >
+        {!rect.collapsed && (
+          <>
+            <div className="tp-resizer n" onMouseDown={(e) => startResize('n', e)} />
+            <div className="tp-resizer s" onMouseDown={(e) => startResize('s', e)} />
+            <div className="tp-resizer e" onMouseDown={(e) => startResize('e', e)} />
+            <div className="tp-resizer w" onMouseDown={(e) => startResize('w', e)} />
+            <div className="tp-resizer ne" onMouseDown={(e) => startResize('ne', e)} />
+            <div className="tp-resizer nw" onMouseDown={(e) => startResize('nw', e)} />
+            <div className="tp-resizer sw" onMouseDown={(e) => startResize('sw', e)} />
+            <div className="tp-resizer se" onMouseDown={(e) => startResize('se', e)} title="Arraste para ajustar o tamanho" />
+          </>
+        )}
 
-      <div className="quick-add">
-        <input placeholder="O que precisa ser feito?" value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && submit()} aria-label="Nova tarefa" />
-        <DueChip value={due} onChange={setDue} />
-        <select className="field" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} aria-label="Matéria">
-          <option value="">Sem matéria</option>
-          {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-        <button className={`chip${priority ? ' on' : ''}`} onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)} title="Prioridade" aria-label="Prioridade">
-          <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--fire)' : undefined }} />{['Normal', 'Alta', 'Urgente'][priority]}
-        </button>
-        <button className="btn primary" onClick={submit} disabled={!title.trim()}>Adicionar</button>
-      </div>
-
-      <div className="tasks-layout">
-        <div>
-          <div className="seg" role="group" aria-label="Filtro" style={{ marginBottom: 26 }}>
-            <button aria-pressed={filter === 'hoje'} onClick={() => setFilter('hoje')}>Hoje<span className="count">{counts.hoje}</span></button>
-            <button aria-pressed={filter === 'semana'} onClick={() => setFilter('semana')}>7 dias<span className="count">{counts.semana}</span></button>
-            <button aria-pressed={filter === 'todas'} onClick={() => setFilter('todas')}>Todas<span className="count">{counts.todas}</span></button>
-            <button aria-pressed={filter === 'feitas'} onClick={() => setFilter('feitas')}>Concluídas<span className="count">{counts.feitas}</span></button>
+        <header
+          className="tasks-pad-head"
+          onMouseDown={startMove}
+          onDoubleClick={() => setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }))}
+        >
+          <div className="tp-title">
+            <CheckSquare size={15} className="tp-icon" />
+            <b>Tarefas</b>
+            <span className="tp-sub num">
+              {counts.todas ? `${counts.todas} ${counts.todas === 1 ? 'aberta' : 'abertas'}${counts.hoje ? ` · ${counts.hoje} hoje` : ''}` : 'Tudo em dia'}
+            </span>
           </div>
+          <GripHorizontal size={14} className="tp-grip" />
+          <div className="tp-actions">
+            <button
+              className="icon-btn sm"
+              onClick={() => setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }))}
+              aria-label={rect.collapsed ? 'Expandir tarefas' : 'Recolher tarefas'}
+              title={rect.collapsed ? 'Expandir' : 'Recolher'}
+            >
+              {rect.collapsed ? <ChevronDown /> : <ChevronUp />}
+            </button>
+            <button
+              className="icon-btn sm"
+              onClick={() => toggleTasks(false)}
+              aria-label="Fechar tarefas"
+              title="Fechar (Ctrl 7)"
+            >
+              <X />
+            </button>
+          </div>
+        </header>
 
-          {groups.length === 0 ? (
-            <Empty icon={<CheckSquare size={20} />} title={filter === 'feitas' ? 'Nenhuma tarefa concluída' : 'Nada por aqui'} text={filter === 'feitas' ? 'Marque tarefas como feitas e elas aparecem aqui.' : 'Escreva uma tarefa no campo acima e tecle Enter.'} />
-          ) : groups.map((g) => (
-            <div className="group" key={g.key}>
-              <h3 className={g.late ? 'late' : ''}>{g.title.charAt(0).toUpperCase() + g.title.slice(1)}<span>{g.items.length}</span></h3>
-              {g.items.map((t) => <TaskRow key={t.id} t={t} />)}
+        {!rect.collapsed && (
+          <>
+            <div className="tp-add">
+              <div className="tp-add-top">
+                <input
+                  placeholder="O que precisa ser feito?"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && submit()}
+                  aria-label="Nova tarefa"
+                />
+                <button className="btn primary tp-add-btn" onClick={submit} disabled={!title.trim()} title="Adicionar tarefa">
+                  <Plus />Adicionar
+                </button>
+              </div>
+              <div className="tp-add-meta">
+                <DueChip value={due} onChange={setDue} />
+                <select className="field tp-subj-select" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} aria-label="Matéria">
+                  <option value="">Sem matéria</option>
+                  {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <button
+                  className={`chip tp-prio-chip${priority ? ' on' : ''}`}
+                  onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)}
+                  title="Prioridade"
+                  aria-label="Prioridade"
+                >
+                  <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--fire)' : undefined }} />
+                  {['Normal', 'Alta', 'Urgente'][priority]}
+                </button>
+              </div>
             </div>
-          ))}
-          {filter === 'feitas' && counts.feitas > 0 && (
-            <button className="btn ghost" onClick={async () => {
-              const doneTasks = tasks.filter((t) => t.done);
-              if (await ask(`Apagar ${doneTasks.length} tarefa(s) concluída(s)?`, { text: 'Elas saem da lista e das contagens.', action: 'Apagar concluídas', danger: true })) {
-                useStore.getState().clearDone();
-              }
-            }}><Trash2 />Limpar concluídas</button>
-          )}
-        </div>
 
-        <aside className="side-stats" aria-label="Resumo das tarefas">
-          <div>
-            <div className="big num">{doneToday}<span className="faint">/{dueToday.length}</span></div>
-            <div className="lbl">concluídas das previstas para hoje</div>
-          </div>
-          <div>
-            <div className="big num">{doneWeek}</div>
-            <div className="lbl">concluídas nos últimos 7 dias</div>
-            <div className="week-dots">
-              {week.map((d) => (
-                <div key={d.k} className={d.k === today ? 'today' : ''}>
-                  <i className={d.n ? 'has num' : 'num'}>{d.n || ''}</i>
-                  {d.k === today ? 'hoje' : weekdayShort(d.k)}
+            <div className="tp-bar">
+              <div className="seg tp-seg" role="group" aria-label="Filtro">
+                <button aria-pressed={filter === 'hoje'} onClick={() => setFilter('hoje')}>Hoje<span className="count">{counts.hoje}</span></button>
+                <button aria-pressed={filter === 'semana'} onClick={() => setFilter('semana')}>7 dias<span className="count">{counts.semana}</span></button>
+                <button aria-pressed={filter === 'todas'} onClick={() => setFilter('todas')}>Todas<span className="count">{counts.todas}</span></button>
+                <button aria-pressed={filter === 'feitas'} onClick={() => setFilter('feitas')}>Feitas<span className="count">{counts.feitas}</span></button>
+              </div>
+            </div>
+
+            <div className="tp-body">
+              {groups.length === 0 ? (
+                <Empty
+                  icon={<CheckSquare size={18} />}
+                  title={filter === 'feitas' ? 'Nenhuma tarefa concluída' : 'Nada por aqui'}
+                  text={filter === 'feitas' ? 'Marque tarefas como feitas e elas aparecem aqui.' : 'Escreva uma tarefa acima e tecle Enter.'}
+                />
+              ) : (
+                groups.map((g) => (
+                  <div className="tp-group" key={g.key}>
+                    <h3 className={g.late ? 'late' : ''}>
+                      {g.title.charAt(0).toUpperCase() + g.title.slice(1)}
+                      <span>{g.items.length}</span>
+                    </h3>
+                    {g.items.map((t) => <TaskRow key={t.id} t={t} />)}
+                  </div>
+                ))
+              )}
+
+              {filter === 'feitas' && counts.feitas > 0 && (
+                <div style={{ padding: '8px 4px 4px' }}>
+                  <button
+                    className="btn ghost"
+                    onClick={async () => {
+                      const doneTasks = tasks.filter((t) => t.done);
+                      if (await ask(`Apagar ${doneTasks.length} tarefa(s) concluída(s)?`, { text: 'Elas saem da lista e das contagens.', action: 'Apagar concluídas', danger: true })) {
+                        useStore.getState().clearDone();
+                      }
+                    }}
+                  >
+                    <Trash2 />Limpar concluídas
+                  </button>
                 </div>
-              ))}
+              )}
             </div>
-          </div>
-        </aside>
-      </div>
-    </div>
+
+            <footer className="tp-foot">
+              <span className="num">Hoje: <b>{doneToday}/{dueToday.length}</b> concluídas</span>
+              <span className="num">Últimos 7 dias: <b>{doneWeek}</b></span>
+            </footer>
+          </>
+        )}
+      </aside>
+    </>
   );
 }
 
 function DueChip({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const today = todayKey();
   return (
-    <label className={`chip${value ? ' on' : ''}`} style={{ position: 'relative', cursor: 'pointer' }} title="Data">
+    <label className={`chip tp-due-chip${value ? ' on' : ''}`} style={{ position: 'relative', cursor: 'pointer' }} title="Data">
       <CalendarDays />
       {value ? relDay(value) : 'Sem data'}
-      <input type="date" value={value} min={addDays(today, -365)} onChange={(e) => onChange(e.target.value)}
-        style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }} aria-label="Data da tarefa"
-        onClick={(e) => (e.target as any).showPicker?.()} />
-      {value && <span role="button" aria-label="Remover data" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onChange(''); }} style={{ position: 'relative', zIndex: 1, display: 'grid' }}><X size={12} /></span>}
+      <input
+        type="date"
+        value={value}
+        min={addDays(today, -365)}
+        onChange={(e) => onChange(e.target.value)}
+        style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
+        aria-label="Data da tarefa"
+        onClick={(e) => (e.target as any).showPicker?.()}
+      />
+      {value && (
+        <span
+          role="button"
+          aria-label="Remover data"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onChange(''); }}
+          style={{ position: 'relative', zIndex: 1, display: 'grid' }}
+        >
+          <X size={11} />
+        </span>
+      )}
     </label>
   );
 }
@@ -168,28 +386,51 @@ function TaskRow({ t }: { t: Task }) {
   };
 
   return (
-    <div className={`task${t.done ? ' done' : ''}`}>
+    <div className={`tp-task${t.done ? ' done' : ''}`}>
       <Check on={t.done} onChange={(v) => updateTask(t.id, { done: v })} ink={s?.ink} round label={t.title} />
-      <div className="tt">
+      <div className="tp-task-main">
         <input
-          className="inline-edit"
+          className="inline-edit tp-task-input"
           value={draftTitle}
           onChange={(e) => setDraftTitle(e.target.value)}
           onBlur={commitTitle}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
           aria-label="Título"
         />
+        {(s || (t.priority > 0 && !t.done) || t.due) && (
+          <div className="tp-task-sub">
+            {t.priority > 0 && !t.done && <span className={`flag p${t.priority}`}>{t.priority === 2 ? 'Urgente' : 'Alta'}</span>}
+            {s && <span className="tp-task-subj"><i className="dot" style={inkVar(s.ink)} />{s.name}</span>}
+            <label className={`tp-task-due num${late ? ' late' : ''}`} style={{ position: 'relative', cursor: 'pointer' }}>
+              {t.due ? (late ? `${relDay(t.due)} · atrasada` : relDay(t.due)) : 'Sem data'}
+              <input
+                type="date"
+                value={t.due || ''}
+                onChange={(e) => updateTask(t.id, { due: e.target.value || undefined })}
+                style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
+                aria-label="Alterar data"
+                onClick={(e) => (e.target as any).showPicker?.()}
+              />
+            </label>
+          </div>
+        )}
       </div>
-      <span className="subj">
-        {t.priority > 0 && !t.done && <span className={`flag p${t.priority}`}>{t.priority === 2 ? 'Urgente' : 'Alta'}</span>}
-        {s && <><i className="dot" style={inkVar(s.ink)} />{s.name}</>}
-      </span>
-      <label className={`due num${late ? ' late' : ''}`} style={{ position: 'relative', cursor: 'pointer' }}>
-        {t.due ? (late ? `${relDay(t.due)}, atrasada` : relDay(t.due)) : 'Sem data'}
-        <input type="date" value={t.due || ''} onChange={(e) => updateTask(t.id, { due: e.target.value || undefined })}
-          style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }} aria-label="Alterar data" onClick={(e) => (e.target as any).showPicker?.()} />
-      </label>
-      <button className="icon-btn sm del" onClick={() => removeTask(t.id)} aria-label="Excluir tarefa"><Trash2 /></button>
+      {!s && !(t.priority > 0 && !t.done) && !t.due && (
+        <label className="tp-task-due num" style={{ position: 'relative', cursor: 'pointer' }}>
+          Data
+          <input
+            type="date"
+            value=""
+            onChange={(e) => updateTask(t.id, { due: e.target.value || undefined })}
+            style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
+            aria-label="Definir data"
+            onClick={(e) => (e.target as any).showPicker?.()}
+          />
+        </label>
+      )}
+      <button className="icon-btn sm del" onClick={() => removeTask(t.id)} aria-label="Excluir tarefa">
+        <Trash2 />
+      </button>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowLeftRight, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, ExternalLink, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
+  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, ExternalLink, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
   PenLine, Pencil, Plus, Redo2, Save, Search, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
@@ -326,7 +326,7 @@ function Library() {
       {hasTabs && <PdfTabBar />}
       <div className="main"><div className="page">
         <div className="page-head">
-          <div><h1>PDFs</h1><p>Leia, marque e rabisque sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
+          <div><h1>Arquivos</h1><p>Leia, marque e rabisque sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
           <div className="actions">
             <button className="btn" onClick={() => go('marcacoes')}><Highlighter />Marcações</button>
             <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
@@ -406,7 +406,10 @@ interface PdfLink {
   targetPage?: number;
 }
 
-const cleanNotes = (list: Note[]) => list.filter((n) => !(n.type === 'text' && !n.text.trim()));
+const cleanNotes = (list: Note[]): Note[] =>
+  list
+    .filter((n) => !(n.type === 'text' && !n.text.trim()))
+    .map((n) => (n.type === 'hl' && Array.isArray(n.rects) && n.rects.length > 1 ? { ...n, rects: mergeRects(n.rects) } : n));
 
 async function resolvePdfDest(pdf: PDFDocumentProxy, dest: unknown): Promise<{ page: number; y?: number } | null> {
   try {
@@ -454,11 +457,8 @@ export function PdfReader({
   inBrowser?: boolean;
 }) {
   const subjects = useStore((s) => s.data.subjects);
-  const allPdfs = useStore((s) => s.data.pdfs) || [];
-  const openId = useStore((s) => s.pdfOpen);
-  const splitId = useStore((s) => s.pdfSplit);
   const pdfJump = useStore((s) => s.pdfJump);
-  const { openPdf, openPdfSplit, openWebPdf, closePdfSplit, addPdfs, updatePdf, go, notify } = useStore.getState();
+  const { openPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -488,7 +488,6 @@ export function PdfReader({
   const loaded = useRef(false);
   const loadGen = useRef(0);
   const menu = useMenu();
-  const splitMenu = useMenu();
   const textCtxMenu = useMenu();
   const latest = useRef<{ notes: Note[]; dirty: boolean; page: number; pageDirty: boolean }>({ notes: [], dirty: false, page: Math.max(1, doc.lastPage || 1), pageDirty: false });
   const skipSaveRef = useRef(false);
@@ -869,7 +868,7 @@ export function PdfReader({
       pageElMap.set(n, pe);
     }
     if (!byPage.size) return;
-    const cleanFull = fallbackText.replace(/\s+/g, ' ').trim();
+    const cleanFull = cleanPdfCopyText(fallbackText);
     const now = Date.now();
     const add: Note[] = [...byPage.entries()].map(([n, rs]) => {
       let piece = cleanFull;
@@ -881,7 +880,7 @@ export function PdfReader({
             sub.selectNodeContents(pe);
             if (range.compareBoundaryPoints(Range.START_TO_START, sub) > 0) sub.setStart(range.startContainer, range.startOffset);
             if (range.compareBoundaryPoints(Range.END_TO_END, sub) < 0) sub.setEnd(range.endContainer, range.endOffset);
-            const t = sub.toString().replace(/\s+/g, ' ').trim();
+            const t = cleanPdfCopyText(sub.toString());
             if (t) piece = t;
           } catch {}
         }
@@ -889,6 +888,28 @@ export function PdfReader({
       return { id: uid(), type: 'hl', page: n, rects: mergeRects(rs), color: hlColor, text: piece || undefined, createdAt: now };
     });
     applyMutation((cur) => [...cur, ...add]);
+  };
+
+  // Ao trocar para caneta, marcador, texto ou borracha, limpa qualquer seleção de texto aberta
+  useEffect(() => {
+    if (tool !== 'select' && tool !== 'hl') {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && stage.current?.contains(sel.anchorNode)) {
+        sel.removeAllRanges();
+      }
+    }
+  }, [tool]);
+
+  // Clicar com o botão esquerdo fora de um texto (margens, fundo da página ou entre linhas) desfaz a seleção
+  const onStageMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('.textLayer span') || target.closest('input, textarea, select, button, a')) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) {
+      sel.removeAllRanges();
+    }
   };
 
   const onMouseUp = (e: React.MouseEvent) => {
@@ -900,9 +921,24 @@ export function PdfReader({
     sel.removeAllRanges();
   };
 
+  const onStageCopy = (e: React.ClipboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable)) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const anchorEl = sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as Element) : sel.anchorNode?.parentElement;
+    const focusEl = sel.focusNode?.nodeType === 1 ? (sel.focusNode as Element) : sel.focusNode?.parentElement;
+    if (!stage.current?.contains(sel.anchorNode) || (!anchorEl?.closest('.textLayer') && !focusEl?.closest('.textLayer'))) return;
+    const cleaned = cleanPdfCopyText(sel.toString());
+    if (!cleaned) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', cleaned);
+  };
+
   const onStageContextMenu = (e: React.MouseEvent) => {
     const sel = window.getSelection();
-    const text = sel?.toString().trim() || '';
+    const raw = sel?.toString() || '';
+    const text = cleanPdfCopyText(raw);
     if (!text || !sel || !sel.rangeCount) return;
     if (!stage.current?.contains(sel.anchorNode)) return;
     e.preventDefault();
@@ -1022,41 +1058,6 @@ export function PdfReader({
     setSaving(false);
   };
 
-  const openSplitMenu = (e: React.MouseEvent) => {
-    const candidates = allPdfs.filter((p) => p.id !== openId);
-    const pickForSplit = async () => {
-      const list = await bridge.pdfPick();
-      if (!list.length) return;
-      const ids = addPdfs(list);
-      if (ids[0]) openPdfSplit(ids[0]);
-    };
-    const swapSides = () => {
-      if (openId && splitId) {
-        const curLeft = openId;
-        const curRight = splitId;
-        useStore.setState({ pdfOpen: curRight, pdfSplit: curLeft });
-      }
-    };
-    splitMenu.open(e, [
-      { label: 'Abrir este PDF ao lado do navegador', icon: <Globe />, onClick: () => { openWebPdf(doc.id); go('web'); } },
-      'sep' as const,
-      ...(isSplit && openId && splitId ? [
-        { label: 'Inverter lados (esquerda ↔ direita)', icon: <ArrowLeftRight />, onClick: swapSides },
-        { label: 'Fechar visualização dupla', icon: <X />, danger: true, onClick: () => closePdfSplit() },
-        'sep' as const,
-      ] : []),
-      { label: 'Escolher novo PDF do computador…', icon: <Plus />, onClick: pickForSplit },
-      ...(candidates.length ? [
-        'sep' as const,
-        ...candidates.slice(0, 12).map((p) => ({
-          label: splitId === p.id ? `✓ Ao lado: ${p.name}` : `Abrir ao lado: ${p.name}`,
-          icon: <FileText />,
-          onClick: () => openPdfSplit(p.id),
-        })),
-      ] : []),
-    ]);
-  };
-
   const toolBtn = (t: Tool, icon: React.ReactNode, label: string, key: string) => (
     <button className={`tool${tool === t ? ' on' : ''}`} onClick={() => setTool(t)} title={`${label} (${key})`} aria-pressed={tool === t} aria-label={label}>{icon}</button>
   );
@@ -1159,12 +1160,12 @@ export function PdfReader({
           ) : <button className="tool" onClick={() => setSearch((s) => ({ ...s, open: true }))} title="Buscar (Ctrl+F)" aria-label="Buscar"><Search /></button>}
           {!inBrowser && (
             <button
-              className={`tool${isSplit ? ' on' : ''}`}
-              onClick={openSplitMenu}
-              title="Ver lado a lado"
-              aria-label="Ver lado a lado"
+              className="tool"
+              onClick={() => go('web')}
+              title="Abrir navegador"
+              aria-label="Abrir navegador"
             >
-              <Columns2 />
+              <Globe />
             </button>
           )}
           <button className={`tool${night ? ' on' : ''}`} onClick={() => { setNight(!night); try { localStorage.setItem('vertice-pdf-night', night ? '0' : '1'); } catch {} }} title="Páginas escuras" aria-label="Páginas escuras" aria-pressed={night}><Moon /></button>
@@ -1196,9 +1197,9 @@ export function PdfReader({
             onClose={() => setExcerptsOpen(false)}
           />
         )}
-        <div ref={stage} className={`pdf-stage tool-${tool}${night ? ' night' : ''}`} onScroll={onScroll} onMouseUp={onMouseUp} onContextMenu={onStageContextMenu} onWheel={onWheel}>
+        <div ref={stage} className={`pdf-stage tool-${tool}${night ? ' night' : ''}`} onScroll={onScroll} onMouseDown={onStageMouseDown} onMouseUp={onMouseUp} onCopy={onStageCopy} onContextMenu={onStageContextMenu} onWheel={onWheel}>
           {error ? (
-            <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>{inBrowser ? 'Fechar PDF' : 'Voltar para PDFs'}</button></div>
+            <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>{inBrowser ? 'Fechar PDF' : 'Voltar para Arquivos'}</button></div>
           ) : !pdf ? <div className="pdf-error"><span className="spin" /></div> : (
             <div className="pdf-pages" style={{ height: tops[tops.length - 1] + 24 }}>
               {sizes.map((s, i) => {
@@ -1224,7 +1225,6 @@ export function PdfReader({
       </div>
       {linking && <LinkPdfModal doc={doc} onClose={() => setLinking(false)} />}
       {menu.node}
-      {splitMenu.node}
       {textCtxMenu.node}
     </div>
   );
@@ -1875,6 +1875,39 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
 
 /* ================= utilidades ================= */
 
+// Remove quebras de linha artificiais do layout do PDF para copiar como texto corrido,
+// juntando palavras hifenizadas no fim da linha e preservando parágrafos e itens de lista.
+function cleanPdfCopyText(raw: string): string {
+  const normalized = raw
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00AD\n/g, '')
+    .replace(/\u00AD/g, '')
+    .replace(/([A-Za-zÀ-ÿ])-\s*\n\s*([a-zà-ÿ])/g, '$1$2');
+
+  const paragraphs = normalized.split(/\n[ \t]*\n+/);
+  const cleaned = paragraphs
+    .map((para) => {
+      const lines = para.split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+      if (!lines.length) return '';
+      let out = lines[0];
+      for (let i = 1; i < lines.length; i++) {
+        const cur = lines[i];
+        const startsBullet = /^[•●○▪▫▸▹►➤➢]/.test(cur);
+        const prevEndsBlock = /[.;:!?]$/.test(out);
+        const startsListItem = /^(?:[-–—]\s+|(?:[a-zA-Z]|\d{1,3})[.)]\s+|[IVXLCDM]{1,6}\s*[-–.)]\s+|Art\.\s+\d|§\s*\d|Parágrafo único\b)/.test(cur);
+        if (startsBullet || (prevEndsBlock && startsListItem)) {
+          out += '\n' + cur;
+        } else {
+          out += ' ' + cur;
+        }
+      }
+      return out;
+    })
+    .filter(Boolean);
+
+  return cleaned.join('\n\n').trim();
+}
+
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
 
 function markHits(div: HTMLElement, q: string) {
@@ -1888,18 +1921,63 @@ function markHits(div: HTMLElement, q: string) {
   });
 }
 
-// Junta retângulos da mesma linha que se tocam
+// Agrupa retângulos por linha visual e une palavras da mesma linha (inclusive em texto justificado
+// ou com pequenos deslocamentos verticais como "1°"), mantendo a altura uniforme na linha.
 function mergeRects(rs: number[][]) {
-  const norm = rs.map(([a, b, c, d]) => [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]).sort((p, q) => q[1] - p[1] || p[0] - q[0]);
-  const out: number[][] = [];
+  const norm = rs
+    .map(([a, b, c, d]) => [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)])
+    .filter(([x1, y1, x2, y2]) => x2 - x1 > 0.5 && y2 - y1 > 0.5);
+  if (!norm.length) return [];
+
+  // Ordena de cima para baixo (maior Y no PDF) para agrupar em linhas
+  norm.sort((p, q) => (q[1] + q[3]) / 2 - (p[1] + p[3]) / 2 || p[0] - q[0]);
+
+  const lines: { rects: number[][]; y1: number; y2: number }[] = [];
   for (const r of norm) {
-    const last = out[out.length - 1];
-    if (last) {
-      const overlapY = Math.min(last[3], r[3]) - Math.max(last[1], r[1]);
-      const minH = Math.min(last[3] - last[1], r[3] - r[1]);
-      if (overlapY > minH * 0.5 && r[0] <= last[2] + 3) { last[0] = Math.min(last[0], r[0]); last[1] = Math.min(last[1], r[1]); last[2] = Math.max(last[2], r[2]); last[3] = Math.max(last[3], r[3]); continue; }
+    const rh = r[3] - r[1];
+    const rMid = (r[1] + r[3]) / 2;
+    let targetLine: { rects: number[][]; y1: number; y2: number } | null = null;
+    for (const line of lines) {
+      const lh = line.y2 - line.y1;
+      const lMid = (line.y1 + line.y2) / 2;
+      const overlapY = Math.min(line.y2, r[3]) - Math.max(line.y1, r[1]);
+      const minH = Math.min(lh, rh);
+      if (overlapY > minH * 0.25 || Math.abs(rMid - lMid) <= Math.max(lh, rh) * 0.55) {
+        targetLine = line;
+        break;
+      }
     }
-    out.push([...r]);
+    if (targetLine) {
+      targetLine.rects.push(r);
+      targetLine.y1 = Math.min(targetLine.y1, r[1]);
+      targetLine.y2 = Math.max(targetLine.y2, r[3]);
+    } else {
+      lines.push({ rects: [r], y1: r[1], y2: r[3] });
+    }
   }
+
+  const out: number[][] = [];
+  for (const line of lines) {
+    // Dentro da mesma linha, ordena da esquerda para a direita
+    line.rects.sort((p, q) => p[0] - q[0] || p[2] - q[2]);
+    const lineH = line.y2 - line.y1;
+    // Em parágrafos justificados o espaço entre palavras pode chegar a ~2x a altura da fonte;
+    // colunas distintas em PDFs têm distância maior.
+    const maxGap = Math.max(18, lineH * 2.2);
+    const mergedLine: number[][] = [];
+    for (const r of line.rects) {
+      const last = mergedLine[mergedLine.length - 1];
+      if (last && r[0] <= last[2] + maxGap) {
+        last[0] = Math.min(last[0], r[0]);
+        last[1] = Math.min(last[1], r[1]);
+        last[2] = Math.max(last[2], r[2]);
+        last[3] = Math.max(last[3], r[3]);
+      } else {
+        mergedLine.push([...r]);
+      }
+    }
+    out.push(...mergedLine);
+  }
+
   return out.map((r) => r.map((v) => +v.toFixed(2)));
 }
