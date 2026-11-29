@@ -1,14 +1,15 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, ChevronDown, ChevronUp, Columns2, Eraser, FileText, FolderOpen, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
-  PenLine, Plus, Redo2, Save, Search, Trash2, Type, Undo2, X, Brush,
+  ArrowLeft, ArrowLeftRight, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, ExternalLink, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
+  PenLine, Pencil, Plus, Redo2, Save, Search, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
+import { useWeb, normalizeUrl } from '../lib/web';
 import { uid } from '../lib/util';
-import type { PdfDoc } from '../lib/types';
+import type { PdfDoc, PdfExcerpt } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 
@@ -21,7 +22,8 @@ function PdfTabBar() {
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const openPdfIds = useStore((s) => s.data.openPdfIds) || [];
   const subjects = useStore((s) => s.data.subjects);
-  const { openPdf, openPdfSplit, closePdfSplit, closePdfTab, addPdfs } = useStore.getState();
+  const { openPdf, openPdfSplit, closePdfSplit, closePdfTab, movePdfTab, addPdfs } = useStore.getState();
+  const [dragTab, setDragTab] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
 
   const tabIds = useMemo(() => {
     const valid = openPdfIds.filter((id) => pdfs.some((p) => p.id === id));
@@ -56,15 +58,45 @@ function PdfTabBar() {
         const activeLeft = openId === p.id;
         const activeRight = splitId === p.id;
         const active = activeLeft || activeRight;
+        const isDragging = dragTab?.id === p.id;
+        const isDropTarget = dragTab && dragTab.over === p.id && dragTab.id !== p.id;
         return (
           <div
             key={p.id}
             role="tab"
             aria-selected={active}
-            className={`web-tab${activeLeft ? ' on' : ''}${activeRight ? ' on split-tab' : ''}`}
+            draggable
+            onDragStart={(e) => {
+              e.stopPropagation();
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('application/x-vertice-pdf-tab', p.id);
+              setDragTab({ id: p.id, over: null, after: false });
+            }}
+            onDragOver={(e) => {
+              if (!dragTab) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const after = e.clientX > rect.left + rect.width / 2;
+              if (dragTab.over !== p.id || dragTab.after !== after) {
+                setDragTab({ id: dragTab.id, over: p.id, after });
+              }
+            }}
+            onDrop={(e) => {
+              if (!dragTab) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const after = e.clientX > rect.left + rect.width / 2;
+              movePdfTab(dragTab.id, p.id, after);
+              setDragTab(null);
+            }}
+            onDragEnd={() => setDragTab(null)}
+            className={`web-tab${activeLeft ? ' on' : ''}${activeRight ? ' on split-tab' : ''}${isDragging ? ' tab-dragging' : ''}${isDropTarget ? (dragTab.after ? ' tab-drop-right' : ' tab-drop-left') : ''}`}
             onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closePdfTab(p.id); } }}
             onClick={() => openPdf(p.id)}
-            title={activeRight ? `${p.name} (aberto ao lado)` : p.name}
+            title={activeRight ? `${p.name} (aberto ao lado)` : `${p.name} — arraste para mover a aba`}
           >
             {s ? <i className="dot" style={inkVar(s.ink)} /> : <FileText size={14} />}
             <span className="tl">{p.name}</span>
@@ -95,15 +127,21 @@ function PdfTabBar() {
   );
 }
 
+function fmtPageRange(start: number, end?: number) {
+  return end && end > start ? `p. ${start}–${end}` : `p. ${start}`;
+}
+
 function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
   const subjects = useStore((s) => s.data.subjects);
-  const { updatePdf, notify } = useStore.getState();
-  const [subjectId, setSubjectId] = useState(doc.subjectId || '');
-  const [topicId, setTopicId] = useState(doc.topicId || '');
+  const liveDoc = useStore((s) => (s.data.pdfs || []).find((p) => p.id === doc.id)) || doc;
+  const { updatePdf, removePdfExcerpt, openPdf, notify } = useStore.getState();
+  const [subjectId, setSubjectId] = useState(liveDoc.subjectId || '');
+  const [topicId, setTopicId] = useState(liveDoc.topicId || '');
   const subject = subjects.find((s) => s.id === subjectId);
+  const excerpts = liveDoc.excerpts || [];
 
   const save = () => {
-    updatePdf(doc.id, {
+    updatePdf(liveDoc.id, {
       subjectId: subjectId || undefined,
       topicId: subjectId && topicId ? topicId : undefined,
     });
@@ -117,11 +155,11 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          {doc.subjectId && (
+          {liveDoc.subjectId && (
             <button
               className="btn ghost left"
               onClick={() => {
-                updatePdf(doc.id, { subjectId: undefined, topicId: undefined });
+                updatePdf(liveDoc.id, { subjectId: undefined, topicId: undefined });
                 notify('Vínculo removido.');
                 onClose();
               }}
@@ -136,7 +174,7 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
     >
       <div>
         <span className="label">Arquivo</span>
-        <div style={{ fontSize: 13.5, color: 'var(--text)' }}>{doc.name}</div>
+        <div style={{ fontSize: 13.5, color: 'var(--text)' }}>{liveDoc.name}</div>
       </div>
       <div>
         <label className="label" htmlFor="pdf-link-subj">Matéria</label>
@@ -154,7 +192,7 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
       </div>
       {subject && (
         <div>
-          <label className="label" htmlFor="pdf-link-top">Assunto / tópico (opcional)</label>
+          <label className="label" htmlFor="pdf-link-top">Assunto / tópico único (opcional)</label>
           <select
             id="pdf-link-top"
             className="field"
@@ -168,7 +206,39 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
               </option>
             ))}
           </select>
-          <p className="hint">Na aba Matérias, aparecerá um botão para abrir este PDF direto na matéria ou no tópico escolhido.</p>
+          <p className="hint">Se este PDF for grande e cobrir vários assuntos, deixe em “Matéria inteira” e use o painel Trechos no leitor para vincular intervalos de páginas a cada assunto.</p>
+        </div>
+      )}
+      {excerpts.length > 0 && (
+        <div>
+          <span className="label">Trechos vinculados ({excerpts.length})</span>
+          <div className="modal-excerpts">
+            {excerpts.map((ex) => {
+              const s = subjects.find((x) => x.id === ex.subjectId);
+              const t = s?.topics.find((x) => x.id === ex.topicId);
+              return (
+                <div key={ex.id} className="modal-excerpt-row">
+                  <button
+                    className="modal-excerpt-go"
+                    onClick={() => { onClose(); openPdf(liveDoc.id, ex.startPage); }}
+                    title={`Abrir na página ${ex.startPage}`}
+                  >
+                    {s && <i className="dot" style={inkVar(s.ink)} />}
+                    <span className="t">{t?.title || 'Assunto'}{ex.label ? ` · ${ex.label}` : ''}</span>
+                    <span className="pg num">{fmtPageRange(ex.startPage, ex.endPage)}</span>
+                  </button>
+                  <button
+                    className="icon-btn sm"
+                    onClick={() => removePdfExcerpt(liveDoc.id, ex.id)}
+                    aria-label="Remover trecho"
+                    title="Remover trecho"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </Modal>
@@ -189,7 +259,7 @@ export default function Pdfs() {
     <div className="reader-shell">
       <PdfTabBar />
       <div className={`reader-workspace${splitDoc ? ' is-split' : ''}`}>
-        <Reader
+        <PdfReader
           key={doc.id}
           doc={doc}
           side="left"
@@ -198,7 +268,7 @@ export default function Pdfs() {
           onFocus={() => setActiveSide('left')}
         />
         {splitDoc && (
-          <Reader
+          <PdfReader
             key={splitDoc.id}
             doc={splitDoc}
             side="right"
@@ -218,7 +288,7 @@ function Library() {
   const pdfsRaw = useStore((s) => s.data.pdfs);
   const openPdfIds = useStore((s) => s.data.openPdfIds) || [];
   const subjects = useStore((s) => s.data.subjects);
-  const { addPdfs, openPdf, openPdfSplit, removePdf } = useStore.getState();
+  const { addPdfs, openPdf, openPdfSplit, openWebPdf, go, removePdf } = useStore.getState();
   const [linking, setLinking] = useState<PdfDoc | null>(null);
   const menu = useMenu();
   const pdfs = useMemo(() => [...(pdfsRaw || [])].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), [pdfsRaw]);
@@ -243,6 +313,7 @@ function Library() {
 
   const more = (e: React.MouseEvent, p: PdfDoc) => menu.open(e, [
     { label: 'Abrir em aba', icon: <FileText />, onClick: () => openPdf(p.id) },
+    { label: 'Abrir ao lado do navegador', icon: <Globe />, onClick: () => { openWebPdf(p.id); go('web'); } },
     ...(pdfs.length > 1 ? [{ label: 'Ver lado a lado com outro PDF', icon: <Columns2 />, onClick: () => openSideBySideWith(p) }] : []),
     { label: 'Vincular a matéria ou assunto…', icon: <Link2 />, onClick: () => setLinking(p) },
     ...(bridge.native ? [{ label: 'Mostrar na pasta', icon: <FolderOpen />, onClick: () => bridge.pdfReveal(p.path) }] : []),
@@ -256,7 +327,10 @@ function Library() {
       <div className="main"><div className="page">
         <div className="page-head">
           <div><h1>PDFs</h1><p>Leia, marque e rabisque sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
-          <div className="actions"><button className="btn primary" onClick={pick}><Plus />Abrir PDF</button></div>
+          <div className="actions">
+            <button className="btn" onClick={() => go('marcacoes')}><Highlighter />Marcações</button>
+            <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
+          </div>
         </div>
         {pdfs.length === 0 ? (
           <Empty icon={<FileText size={20} />} title="Nenhum PDF por aqui" text="Abra apostilas, leis secas e resumos. O Vértice lembra onde você parou em cada um.">
@@ -267,6 +341,7 @@ function Library() {
             {pdfs.map((p) => {
               const s = subjects.find((x) => x.id === p.subjectId);
               const tp = s?.topics.find((x) => x.id === p.topicId);
+              const exCount = p.excerpts?.length || 0;
               const prog = p.pages ? p.lastPage / p.pages : 0;
               return (
                 <div key={p.id} className="pdf-row" role="button" tabIndex={0} onClick={() => openPdf(p.id)} onKeyDown={(e) => e.key === 'Enter' && openPdf(p.id)} onContextMenu={(e) => more(e, p)}>
@@ -278,12 +353,20 @@ function Library() {
                   <button
                     className="pdf-link-chip"
                     onClick={(e) => { e.stopPropagation(); setLinking(p); }}
-                    title={s ? `Vinculado a ${s.name}${tp ? ` · ${tp.title}` : ''} (clique para alterar)` : 'Vincular a matéria ou assunto'}
+                    title={s ? `Vinculado a ${s.name}${tp ? ` · ${tp.title}` : ''}${exCount ? ` · ${exCount} ${exCount === 1 ? 'trecho' : 'trechos'}` : ''} (clique para alterar)` : 'Vincular a matéria ou assunto'}
                   >
                     {s ? (
                       <>
                         <i className="dot" style={inkVar(s.ink)} />
-                        <span className="pdf-link-text">{s.name}{tp ? ` · ${tp.title}` : ''}</span>
+                        <span className="pdf-link-text">
+                          {s.name}
+                          {tp ? ` · ${tp.title}` : exCount ? ` · ${exCount} ${exCount === 1 ? 'trecho' : 'trechos'}` : ''}
+                        </span>
+                      </>
+                    ) : exCount ? (
+                      <>
+                        <Bookmark size={13} />
+                        <span>{exCount} {exCount === 1 ? 'trecho' : 'trechos'}</span>
                       </>
                     ) : (
                       <>
@@ -314,25 +397,70 @@ function Library() {
 
 interface Size { w: number; h: number }
 
-function Reader({
+interface PdfLink {
+  id: string;
+  rect: [number, number, number, number];
+  dest?: unknown;
+  action?: string;
+  url?: string;
+  targetPage?: number;
+}
+
+const cleanNotes = (list: Note[]) => list.filter((n) => !(n.type === 'text' && !n.text.trim()));
+
+async function resolvePdfDest(pdf: PDFDocumentProxy, dest: unknown): Promise<{ page: number; y?: number } | null> {
+  try {
+    let arr: any[] | null = null;
+    if (typeof dest === 'string') {
+      arr = await pdf.getDestination(dest);
+    } else if (Array.isArray(dest)) {
+      arr = dest;
+    }
+    if (!arr || !arr.length) return null;
+    const ref = arr[0];
+    let pageIdx = -1;
+    if (typeof ref === 'number') {
+      pageIdx = ref;
+    } else if (ref && typeof ref === 'object') {
+      pageIdx = await pdf.getPageIndex(ref);
+    }
+    if (pageIdx < 0 || pageIdx >= pdf.numPages) return null;
+    const kind = arr[1]?.name;
+    let y: number | undefined;
+    if (kind === 'XYZ' && typeof arr[3] === 'number') y = arr[3];
+    else if ((kind === 'FitH' || kind === 'FitBH') && typeof arr[2] === 'number') y = arr[2];
+    else if (kind === 'FitR' && typeof arr[5] === 'number') y = arr[5];
+    return { page: pageIdx + 1, y };
+  } catch {
+    return null;
+  }
+}
+
+export function PdfReader({
   doc,
   side = 'left',
   isSplit = false,
   isFocused = true,
   onFocus,
+  onCloseSplit,
+  inBrowser = false,
 }: {
   doc: PdfDoc;
   side?: 'left' | 'right';
   isSplit?: boolean;
   isFocused?: boolean;
   onFocus?: () => void;
+  onCloseSplit?: () => void;
+  inBrowser?: boolean;
 }) {
   const subjects = useStore((s) => s.data.subjects);
   const allPdfs = useStore((s) => s.data.pdfs) || [];
   const openId = useStore((s) => s.pdfOpen);
   const splitId = useStore((s) => s.pdfSplit);
-  const { openPdf, openPdfSplit, closePdfSplit, addPdfs, updatePdf, notify } = useStore.getState();
+  const pdfJump = useStore((s) => s.pdfJump);
+  const { openPdf, openPdfSplit, openWebPdf, closePdfSplit, addPdfs, updatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
+  const [excerptsOpen, setExcerptsOpen] = useState(false);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState('');
   const [sizes, setSizes] = useState<Size[]>([]);
@@ -344,6 +472,7 @@ function Reader({
   const [penColor, setPenColor] = useState(PEN_COLORS[1]);
   const [penW, setPenW] = useState(1.6);
   const [page, setPage] = useState(Math.max(1, doc.lastPage || 1));
+  const [jumpBack, setJumpBack] = useState<number[]>([]);
   const [night, setNight] = useState(() => { try { return localStorage.getItem('vertice-pdf-night') === '1'; } catch { return false; } });
   const [search, setSearch] = useState<{ open: boolean; q: string; hits: number[]; i: number }>({ open: false, q: '', hits: [], i: 0 });
   const [saving, setSaving] = useState(false);
@@ -353,18 +482,28 @@ function Reader({
   const stage = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const lastQ = useRef('');
+  const lastJumpSeq = useRef(0);
   const viewports = useRef(new Map<number, PageViewport>());
   const texts = useRef(new Map<number, string>());
   const loaded = useRef(false);
   const loadGen = useRef(0);
   const menu = useMenu();
   const splitMenu = useMenu();
-  const latest = useRef<{ notes: Note[]; dirty: boolean; page: number }>({ notes: [], dirty: false, page: doc.lastPage || 1 });
+  const textCtxMenu = useMenu();
+  const latest = useRef<{ notes: Note[]; dirty: boolean; page: number; pageDirty: boolean }>({ notes: [], dirty: false, page: Math.max(1, doc.lastPage || 1), pageDirty: false });
+  const skipSaveRef = useRef(false);
+  const targetPageRef = useRef<number>(Math.max(1, doc.lastPage || 1));
+  const restored = useRef(false);
+  const restoring = useRef(true);
 
   /* carregar */
   const load = useCallback(async () => {
     const gen = ++loadGen.current;
-    setError(''); setPdf(null); loaded.current = false; lastQ.current = '';
+    restored.current = false;
+    restoring.current = true;
+    const savedDoc = (useStore.getState().data.pdfs || []).find((x) => x.id === doc.id);
+    targetPageRef.current = Math.max(1, savedDoc?.lastPage || latest.current.page || doc.lastPage || 1);
+    setError(''); setPdf(null); loaded.current = false; lastQ.current = ''; setJumpBack([]);
     viewports.current.clear(); texts.current.clear();
     const r = await bridge.pdfRead(doc.path);
     if (gen !== loadGen.current) return;
@@ -375,6 +514,11 @@ function Reader({
       if (gen !== loadGen.current) { (p as any)?.loadingTask?.destroy?.(); return; }
       const first = (await p.getPage(1)).getViewport({ scale: 1 });
       if (gen !== loadGen.current) return;
+      const clampedTarget = Math.max(1, Math.min(p.numPages, targetPageRef.current));
+      targetPageRef.current = clampedTarget;
+      latest.current.page = clampedTarget;
+      latest.current.pageDirty = false;
+      setPage(clampedTarget);
       setSizes(Array.from({ length: p.numPages }, () => ({ w: first.width, h: first.height })));
       setPdf(p);
       updatePdf(doc.id, { pages: p.numPages });
@@ -393,7 +537,10 @@ function Reader({
       })();
       const saved = await bridge.pdfNotesGet(doc.path);
       if (gen !== loadGen.current) return;
-      setNotes(Array.isArray(saved) ? saved : []);
+      const initialNotes = Array.isArray(saved) ? cleanNotes(saved) : [];
+      latest.current.notes = initialNotes;
+      latest.current.dirty = false;
+      setNotes(initialNotes);
       hist.current = { past: [], future: [] };
       loaded.current = true;
     } catch (e: any) {
@@ -407,8 +554,11 @@ function Reader({
   /* largura disponível */
   useLayoutEffect(() => {
     const el = stage.current; if (!el) return;
-    const ro = new ResizeObserver(() => setStageW(el.clientWidth));
-    ro.observe(el); setStageW(el.clientWidth);
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth > 0) setStageW(el.clientWidth);
+    });
+    ro.observe(el);
+    if (el.clientWidth > 0) setStageW(el.clientWidth);
     return () => ro.disconnect();
   }, []);
 
@@ -416,32 +566,145 @@ function Reader({
   const scale = zoom === 'fit' ? Math.max(0.3, Math.min(3, (stageW - (isSplit ? 44 : 80)) / maxW)) : zoom;
   const tops = useMemo(() => { const t: number[] = []; let y = 24; for (const s of sizes) { t.push(y); y += s.h * scale + GAP; } t.push(y); return t; }, [sizes, scale]);
 
-  const goTo = useCallback((n: number, smooth = false) => {
+  const goTo = useCallback((n: number, smooth = false, pdfY?: number) => {
+    if (!sizes.length) return;
     n = Math.max(1, Math.min(sizes.length, n));
-    stage.current?.scrollTo({ top: tops[n - 1] - 12, behavior: smooth ? 'smooth' : 'auto' });
-  }, [sizes.length, tops]);
+    latest.current.page = n;
+    latest.current.pageDirty = true;
+    setPage(n);
+    const pageH = sizes[n - 1]?.h ?? 0;
+    const extra = pdfY !== undefined && pageH ? Math.max(0, Math.min(pageH * scale, (pageH - pdfY) * scale)) : 0;
+    stage.current?.scrollTo({ top: Math.max(0, tops[n - 1] + extra - 12), behavior: smooth ? 'smooth' : 'auto' });
+  }, [sizes, tops, scale]);
 
-  // volta para a última página lida
-  const restored = useRef(false);
-  useEffect(() => {
-    if (pdf && sizes.length && !restored.current) { restored.current = true; requestAnimationFrame(() => goTo(doc.lastPage || 1)); }
-  }, [pdf, sizes.length, doc.lastPage, goTo]);
-
-  // mantém a página atual ao mudar o zoom
-  const prevScale = useRef(scale);
+  // volta para a última página lida (ou pula para o trecho solicitado) sem deixar o scroll inicial em 0 sobrescrever
   useLayoutEffect(() => {
-    if (prevScale.current !== scale && restored.current) goTo(page);
-    prevScale.current = scale;
-  }, [scale, page, goTo]);
+    if (!pdf || !sizes.length || restored.current) return;
+    const el = stage.current;
+    if (!el) return;
+    const jump = useStore.getState().pdfJump;
+    const matchesPane = inBrowser ? jump?.target === 'web' : jump?.target !== 'web';
+    const useJump = !!(jump && matchesPane && jump.id === doc.id && jump.seq !== lastJumpSeq.current);
+    if (useJump) {
+      lastJumpSeq.current = jump.seq;
+      latest.current.pageDirty = true;
+    }
+    const target = Math.max(1, Math.min(sizes.length, useJump ? jump.page : targetPageRef.current));
+    const topPos = Math.max(0, (tops[target - 1] ?? 24) - 12);
+    el.scrollTop = topPos;
+    latest.current.page = target;
+    setPage(target);
+    restored.current = true;
+    prevLayoutRef.current = { scale, page: target, top: tops[target - 1] ?? 24 };
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (stage.current) stage.current.scrollTop = Math.max(0, (tops[target - 1] ?? 24) - 12);
+      raf2 = requestAnimationFrame(() => {
+        restoring.current = false;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [pdf, sizes.length, doc.id, inBrowser]);
+
+  // pula para um trecho quando o PDF já está aberto
+  useEffect(() => {
+    if (!restored.current || !pdf || !sizes.length) return;
+    const matchesPane = inBrowser ? pdfJump?.target === 'web' : pdfJump?.target !== 'web';
+    if (pdfJump && matchesPane && pdfJump.id === doc.id && pdfJump.seq !== lastJumpSeq.current) {
+      lastJumpSeq.current = pdfJump.seq;
+      goTo(pdfJump.page, true);
+    }
+  }, [inBrowser, pdf, sizes.length, doc.id, pdfJump, goTo]);
+
+  // mantém a página atual fixa quando o zoom/largura muda ou quando tamanhos reais das páginas terminam de carregar
+  const prevLayoutRef = useRef<{ scale: number; page: number; top: number }>({ scale, page: 1, top: 24 });
+  useLayoutEffect(() => {
+    const el = stage.current;
+    if (!el || !restored.current || !tops.length) {
+      prevLayoutRef.current = { scale, page: latest.current.page, top: tops[Math.max(0, latest.current.page - 1)] ?? 24 };
+      return;
+    }
+    const curPage = Math.max(1, Math.min(sizes.length, latest.current.page));
+    const newTop = tops[curPage - 1] ?? 24;
+    const prev = prevLayoutRef.current;
+    if (Math.abs(prev.scale - scale) > 0.0005) {
+      restoring.current = true;
+      el.scrollTop = Math.max(0, newTop - 12);
+      requestAnimationFrame(() => { restoring.current = false; });
+    } else if (prev.page === curPage && Math.abs(newTop - prev.top) > 1) {
+      restoring.current = true;
+      el.scrollTop = Math.max(0, el.scrollTop + (newTop - prev.top));
+      requestAnimationFrame(() => { restoring.current = false; });
+    }
+    prevLayoutRef.current = { scale, page: curPage, top: newTop };
+  }, [scale, tops, sizes.length]);
 
   const onScroll = () => {
+    if (restoring.current || !restored.current) return;
     const el = stage.current; if (!el || !tops.length) return;
     const y = el.scrollTop + el.clientHeight * 0.35;
     let lo = 0, hi = sizes.length - 1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (tops[mid] <= y) lo = mid; else hi = mid - 1; }
-    if (lo + 1 !== page) setPage(lo + 1);
+    const nextPage = lo + 1;
+    prevLayoutRef.current = { scale, page: nextPage, top: tops[lo] ?? 24 };
+    if (nextPage !== latest.current.page) {
+      latest.current.page = nextPage;
+      latest.current.pageDirty = true;
+      setPage(nextPage);
+    }
   };
-  useEffect(() => { if (restored.current) { const t = setTimeout(() => updatePdf(doc.id, { lastPage: page }), 600); return () => clearTimeout(t); } }, [page, doc.id]);
+  useEffect(() => {
+    if (!restored.current || restoring.current || !latest.current.pageDirty) return;
+    const t = setTimeout(() => {
+      updatePdf(doc.id, { lastPage: page });
+      latest.current.pageDirty = false;
+    }, 300);
+    return () => clearTimeout(t);
+  }, [page, doc.id]);
+
+  /* navegação por links internos e externos do PDF */
+  const handleNavigateLink = useCallback(async (link: PdfLink) => {
+    if (link.url) {
+      if (/^(https?:|mailto:)/i.test(link.url)) bridge.external(link.url);
+      return;
+    }
+    if (link.action) {
+      const cur = latest.current.page;
+      if (link.action === 'FirstPage') { setJumpBack((h) => [...h.slice(-19), cur]); goTo(1, true); }
+      else if (link.action === 'LastPage') { setJumpBack((h) => [...h.slice(-19), cur]); goTo(sizes.length, true); }
+      else if (link.action === 'NextPage') goTo(cur + 1, true);
+      else if (link.action === 'PrevPage') goTo(cur - 1, true);
+      else if (link.action === 'GoBack') {
+        setJumpBack((h) => {
+          if (!h.length) return h;
+          const prev = h[h.length - 1];
+          goTo(prev, true);
+          return h.slice(0, -1);
+        });
+      }
+      return;
+    }
+    if (link.dest && pdf) {
+      const res = await resolvePdfDest(pdf, link.dest);
+      if (res) {
+        const cur = latest.current.page;
+        if (res.page !== cur) setJumpBack((h) => [...h.slice(-19), cur]);
+        goTo(res.page, true, res.y);
+      }
+    }
+  }, [pdf, sizes.length, goTo]);
+
+  const goBackLink = useCallback(() => {
+    setJumpBack((h) => {
+      if (!h.length) return h;
+      const prev = h[h.length - 1];
+      goTo(prev, true);
+      return h.slice(0, -1);
+    });
+  }, [goTo]);
 
   /* anotações: histórico e gravação */
   const applyMutation = useCallback((fn: (cur: Note[]) => Note[]) => {
@@ -451,21 +714,47 @@ function Reader({
       hist.current.past.push(cur);
       hist.current.future = [];
       if (hist.current.past.length > 200) hist.current.past.shift();
+      latest.current.notes = next;
       return next;
     });
   }, []);
 
   const handleAddNote = useCallback((n: Note) => applyMutation((cur) => [...cur, n]), [applyMutation]);
-  const handleRemoveNote = useCallback((id: string) => applyMutation((cur) => cur.filter((x) => x.id !== id)), [applyMutation]);
+  const handleRemoveNote = useCallback((id: string) => {
+    setEditing((ed) => (ed === id ? null : ed));
+    applyMutation((cur) => cur.filter((x) => x.id !== id));
+  }, [applyMutation]);
   const handleUpdateNote = useCallback((id: string, p: Partial<Note>) => applyMutation((cur) => cur.map((x) => (x.id === id ? ({ ...x, ...p } as Note) : x))), [applyMutation]);
+
+  // Atualiza texto em tempo real sem criar uma entrada de Ctrl+Z a cada letra
+  const handleTextDraft = useCallback((id: string, text: string) => {
+    setNotes((cur) => {
+      const next = cur.map((x) => (x.id === id && x.type === 'text' ? { ...x, text } : x));
+      latest.current.notes = next;
+      return next;
+    });
+  }, []);
+
+  const handleFinishText = useCallback((id: string, text: string) => {
+    setNotes((cur) => {
+      const next = !text.trim()
+        ? cur.filter((x) => x.id !== id)
+        : cur.map((x) => (x.id === id && x.type === 'text' ? { ...x, text } : x));
+      latest.current.notes = next;
+      return next;
+    });
+    setEditing((ed) => (ed === id ? null : ed));
+  }, []);
 
   const undo = useCallback(() => {
     const h = hist.current;
     if (!h.past.length) return;
+    setEditing(null);
     setNotes((cur) => {
       const prev = h.past.pop();
       if (!prev) return cur;
       h.future.push(cur);
+      latest.current.notes = prev;
       return prev;
     });
   }, []);
@@ -473,10 +762,12 @@ function Reader({
   const redo = useCallback(() => {
     const h = hist.current;
     if (!h.future.length) return;
+    setEditing(null);
     setNotes((cur) => {
       const next = h.future.pop();
       if (!next) return cur;
       h.past.push(cur);
+      latest.current.notes = next;
       return next;
     });
   }, []);
@@ -494,30 +785,73 @@ function Reader({
 
   useEffect(() => {
     if (!loaded.current) return;
+    if (skipSaveRef.current) {
+      skipSaveRef.current = false;
+      return;
+    }
     latest.current.notes = notes; latest.current.dirty = true;
-    const t = setTimeout(() => { bridge.pdfNotesSet(doc.path, notes); updatePdf(doc.id, { notes: notes.length }); latest.current.dirty = false; }, 400);
+    const t = setTimeout(() => {
+      const cleaned = cleanNotes(latest.current.notes);
+      bridge.pdfNotesSet(doc.path, cleaned);
+      updatePdf(doc.id, { notes: cleaned.length });
+      latest.current.dirty = false;
+    }, 350);
     return () => clearTimeout(t);
   }, [notes, doc.id, doc.path]);
-  useEffect(() => { latest.current.page = page; }, [page]);
-  // ao sair do leitor, grava o que ainda estava pendente
+  // Sincroniza anotações se outro painel (ex.: Marcações ou leitor principal) alterar este mesmo PDF
   useEffect(() => {
-    const flush = () => { const l = latest.current; if (l.dirty) { bridge.pdfNotesSetSync(doc.path, l.notes); l.dirty = false; } };
+    if (!loaded.current || latest.current.dirty) return;
+    let cancelled = false;
+    bridge.pdfNotesGet(doc.path).then((saved) => {
+      if (cancelled || latest.current.dirty || !Array.isArray(saved)) return;
+      const next = cleanNotes(saved);
+      if (JSON.stringify(next) !== JSON.stringify(cleanNotes(latest.current.notes))) {
+        latest.current.notes = next;
+        skipSaveRef.current = true;
+        setNotes(next);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [doc.notes, doc.path]);
+  useEffect(() => { latest.current.page = page; }, [page]);
+  // ao sair do leitor ou fechar o app, grava anotações e última página de forma síncrona
+  useEffect(() => {
+    const flush = () => {
+      const l = latest.current;
+      if (l.dirty) {
+        const cleaned = cleanNotes(l.notes);
+        bridge.pdfNotesSetSync(doc.path, cleaned);
+        updatePdf(doc.id, { notes: cleaned.length });
+        l.dirty = false;
+      }
+      if (restored.current && l.pageDirty && l.page >= 1) {
+        updatePdf(doc.id, { lastPage: l.page });
+        l.pageDirty = false;
+      }
+      bridge.saveSync(useStore.getState().data);
+    };
     window.addEventListener('beforeunload', flush);
     return () => window.removeEventListener('beforeunload', flush);
-  }, [doc.path]);
+  }, [doc.id, doc.path]);
   useEffect(() => () => {
     const l = latest.current;
-    if (l.dirty) { bridge.pdfNotesSet(doc.path, l.notes); updatePdf(doc.id, { notes: l.notes.length }); }
-    if (restored.current) updatePdf(doc.id, { lastPage: l.page });
+    if (l.dirty) {
+      const cleaned = cleanNotes(l.notes);
+      bridge.pdfNotesSet(doc.path, cleaned);
+      updatePdf(doc.id, { notes: cleaned.length });
+      l.dirty = false;
+    }
+    if (restored.current && l.pageDirty && l.page >= 1) {
+      updatePdf(doc.id, { lastPage: l.page });
+      l.pageDirty = false;
+    }
   }, [doc.id, doc.path]);
 
-  /* marca-texto a partir da seleção */
-  const onMouseUp = () => {
-    if (tool !== 'hl') return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-    const rects = [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 1 && r.height > 1);
+  /* marca-texto a partir da seleção (salva também o texto destacado) */
+  const highlightFromRange = (range: Range, fallbackText: string) => {
+    const rects = [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1);
     const byPage = new Map<number, number[][]>();
+    const pageElMap = new Map<number, HTMLElement>();
     const pagesEl = [...(stage.current?.querySelectorAll<HTMLElement>('.pdf-page') || [])];
     for (const r of rects) {
       const pe = pagesEl.find((p) => { const b = p.getBoundingClientRect(); return r.top + r.height / 2 >= b.top && r.top + r.height / 2 <= b.bottom && r.left + 1 >= b.left && r.right - 1 <= b.right; });
@@ -532,11 +866,81 @@ function Reader({
       const list = byPage.get(n) || [];
       list.push([x1, y1, x2, y2]);
       byPage.set(n, list);
+      pageElMap.set(n, pe);
     }
     if (!byPage.size) return;
-    const add: Note[] = [...byPage.entries()].map(([n, rs]) => ({ id: uid(), type: 'hl', page: n, rects: mergeRects(rs), color: hlColor }));
+    const cleanFull = fallbackText.replace(/\s+/g, ' ').trim();
+    const now = Date.now();
+    const add: Note[] = [...byPage.entries()].map(([n, rs]) => {
+      let piece = cleanFull;
+      if (byPage.size > 1) {
+        const pe = pageElMap.get(n);
+        if (pe) {
+          try {
+            const sub = document.createRange();
+            sub.selectNodeContents(pe);
+            if (range.compareBoundaryPoints(Range.START_TO_START, sub) > 0) sub.setStart(range.startContainer, range.startOffset);
+            if (range.compareBoundaryPoints(Range.END_TO_END, sub) < 0) sub.setEnd(range.endContainer, range.endOffset);
+            const t = sub.toString().replace(/\s+/g, ' ').trim();
+            if (t) piece = t;
+          } catch {}
+        }
+      }
+      return { id: uid(), type: 'hl', page: n, rects: mergeRects(rs), color: hlColor, text: piece || undefined, createdAt: now };
+    });
     applyMutation((cur) => [...cur, ...add]);
+  };
+
+  const onMouseUp = (e: React.MouseEvent) => {
+    if (e.button !== 0 || tool !== 'hl') return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    if (!stage.current?.contains(sel.anchorNode)) return;
+    highlightFromRange(sel.getRangeAt(0), sel.toString());
     sel.removeAllRanges();
+  };
+
+  const onStageContextMenu = (e: React.MouseEvent) => {
+    const sel = window.getSelection();
+    const text = sel?.toString().trim() || '';
+    if (!text || !sel || !sel.rangeCount) return;
+    if (!stage.current?.contains(sel.anchorNode)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const savedRange = sel.getRangeAt(0).cloneRange();
+    const isUrl = /^(https?:\/\/|www\.)\S+$/i.test(text);
+    textCtxMenu.open(e, [
+      {
+        label: 'Abrir no Navegador',
+        icon: <Globe />,
+        onClick: () => {
+          useWeb.getState().open(text);
+          go('web');
+        },
+      },
+      {
+        label: 'Copiar texto',
+        icon: <Copy />,
+        onClick: () => {
+          navigator.clipboard?.writeText(text).catch(() => {});
+          notify('Texto copiado.');
+        },
+      },
+      'sep',
+      {
+        label: 'Destacar com marca-texto',
+        icon: <Highlighter />,
+        onClick: () => {
+          highlightFromRange(savedRange, text);
+          window.getSelection()?.removeAllRanges();
+        },
+      },
+      ...(isUrl ? [{
+        label: 'Abrir no navegador padrão',
+        icon: <ExternalLink />,
+        onClick: () => bridge.external(normalizeUrl(text)),
+      }] : []),
+    ]);
   };
 
   const setZoomSaved = useCallback((z: number | 'fit') => { setZoom(z); try { localStorage.setItem('vertice-pdf-zoom', String(z)); } catch {} }, []);
@@ -547,8 +951,10 @@ function Reader({
   useEffect(() => {
     if (!isFocused) return;
     const k = (e: KeyboardEvent) => {
-      const typing = /INPUT|TEXTAREA/.test((e.target as HTMLElement).tagName);
-      const mod = e.ctrlKey || e.metaKey;
+      if (document.querySelector('.overlay')) return;
+      const target = e.target as HTMLElement | null;
+      const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
       if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
       if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo(); return; }
       if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); setSearch((s) => ({ ...s, open: true })); setTimeout(() => searchInputRef.current?.select()); return; }
@@ -592,15 +998,23 @@ function Reader({
   /* gravar no PDF */
   const save = async (mode: 'overwrite' | 'copy') => {
     if (!bytes.current) return;
-    if (!notes.length) { notify('Não há marcações para gravar.'); return; }
+    if (editing) setEditing(null);
+    const toSave = cleanNotes(latest.current.notes);
+    if (!toSave.length) { notify('Não há marcações para gravar.'); return; }
     if (mode === 'overwrite' && !(await ask('Gravar marcações no PDF original?', { text: 'Elas passam a fazer parte do arquivo e aparecem em qualquer leitor, mas não poderão mais ser apagadas no Vértice. Uma cópia do original fica guardada na pasta de dados do app.', action: 'Gravar no PDF' }))) return;
     setSaving(true);
     try {
-      const out = await bakeNotes(bytes.current, notes);
+      const out = await bakeNotes(bytes.current, toSave);
       const r = await bridge.pdfSave({ path: doc.path, data: out, mode });
       if (r.ok) {
-        if (mode === 'overwrite') { await bridge.pdfNotesSet(doc.path, []); updatePdf(doc.id, { notes: 0 }); restored.current = false; await load(); notify('Marcações gravadas no PDF.'); }
-        else notify('Cópia anotada salva.');
+        if (mode === 'overwrite') {
+          targetPageRef.current = latest.current.page;
+          await bridge.pdfNotesSet(doc.path, []);
+          updatePdf(doc.id, { notes: 0, lastPage: latest.current.page });
+          restored.current = false;
+          await load();
+          notify('Marcações gravadas no PDF.');
+        } else notify('Cópia anotada salva.');
       } else if (!r.canceled) notify(r.error || 'Não foi possível salvar.');
     } catch (e) {
       notify('Não foi possível gravar neste PDF.');
@@ -624,6 +1038,8 @@ function Reader({
       }
     };
     splitMenu.open(e, [
+      { label: 'Abrir este PDF ao lado do navegador', icon: <Globe />, onClick: () => { openWebPdf(doc.id); go('web'); } },
+      'sep' as const,
       ...(isSplit && openId && splitId ? [
         { label: 'Inverter lados (esquerda ↔ direita)', icon: <ArrowLeftRight />, onClick: swapSides },
         { label: 'Fechar visualização dupla', icon: <X />, danger: true, onClick: () => closePdfSplit() },
@@ -646,10 +1062,17 @@ function Reader({
   );
   const colors = tool === 'hl' || tool === 'marker' ? HL_COLORS : PEN_COLORS;
   const color = tool === 'hl' || tool === 'marker' ? hlColor : penColor;
-  const setColor = tool === 'hl' || tool === 'marker' ? setHlColor : setPenColor;
+  const handlePickColor = (c: string) => {
+    if (tool === 'hl' || tool === 'marker') setHlColor(c);
+    else {
+      setPenColor(c);
+      if (editing) handleUpdateNote(editing, { color: c });
+    }
+  };
 
   const linkedSubj = subjects.find((s) => s.id === doc.subjectId);
   const linkedTopic = linkedSubj?.topics.find((t) => t.id === doc.topicId);
+  const excerptsCount = doc.excerpts?.length || 0;
 
   return (
     <div className={`reader-pane${isFocused && isSplit ? ' focused' : ''}`} onMouseDown={onFocus}>
@@ -661,7 +1084,7 @@ function Reader({
           </span>
         )}
         <div className="tools" role="toolbar" aria-label="Ferramentas">
-          {toolBtn('select', <MousePointer2 />, 'Selecionar texto', 'V')}
+          {toolBtn('select', <MousePointer2 />, 'Selecionar texto e abrir links', 'V')}
           {toolBtn('hl', <Highlighter />, 'Marca-texto no texto', 'H')}
           {toolBtn('marker', <Brush />, 'Marca-texto livre', 'M')}
           {toolBtn('pen', <PenLine />, 'Caneta', 'P')}
@@ -670,7 +1093,16 @@ function Reader({
         </div>
         {(tool === 'hl' || tool === 'marker' || tool === 'pen' || tool === 'text') && (
           <div className="tools colors">
-            {colors.map((c) => <button key={c} className={`cdot${color === c ? ' on' : ''}`} style={{ background: c }} onClick={() => setColor(c)} aria-label={`Cor ${c}`} />)}
+            {colors.map((c) => (
+              <button
+                key={c}
+                className={`cdot${color === c ? ' on' : ''}`}
+                style={{ background: c }}
+                onMouseDown={(e) => { if (editing) e.preventDefault(); }}
+                onClick={() => handlePickColor(c)}
+                aria-label={`Cor ${c}`}
+              />
+            ))}
             {tool === 'pen' && <span className="widths">{[1, 1.6, 3].map((w) => <button key={w} className={`wdot${penW === w ? ' on' : ''}`} onClick={() => setPenW(w)} aria-label={`Espessura ${w}`}><i style={{ width: w * 2.6 + 2, height: w * 2.6 + 2 }} /></button>)}</span>}
           </div>
         )}
@@ -697,7 +1129,23 @@ function Reader({
           )}
         </button>
 
+        <button
+          className={`pdf-link-chip${excerptsOpen ? ' on' : ''}`}
+          onClick={() => setExcerptsOpen((v) => !v)}
+          title="Vincular trechos (intervalos de páginas) deste PDF a assuntos da matéria"
+          aria-pressed={excerptsOpen}
+        >
+          <Bookmark size={13} />
+          <span>Trechos{excerptsCount ? ` (${excerptsCount})` : ''}</span>
+        </button>
+
         <div className="reader-right">
+          {jumpBack.length > 0 && (
+            <button className="pdf-back-btn" onClick={goBackLink} title={`Voltar para a página ${jumpBack[jumpBack.length - 1]}`}>
+              <ArrowLeft size={13} />
+              <span className="num">p. {jumpBack[jumpBack.length - 1]}</span>
+            </button>
+          )}
           {search.open ? (
             <div className="pdf-search">
               <Search size={14} />
@@ -709,14 +1157,16 @@ function Reader({
               <button className="icon-btn sm" onClick={() => setSearch({ open: false, q: '', hits: [], i: 0 })} aria-label="Fechar busca"><X /></button>
             </div>
           ) : <button className="tool" onClick={() => setSearch((s) => ({ ...s, open: true }))} title="Buscar (Ctrl+F)" aria-label="Buscar"><Search /></button>}
-          <button
-            className={`tool${isSplit ? ' on' : ''}`}
-            onClick={openSplitMenu}
-            title="Ver 2 PDFs lado a lado"
-            aria-label="Ver 2 PDFs lado a lado"
-          >
-            <Columns2 />
-          </button>
+          {!inBrowser && (
+            <button
+              className={`tool${isSplit ? ' on' : ''}`}
+              onClick={openSplitMenu}
+              title="Ver lado a lado"
+              aria-label="Ver lado a lado"
+            >
+              <Columns2 />
+            </button>
+          )}
           <button className={`tool${night ? ' on' : ''}`} onClick={() => { setNight(!night); try { localStorage.setItem('vertice-pdf-night', night ? '0' : '1'); } catch {} }} title="Páginas escuras" aria-label="Páginas escuras" aria-pressed={night}><Moon /></button>
           <span className="zoom">
             <button className="tool" onClick={() => zoomBy(1 / 1.15)} aria-label="Diminuir zoom"><Minus /></button>
@@ -728,43 +1178,274 @@ function Reader({
             { label: 'Gravar no PDF original', icon: <Save />, onClick: () => save('overwrite') },
             { label: 'Salvar cópia anotada', icon: <FileText />, onClick: () => save('copy') },
           ])}><Save />{saving ? 'Gravando…' : isSplit ? '' : 'Salvar'}</button>
-          {isSplit && side === 'right' && (
-            <button className="tool" onClick={() => closePdfSplit()} title="Fechar 2º PDF" aria-label="Fechar 2º PDF">
+          {(onCloseSplit || (isSplit && side === 'right')) && (
+            <button className="tool" onClick={() => (onCloseSplit ? onCloseSplit() : closePdfSplit())} title={inBrowser ? 'Fechar PDF lateral' : 'Fechar 2º PDF'} aria-label={inBrowser ? 'Fechar PDF lateral' : 'Fechar 2º PDF'}>
               <X />
             </button>
           )}
         </div>
       </div>
 
-      <div ref={stage} className={`pdf-stage tool-${tool}${night ? ' night' : ''}`} onScroll={onScroll} onMouseUp={onMouseUp} onWheel={onWheel}>
-        {error ? (
-          <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (side === 'right' ? closePdfSplit() : openPdf(null))}>Voltar para PDFs</button></div>
-        ) : !pdf ? <div className="pdf-error"><span className="spin" /></div> : (
-          <div className="pdf-pages" style={{ height: tops[tops.length - 1] + 24 }}>
-            {sizes.map((s, i) => {
-              const pNotes = notesByPage.get(i + 1) || EMPTY_NOTES;
-              const pageEditing = editing && pNotes.some((n) => n.id === editing) ? editing : null;
-              return (
-                <PdfPage key={i} n={i + 1} pdf={pdf} size={s} scale={scale} top={tops[i]}
-                  pageNotes={pNotes} tool={tool} penColor={penColor} penW={penW} hlColor={hlColor} query={search.hits.includes(i + 1) ? search.q : ''}
-                  editing={pageEditing} setEditing={setEditing}
-                  viewports={viewports.current}
-                  onAdd={handleAddNote}
-                  onRemove={handleRemoveNote}
-                  onUpdate={handleUpdateNote}
-                />
-              );
-            })}
-          </div>
+      <div className={`reader-body${excerptsOpen ? ' with-excerpts' : ''}${isSplit ? ' split-body' : ''}`}>
+        {excerptsOpen && (
+          <ExcerptsPanel
+            doc={doc}
+            currentPage={page}
+            totalPages={sizes.length || doc.pages || 1}
+            onGo={(p) => goTo(p, true)}
+            onClose={() => setExcerptsOpen(false)}
+          />
         )}
+        <div ref={stage} className={`pdf-stage tool-${tool}${night ? ' night' : ''}`} onScroll={onScroll} onMouseUp={onMouseUp} onContextMenu={onStageContextMenu} onWheel={onWheel}>
+          {error ? (
+            <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>{inBrowser ? 'Fechar PDF' : 'Voltar para PDFs'}</button></div>
+          ) : !pdf ? <div className="pdf-error"><span className="spin" /></div> : (
+            <div className="pdf-pages" style={{ height: tops[tops.length - 1] + 24 }}>
+              {sizes.map((s, i) => {
+                const pNotes = notesByPage.get(i + 1) || EMPTY_NOTES;
+                const pageEditing = editing && pNotes.some((n) => n.id === editing) ? editing : null;
+                return (
+                  <PdfPage key={i} n={i + 1} pdf={pdf} size={s} scale={scale} top={tops[i]}
+                    pageNotes={pNotes} tool={tool} penColor={penColor} penW={penW} hlColor={hlColor} query={search.hits.includes(i + 1) ? search.q : ''}
+                    editing={pageEditing} hasEditing={editing !== null} setEditing={setEditing}
+                    viewports={viewports.current}
+                    onAdd={handleAddNote}
+                    onRemove={handleRemoveNote}
+                    onUpdate={handleUpdateNote}
+                    onTextDraft={handleTextDraft}
+                    onFinishText={handleFinishText}
+                    onNavigateLink={handleNavigateLink}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
       {linking && <LinkPdfModal doc={doc} onClose={() => setLinking(false)} />}
       {menu.node}
       {splitMenu.node}
+      {textCtxMenu.node}
     </div>
   );
 }
 const EMPTY_NOTES: Note[] = [];
+
+function ExcerptsPanel({
+  doc,
+  currentPage,
+  totalPages,
+  onGo,
+  onClose,
+}: {
+  doc: PdfDoc;
+  currentPage: number;
+  totalPages: number;
+  onGo: (page: number) => void;
+  onClose: () => void;
+}) {
+  const subjects = useStore((s) => s.data.subjects);
+  const { addPdfExcerpt, updatePdfExcerpt, removePdfExcerpt, notify } = useStore.getState();
+  const excerpts = doc.excerpts || [];
+
+  const defaultSubj = doc.subjectId && subjects.some((s) => s.id === doc.subjectId)
+    ? doc.subjectId
+    : (subjects[0]?.id || '');
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [subjectId, setSubjectId] = useState(defaultSubj);
+  const [topicId, setTopicId] = useState('');
+  const [startStr, setStartStr] = useState(String(currentPage));
+  const [endStr, setEndStr] = useState('');
+  const [label, setLabel] = useState('');
+  const [startTouched, setStartTouched] = useState(false);
+
+  // Acompanha a página atual no campo "De" enquanto o usuário não digitou manualmente e não está editando
+  useEffect(() => {
+    if (!editingId && !startTouched) setStartStr(String(currentPage));
+  }, [currentPage, editingId, startTouched]);
+
+  useEffect(() => {
+    if (!subjectId && defaultSubj) setSubjectId(defaultSubj);
+  }, [defaultSubj, subjectId]);
+
+  const subject = subjects.find((s) => s.id === subjectId);
+  const topics = subject?.topics || [];
+
+  const resetForm = () => {
+    setEditingId(null);
+    setSubjectId(defaultSubj);
+    setTopicId('');
+    setStartStr(String(currentPage));
+    setEndStr('');
+    setLabel('');
+    setStartTouched(false);
+  };
+
+  const startEdit = (ex: PdfExcerpt) => {
+    setEditingId(ex.id);
+    setSubjectId(ex.subjectId);
+    setTopicId(ex.topicId);
+    setStartStr(String(ex.startPage));
+    setEndStr(ex.endPage ? String(ex.endPage) : '');
+    setLabel(ex.label || '');
+    setStartTouched(true);
+  };
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subjectId || !topicId) return;
+    const startPage = Math.max(1, Math.min(totalPages, Number(startStr) || currentPage));
+    const parsedEnd = endStr.trim() ? Math.max(startPage, Math.min(totalPages, Number(endStr) || startPage)) : undefined;
+    if (editingId) {
+      updatePdfExcerpt(doc.id, editingId, { subjectId, topicId, startPage, endPage: parsedEnd, label: label.trim() || undefined });
+      notify('Trecho atualizado.');
+    } else {
+      addPdfExcerpt(doc.id, { subjectId, topicId, startPage, endPage: parsedEnd, label: label.trim() || undefined });
+      notify(`Trecho (${fmtPageRange(startPage, parsedEnd)}) vinculado ao assunto.`);
+    }
+    resetForm();
+  };
+
+  return (
+    <aside className="excerpts-panel" aria-label="Trechos vinculados">
+      <div className="excerpts-head">
+        <div>
+          <h3>Trechos do PDF</h3>
+          <p>Vincule páginas a assuntos sem recortar o arquivo.</p>
+        </div>
+        <button className="icon-btn sm" onClick={onClose} aria-label="Fechar painel de trechos"><X size={15} /></button>
+      </div>
+
+      {subjects.length === 0 ? (
+        <div className="excerpts-empty">
+          <p>Crie matérias e tópicos na aba Matérias para vincular trechos deste PDF.</p>
+        </div>
+      ) : (
+        <form className="excerpts-form" onSubmit={submit}>
+          <div>
+            <label className="label" htmlFor={`ex-subj-${doc.id}`}>Matéria</label>
+            <select
+              id={`ex-subj-${doc.id}`}
+              className="field"
+              value={subjectId}
+              onChange={(e) => { setSubjectId(e.target.value); setTopicId(''); }}
+            >
+              {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </div>
+
+          <div>
+            <label className="label" htmlFor={`ex-topic-${doc.id}`}>Assunto</label>
+            <select
+              id={`ex-topic-${doc.id}`}
+              className="field"
+              value={topicId}
+              onChange={(e) => setTopicId(e.target.value)}
+            >
+              <option value="">Escolha o assunto…</option>
+              {topics.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {'\u00A0\u00A0'.repeat(t.level * 2)}{t.title}
+                </option>
+              ))}
+            </select>
+            {topics.length === 0 && <p className="hint">Esta matéria ainda não tem assuntos cadastrados.</p>}
+          </div>
+
+          <div className="excerpts-pages-row">
+            <div>
+              <div className="excerpts-pg-lbl">
+                <label className="label" htmlFor={`ex-start-${doc.id}`}>Pág. inicial</label>
+                <button type="button" className="ex-now" onClick={() => { setStartStr(String(currentPage)); setStartTouched(true); }} title="Usar página atual">
+                  atual ({currentPage})
+                </button>
+              </div>
+              <input
+                id={`ex-start-${doc.id}`}
+                className="field num"
+                inputMode="numeric"
+                value={startStr}
+                onChange={(e) => { setStartStr(e.target.value.replace(/\D/g, '')); setStartTouched(true); }}
+                placeholder={String(currentPage)}
+              />
+            </div>
+            <div>
+              <div className="excerpts-pg-lbl">
+                <label className="label" htmlFor={`ex-end-${doc.id}`}>Pág. final</label>
+                <button type="button" className="ex-now" onClick={() => setEndStr(String(currentPage))} title="Usar página atual como fim">
+                  atual ({currentPage})
+                </button>
+              </div>
+              <input
+                id={`ex-end-${doc.id}`}
+                className="field num"
+                inputMode="numeric"
+                value={endStr}
+                onChange={(e) => setEndStr(e.target.value.replace(/\D/g, ''))}
+                placeholder="opcional"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="label" htmlFor={`ex-lbl-${doc.id}`}>Rótulo (opcional)</label>
+            <input
+              id={`ex-lbl-${doc.id}`}
+              className="field"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder="Ex.: Teoria, Resumo, Questões"
+            />
+          </div>
+
+          <div className="excerpts-actions">
+            {editingId && (
+              <button type="button" className="btn ghost" onClick={resetForm}>Cancelar</button>
+            )}
+            <button type="submit" className="btn primary" disabled={!subjectId || !topicId}>
+              {editingId ? 'Salvar trecho' : 'Vincular trecho'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="excerpts-list">
+        {excerpts.length === 0 ? (
+          <p className="excerpts-none">Nenhum trecho vinculado ainda. Navegue até o início de um assunto e vincule acima.</p>
+        ) : (
+          excerpts.map((ex) => {
+            const s = subjects.find((x) => x.id === ex.subjectId);
+            const t = s?.topics.find((x) => x.id === ex.topicId);
+            const active = currentPage >= ex.startPage && currentPage <= (ex.endPage ?? ex.startPage);
+            return (
+              <div key={ex.id} className={`excerpt-item${active ? ' active' : ''}${editingId === ex.id ? ' editing' : ''}`}>
+                <button className="excerpt-go" onClick={() => onGo(ex.startPage)} title={`Ir para ${fmtPageRange(ex.startPage, ex.endPage)}`}>
+                  <span className="excerpt-top">
+                    {s && <i className="dot" style={inkVar(s.ink)} />}
+                    <span className="excerpt-topic">{t?.title || 'Assunto'}</span>
+                    <span className="excerpt-pg num">{fmtPageRange(ex.startPage, ex.endPage)}</span>
+                  </span>
+                  {(ex.label || (s && s.id !== doc.subjectId)) && (
+                    <span className="excerpt-sub">
+                      {s && s.id !== doc.subjectId ? s.name : ''}
+                      {s && s.id !== doc.subjectId && ex.label ? ' · ' : ''}
+                      {ex.label || ''}
+                    </span>
+                  )}
+                </button>
+                <div className="excerpt-row-btns">
+                  <button className="icon-btn sm" onClick={() => startEdit(ex)} aria-label="Editar trecho" title="Editar trecho"><Pencil size={12} /></button>
+                  <button className="icon-btn sm" onClick={() => { if (editingId === ex.id) resetForm(); removePdfExcerpt(doc.id, ex.id); }} aria-label="Remover trecho" title="Remover trecho"><Trash2 size={12} /></button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
+}
 
 function PageInput({ page, total, onGo }: { page: number; total: number; onGo: (n: number) => void }) {
   const [v, setV] = useState(String(page));
@@ -779,14 +1460,201 @@ function PageInput({ page, total, onGo }: { page: number; total: number; onGo: (
   );
 }
 
+/* ================= nota de texto no PDF ================= */
+
+type TextNote = Extract<Note, { type: 'text' }>;
+
+function PdfTextNote({
+  note,
+  lx,
+  ly,
+  pageW,
+  pageH,
+  scale,
+  isEd,
+  tool,
+  onStartEdit,
+  onDraft,
+  onFinish,
+  onUpdate,
+  onRemove,
+}: {
+  note: TextNote;
+  lx: number;
+  ly: number;
+  pageW: number;
+  pageH: number;
+  scale: number;
+  isEd: boolean;
+  tool: Tool;
+  onStartEdit: () => void;
+  onDraft: (text: string) => void;
+  onFinish: (text: string) => void;
+  onUpdate: (patch: Partial<TextNote>) => void;
+  onRemove: () => void;
+}) {
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [val, setVal] = useState(note.text);
+  const valRef = useRef(note.text);
+  const doneRef = useRef(false);
+
+  useEffect(() => {
+    if (isEd) {
+      setVal(note.text);
+      valRef.current = note.text;
+      doneRef.current = false;
+    }
+  }, [isEd]);
+
+  const resize = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    const lines = el.value.split('\n');
+    el.rows = Math.max(1, lines.length);
+    el.style.width = '0px';
+    const maxW = Math.max(140, pageW - lx - 12);
+    el.style.width = `${Math.min(maxW, Math.max(140, el.scrollWidth + 10))}px`;
+  }, [pageW, lx]);
+
+  useLayoutEffect(() => {
+    if (isEd && taRef.current) {
+      resize(taRef.current);
+      taRef.current.focus();
+      const len = taRef.current.value.length;
+      taRef.current.setSelectionRange(len, len);
+    }
+  }, [isEd, scale, note.size, resize]);
+
+  const finish = useCallback(() => {
+    if (doneRef.current) return;
+    doneRef.current = true;
+    onFinish(valRef.current);
+  }, [onFinish]);
+
+  // Garante que nunca perca o texto se o componente desmontar durante a edição
+  useEffect(() => {
+    if (!isEd) return;
+    return () => {
+      if (!doneRef.current) {
+        doneRef.current = true;
+        onFinish(valRef.current);
+      }
+    };
+  }, [isEd, onFinish]);
+
+  const fontSize = note.size * scale;
+
+  if (!isEd) {
+    if (!note.text.trim()) return null;
+    return (
+      <div
+        className={`pdf-text${tool === 'eraser' ? ' erasable' : ''}`}
+        style={{ left: lx, top: ly, fontSize, color: note.color }}
+        onPointerDown={(e) => {
+          if (tool === 'eraser') { e.stopPropagation(); onRemove(); }
+          else if (tool === 'text' || tool === 'select') { e.stopPropagation(); onStartEdit(); }
+        }}
+        title={tool === 'eraser' ? 'Clique para apagar' : 'Clique para editar texto'}
+      >
+        {note.text}
+      </div>
+    );
+  }
+
+  const placeBarAbove = ly > 44 && ly + fontSize * 2.5 > pageH - 44;
+  const shiftLeft = lx > pageW - 210 ? Math.max(0, lx - (pageW - 210)) : 0;
+
+  return (
+    <div
+      ref={wrapRef}
+      className="pdf-text-wrap"
+      style={{ left: lx, top: ly }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onBlur={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && wrapRef.current?.contains(next)) return;
+        finish();
+      }}
+    >
+      <textarea
+        ref={taRef}
+        className="pdf-text editing"
+        style={{ fontSize, color: note.color }}
+        value={val}
+        placeholder="Digite o texto…"
+        rows={Math.max(1, val.split('\n').length)}
+        onChange={(e) => {
+          const nextVal = e.target.value;
+          setVal(nextVal);
+          valRef.current = nextVal;
+          onDraft(nextVal);
+          resize(e.target);
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.key === 'Enter')) {
+            e.preventDefault();
+            finish();
+          }
+        }}
+      />
+      <div
+        className={`pdf-text-bar${placeBarAbove ? ' above' : ''}`}
+        style={shiftLeft ? { transform: `translateX(-${shiftLeft}px)` } : undefined}
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        <button
+          type="button"
+          className="pdf-tb-btn"
+          onClick={() => onUpdate({ size: Math.max(8, note.size - 2) })}
+          title="Diminuir fonte"
+          aria-label="Diminuir fonte"
+        >
+          A−
+        </button>
+        <button
+          type="button"
+          className="pdf-tb-btn"
+          onClick={() => onUpdate({ size: Math.min(32, note.size + 2) })}
+          title="Aumentar fonte"
+          aria-label="Aumentar fonte"
+        >
+          A+
+        </button>
+        <button
+          type="button"
+          className="pdf-tb-btn danger"
+          onClick={() => { doneRef.current = true; onRemove(); }}
+          title="Apagar texto"
+          aria-label="Apagar texto"
+        >
+          <Trash2 size={12} />
+        </button>
+        <button
+          type="button"
+          className="pdf-tb-save"
+          onClick={finish}
+          title="Salvar texto (Ctrl+Enter)"
+        >
+          <Check size={12} />
+          <span>Concluir</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ================= página ================= */
 
 interface PageProps {
   n: number; pdf: PDFDocumentProxy; size: Size; scale: number; top: number;
   pageNotes: Note[]; tool: Tool; penColor: string; penW: number; hlColor: string; query: string;
-  editing: string | null; setEditing: (id: string | null) => void;
+  editing: string | null; hasEditing: boolean; setEditing: (id: string | null) => void;
   viewports: Map<number, PageViewport>;
   onAdd: (n: Note) => void; onRemove: (id: string) => void; onUpdate: (id: string, p: Partial<Note>) => void;
+  onTextDraft: (id: string, text: string) => void;
+  onFinishText: (id: string, text: string) => void;
+  onNavigateLink: (link: PdfLink) => void;
 }
 
 const PdfPage = memo(function PdfPage(props: PageProps) {
@@ -796,6 +1664,7 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
   const textDiv = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [vp, setVp] = useState<PageViewport | null>(null);
+  const [links, setLinks] = useState<PdfLink[]>([]);
   const pageRef = useRef<PDFPageProxy | null>(null);
   const [draft, setDraftState] = useState<number[] | null>(null);
   const draftRef = useRef<number[] | null>(null);
@@ -810,7 +1679,13 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
 
   // desenha a página quando está perto da tela; libera a memória quando sai
   useEffect(() => {
-    if (!near) { const c = canvas.current; if (c) { c.width = 0; c.height = 0; } if (textDiv.current) textDiv.current.replaceChildren(); return; }
+    if (!near) {
+      const c = canvas.current;
+      if (c) { c.width = 0; c.height = 0; }
+      if (textDiv.current) textDiv.current.replaceChildren();
+      setLinks([]);
+      return;
+    }
     let cancelled = false;
     let task: any = null;
     let tl: any = null;
@@ -830,7 +1705,40 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
       textDiv.current.replaceChildren();
       tl = new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: textDiv.current, viewport: v });
       try { await tl.render(); } catch {}
-      if (!cancelled) markHits(textDiv.current, query);
+      if (cancelled) return;
+      markHits(textDiv.current, query);
+
+      // Carrega links (sumário, referências internas e URLs externas)
+      try {
+        const annots = await page.getAnnotations({ intent: 'display' });
+        if (cancelled) return;
+        const found: PdfLink[] = [];
+        for (let idx = 0; idx < annots.length; idx++) {
+          const a = annots[idx];
+          if (a?.subtype !== 'Link' || !Array.isArray(a.rect) || a.rect.length < 4) continue;
+          const rawUrl = typeof a.url === 'string' && a.url ? a.url : typeof a.unsafeUrl === 'string' && a.unsafeUrl ? a.unsafeUrl : undefined;
+          const safeUrl = rawUrl && /^(https?:|mailto:)/i.test(rawUrl) ? rawUrl : undefined;
+          if (!a.dest && !a.action && !safeUrl) continue;
+          found.push({
+            id: String(a.id || `${n}-${idx}`),
+            rect: [a.rect[0], a.rect[1], a.rect[2], a.rect[3]],
+            dest: a.dest,
+            action: typeof a.action === 'string' ? a.action : undefined,
+            url: safeUrl,
+          });
+        }
+        setLinks(found);
+
+        // Pré-resolve o número da página destino para exibir no tooltip ao passar o mouse
+        if (found.some((l) => l.dest)) {
+          const resolved = await Promise.all(found.map(async (l) => {
+            if (!l.dest) return l;
+            const res = await resolvePdfDest(pdf, l.dest);
+            return res ? { ...l, targetPage: res.page } : l;
+          }));
+          if (!cancelled) setLinks(resolved);
+        }
+      } catch {}
     })();
     return () => { cancelled = true; task?.cancel?.(); tl?.cancel?.(); };
   }, [near, scale, pdf, n]);
@@ -839,13 +1747,18 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
 
   const toV = (x: number, y: number) => (vp ? vp.convertToViewportPoint(x, y) : [0, 0]);
 
-  /* caneta e marcador */
+  /* caneta, marcador e texto */
   const drawing = tool === 'pen' || tool === 'marker';
   const local = (e: React.PointerEvent) => { const b = box.current!.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
   const down = (e: React.PointerEvent) => {
     if (!vp || e.button !== 0) return;
     if (drawing) { try { (e.currentTarget as Element).setPointerCapture(e.pointerId); } catch {} setDraft(local(e)); }
     if (tool === 'text') {
+      if (props.hasEditing) {
+        // Clicar fora enquanto edita apenas conclui e salva o texto atual
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        return;
+      }
       const [lx, ly] = local(e);
       const [x, y] = vp.convertToPdfPoint(lx, ly - 4);
       const id = uid();
@@ -877,6 +1790,42 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
       style={{ top, width: size.w * scale, height: size.h * scale, ['--total-scale-factor' as any]: scale, ['--scale-round-x' as any]: '1px', ['--scale-round-y' as any]: '1px' }}>
       <canvas ref={canvas} className="pdf-canvas" />
       <div ref={textDiv} className="textLayer" />
+      {vp && links.length > 0 && (
+        <div className="pdf-links" aria-label="Links da página">
+          {links.map((link) => {
+            const [vx1, vy1] = toV(link.rect[0], link.rect[1]);
+            const [vx2, vy2] = toV(link.rect[2], link.rect[3]);
+            const left = Math.min(vx1, vx2);
+            const t = Math.min(vy1, vy2);
+            const width = Math.abs(vx2 - vx1);
+            const height = Math.abs(vy2 - vy1);
+            if (width < 2 || height < 2) return null;
+            const title = link.url
+              ? link.url
+              : link.targetPage
+                ? `Ir para página ${link.targetPage}`
+                : link.action === 'FirstPage'
+                  ? 'Ir para primeira página'
+                  : link.action === 'LastPage'
+                    ? 'Ir para última página'
+                    : 'Abrir link do documento';
+            return (
+              <a
+                key={link.id}
+                className="pdf-link"
+                href={link.url || '#'}
+                style={{ left, top: t, width, height }}
+                title={title}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  props.onNavigateLink(link);
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
       {vp && (
         <svg className={`pdf-ink${drawing || tool === 'text' ? ' capture' : ''}`} width={vp.width} height={vp.height}
           onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDraft(null)}>
@@ -899,19 +1848,25 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
           {draft && <path d={smoothPath(draft)} stroke={tool === 'marker' ? props.hlColor : props.penColor} strokeWidth={(tool === 'marker' ? 11 : props.penW) * scale} strokeOpacity={tool === 'marker' ? 0.45 : 1} className={tool === 'marker' ? 'marker' : ''} fill="none" strokeLinecap="round" strokeLinejoin="round" />}
         </svg>
       )}
-      {vp && mine.filter((x) => x.type === 'text').map((x) => {
-        if (x.type !== 'text') return null;
+      {vp && mine.filter((x): x is TextNote => x.type === 'text').map((x) => {
         const [lx, ly] = toV(x.x, x.y);
-        const isEd = props.editing === x.id;
-        const style = { left: lx, top: ly, fontSize: x.size * scale, color: x.color };
-        return isEd ? (
-          <textarea key={x.id} className="pdf-text editing" style={style} autoFocus defaultValue={x.text} rows={Math.max(1, x.text.split('\n').length)}
-            onInput={(e) => { const t = e.target as HTMLTextAreaElement; t.rows = Math.max(1, t.value.split('\n').length); t.style.width = '0px'; t.style.width = `${t.scrollWidth + 4}px`; }}
-            onBlur={(e) => { const v = e.target.value; if (!v.trim()) props.onRemove(x.id); else if (v !== x.text) props.onUpdate(x.id, { text: v }); props.setEditing(null); }}
-            onKeyDown={(e) => { if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur(); e.stopPropagation(); }} />
-        ) : (
-          <div key={x.id} className={`pdf-text${tool === 'eraser' ? ' erasable' : ''}`} style={style}
-            onPointerDown={(e) => { if (tool === 'eraser') props.onRemove(x.id); else if (tool === 'text' || tool === 'select') { e.stopPropagation(); props.setEditing(x.id); } }}>{x.text}</div>
+        return (
+          <PdfTextNote
+            key={x.id}
+            note={x}
+            lx={lx}
+            ly={ly}
+            pageW={vp.width}
+            pageH={vp.height}
+            scale={scale}
+            isEd={props.editing === x.id}
+            tool={tool}
+            onStartEdit={() => props.setEditing(x.id)}
+            onDraft={(t) => props.onTextDraft(x.id, t)}
+            onFinish={(t) => props.onFinishText(x.id, t)}
+            onUpdate={(p) => props.onUpdate(x.id, p)}
+            onRemove={() => props.onRemove(x.id)}
+          />
         );
       })}
     </div>
@@ -920,7 +1875,7 @@ const PdfPage = memo(function PdfPage(props: PageProps) {
 
 /* ================= utilidades ================= */
 
-const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ');
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ');
 
 function markHits(div: HTMLElement, q: string) {
   div.querySelectorAll('.hit').forEach((s) => s.classList.remove('hit'));

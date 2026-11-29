@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Check as CheckIcon, X } from 'lucide-react';
 import type { Ink, Shortcut } from '../lib/types';
 import { inkHex } from '../lib/util';
@@ -48,12 +49,14 @@ export function Range({ value, onChange, label, min = 0, max = 1, step = 0.01 }:
 }
 
 export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseRef.current(); };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
-  return (
+  }, []);
+  return createPortal(
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal aria-label={title}>
         <header>
@@ -63,7 +66,8 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
         <div className="body">{children}</div>
         {footer && <footer>{footer}</footer>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -79,20 +83,31 @@ export function useMenu() {
 }
 function Menu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [pos, setPos] = useState({ left: x, top: y });
   useLayoutEffect(() => {
     const r = ref.current!.getBoundingClientRect();
-    setPos({ left: Math.min(x, innerWidth - r.width - 8), top: Math.min(y, innerHeight - r.height - 8) });
-  }, [x, y]);
+    setPos({
+      left: Math.max(8, Math.min(x, innerWidth - r.width - 8)),
+      top: Math.max(8, Math.min(y, innerHeight - r.height - 8)),
+    });
+  }, [x, y, items.length]);
   useEffect(() => {
-    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    setTimeout(() => window.addEventListener('mousedown', close));
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onCloseRef.current(); };
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && onCloseRef.current();
+    const blur = () => onCloseRef.current();
+    const t = setTimeout(() => window.addEventListener('mousedown', close));
     window.addEventListener('keydown', k);
-    window.addEventListener('blur', onClose);
-    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', k); window.removeEventListener('blur', onClose); };
-  }, [onClose]);
-  return (
+    window.addEventListener('blur', blur);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', k);
+      window.removeEventListener('blur', blur);
+    };
+  }, []);
+  return createPortal(
     <div className="menu" ref={ref} style={pos} role="menu">
       {items.map((it, i) =>
         it === 'sep' ? <hr key={i} /> : (
@@ -101,7 +116,8 @@ function Menu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[
           </button>
         ),
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

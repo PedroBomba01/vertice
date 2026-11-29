@@ -10,6 +10,7 @@ export interface WebTab {
   loading: boolean;
   canBack: boolean;
   canForward: boolean;
+  closing?: boolean;
 }
 
 interface WebState {
@@ -24,7 +25,13 @@ interface WebState {
 export const normalizeUrl = (u: string) => {
   u = u.trim();
   if (!u) return 'about:blank';
-  if (/^[a-z][a-z0-9+.-]*:/i.test(u)) return u;
+  if (u === 'vertice:new' || u === 'about:blank') return u;
+  if (/^https?:\/\//i.test(u)) return u;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(u)) {
+    if (/^localhost:\d+/i.test(u)) return 'http://' + u;
+    return 'https://www.google.com/search?q=' + encodeURIComponent(u);
+  }
+  if (/^localhost(\/|$)/i.test(u)) return 'http://' + u;
   if (/^[^\s]+\.[^\s]{2,}/.test(u)) return 'https://' + u;
   return 'https://www.google.com/search?q=' + encodeURIComponent(u);
 };
@@ -34,7 +41,10 @@ const saved = (): { tabs: WebTab[]; active: string | null } => {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (s && Array.isArray(s.tabs)) {
-      const tabs = s.tabs.map((t: WebTab) => ({ ...t, url: t.current || t.url, loading: false, canBack: false, canForward: false }));
+      const tabs = s.tabs.map((t: WebTab) => {
+        const safeUrl = normalizeUrl(t.current || t.url || 'vertice:new');
+        return { ...t, url: safeUrl, current: safeUrl, loading: false, canBack: false, canForward: false };
+      });
       return { tabs, active: tabs.some((t: WebTab) => t.id === s.active) ? s.active : tabs[0]?.id ?? null };
     }
   } catch {}
@@ -46,15 +56,28 @@ export const useWeb = create<WebState>((set, get) => ({
   open(url, opts = {}) {
     const id = uid();
     const u = normalizeUrl(url);
-    const tab: WebTab = { id, url: u, current: u, title: opts.title || '', favicon: opts.favicon, loading: true, canBack: false, canForward: false };
+    const internal = u === 'vertice:new' || u === 'about:blank';
+    const tab: WebTab = { id, url: u, current: u, title: opts.title || '', favicon: opts.favicon, loading: !internal, canBack: false, canForward: false };
     set((s) => ({ tabs: [...s.tabs, tab], active: opts.background ? s.active ?? id : id }));
     return id;
   },
   close(id) {
     const { tabs, active } = get();
-    const i = tabs.findIndex((t) => t.id === id);
-    const next = tabs.filter((t) => t.id !== id);
-    set({ tabs: next, active: active === id ? (next[i] || next[i - 1])?.id ?? null : active });
+    const target = tabs.find((t) => t.id === id);
+    if (!target || target.closing) return;
+    const remaining = tabs.filter((t) => t.id !== id && !t.closing);
+    let nextActive = active;
+    if (active === id) {
+      const idx = tabs.filter((t) => !t.closing).findIndex((t) => t.id === id);
+      nextActive = (remaining[idx] || remaining[idx - 1])?.id ?? null;
+    }
+    set({
+      tabs: tabs.map((t) => (t.id === id ? { ...t, closing: true } : t)),
+      active: nextActive,
+    });
+    setTimeout(() => {
+      set((s) => ({ tabs: s.tabs.filter((t) => t.id !== id) }));
+    }, 200);
   },
   activate(id) { set({ active: id }); },
   patch(id, p) { set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...p } : t)) })); },
@@ -65,6 +88,12 @@ let t: any;
 useWeb.subscribe((s) => {
   clearTimeout(t);
   t = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify({ tabs: s.tabs.map(({ id, url, current, title, favicon }) => ({ id, url, current, title, favicon })), active: s.active })); } catch {}
+    try {
+      const liveTabs = s.tabs.filter((x) => !x.closing);
+      localStorage.setItem(KEY, JSON.stringify({
+        tabs: liveTabs.map(({ id, url, current, title, favicon }) => ({ id, url, current, title, favicon })),
+        active: liveTabs.some((x) => x.id === s.active) ? s.active : liveTabs[0]?.id ?? null,
+      }));
+    } catch {}
   }, 400);
 });

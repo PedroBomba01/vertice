@@ -1,6 +1,7 @@
-import { Component, useEffect, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Moon, Pause, Play, Settings2, Sun, Home, Globe, FileText, Newspaper } from 'lucide-react';
+import { Component, useEffect, useRef, type ReactNode } from 'react';
+import { BookOpenCheck, CheckSquare, Highlighter, Moon, Pause, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
+import Highlights from './views/Highlights';
 import News from './views/News';
 import { useNews, unseenCount } from './lib/news';
 import Browser from './views/Browser';
@@ -10,7 +11,8 @@ import { bridge } from './lib/bridge';
 import { STATIONS } from './lib/audio';
 import { fmtClock } from './lib/util';
 import type { View } from './lib/types';
-import { Logo, Modal } from './components/ui';
+import { Logo, Modal, Range } from './components/ui';
+import PlaylistHost from './components/PlaylistHost';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -24,9 +26,10 @@ const NAV: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
   { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
   { id: 'pdf', label: 'PDFs', icon: FileText, key: '3' },
-  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '4' },
-  { id: 'web', label: 'Navegador', icon: Globe, key: '5' },
-  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '6' },
+  { id: 'marcacoes', label: 'Marcações', icon: Highlighter, key: '4' },
+  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '5' },
+  { id: 'web', label: 'Navegador', icon: Globe, key: '6' },
+  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '7' },
 ];
 
 const MODE_LABEL = { focus: 'Foco', short: 'Pausa curta', long: 'Pausa longa' } as const;
@@ -91,8 +94,9 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const typing = /INPUT|TEXTAREA|SELECT/.test((e.target as HTMLElement).tagName);
-      if ((e.ctrlKey || e.metaKey) && /^[1-6,]$/.test(e.key)) {
+      const target = e.target as HTMLElement | null;
+      const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-7,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
         const v = e.key === ',' ? 'ajustes' : NAV[Number(e.key) - 1].id;
@@ -100,7 +104,7 @@ export default function App() {
       }
       if (!typing && e.code === 'Space' && useStore.getState().view === 'foco' && !document.querySelector('.overlay')) {
         e.preventDefault();
-        (e.target as HTMLElement).blur?.(); // evita que o Espaço também "clique" no botão focado
+        target?.blur?.(); // evita que o Espaço também "clique" no botão focado
         const s = useStore.getState();
         s.timer.running ? s.pause() : s.start();
       }
@@ -124,6 +128,7 @@ export default function App() {
           <main className="main" key={view}>
             {view === 'inicio' && <Dashboard />}
             {view === 'edital' && <Edital />}
+            {view === 'marcacoes' && <Highlights />}
             {view === 'tarefas' && <Tasks />}
             {view === 'foco' && <Focus />}
             {view === 'ajustes' && <SettingsView />}
@@ -133,6 +138,7 @@ export default function App() {
         <Browser visible={view === 'web'} />
       </div>
       {toast && <div className="toast" role="status">{toast.text}</div>}
+      <PlaylistHost />
       <ConfirmHost />
     </div>
   );
@@ -146,16 +152,38 @@ function Sidebar() {
   const subjects = useStore((s) => s.data.subjects);
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
-  const { start, pause, stopStation, openPdf, setTimerSubject, updateSettings } = useStore.getState();
+  const playlists = useStore((s) => s.data.playlists) || [];
+  const { start, pause, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, setTimerSubject, updateSettings } = useStore.getState();
+  const lastVolRef = useRef(0.6);
 
   const total = durationOf(settings, timer.mode);
   const progress = 1 - timer.remaining / total;
   const active = timer.running || timer.startedAt !== null;
   const station = [...STATIONS, ...custom].find((s) => s.id === sound.stationId);
+  const activePl = playlists.find((p) => p.id === sound.playlistId);
+  const activeTrack = activePl?.tracks.find((t) => t.id === sound.trackId);
   const tabCount = useWeb((s) => s.tabs.length);
   const newsCount = useNews(unseenCount);
   const mod = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl ';
   const isLight = settings.theme === 'light';
+
+  const toggleMute = () => {
+    if (sound.radioVolume > 0) {
+      lastVolRef.current = sound.radioVolume;
+      setRadioVolume(0);
+    } else {
+      setRadioVolume(lastVolRef.current || 0.6);
+    }
+  };
+
+  const volumeBar = (
+    <div className="side-vol">
+      <button className="icon-btn sm" onClick={toggleMute} aria-label={sound.radioVolume === 0 ? 'Ativar som' : 'Silenciar'} title={sound.radioVolume === 0 ? 'Ativar som' : 'Silenciar'}>
+        {sound.radioVolume === 0 ? <VolumeX /> : sound.radioVolume < 0.5 ? <Volume1 /> : <Volume2 />}
+      </button>
+      <Range label="Volume do áudio" value={sound.radioVolume} onChange={setRadioVolume} />
+    </div>
+  );
 
   return (
     <aside className="side">
@@ -191,12 +219,38 @@ function Sidebar() {
           </p>
         )}
         {station && (
-          <div className="now-playing">
-            <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
-            <span style={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              <b>{station.name}</b> {sound.status === 'loading' ? 'conectando…' : sound.status === 'error' ? 'sem sinal' : ''}
-            </span>
-            <button className="icon-btn sm" onClick={stopStation} aria-label="Parar rádio"><Pause /></button>
+          <div className="now-playing pl-now">
+            <div className="radio-now-row">
+              <button className="pl-now-info" onClick={() => go('foco')} title={station.name}>
+                <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
+                <span className="pl-now-text">
+                  <b>{station.name}</b>
+                  {sound.status === 'loading' ? <span>conectando…</span> : sound.status === 'error' ? <span>sem sinal</span> : null}
+                </span>
+              </button>
+              <button className="icon-btn sm" onClick={stopStation} aria-label="Parar rádio"><Pause /></button>
+            </div>
+            {volumeBar}
+          </div>
+        )}
+        {!station && activeTrack && (
+          <div className="now-playing pl-now">
+            <button className="pl-now-info" onClick={() => go('foco')} title={`${activeTrack.title} — ${activePl?.name || 'Playlist'}`}>
+              <span className={`eq${sound.trackPlaying ? '' : ' off'}`}><i /><i /><i /></span>
+              <span className="pl-now-text">
+                <b>{activeTrack.title}</b>
+                <span>{activePl?.name}</span>
+              </span>
+            </button>
+            <div className="pl-now-ctls">
+              <button className="icon-btn sm" onClick={prevTrack} aria-label="Anterior"><SkipBack /></button>
+              <button className="icon-btn sm" onClick={toggleTrackPlay} aria-label={sound.trackPlaying ? 'Pausar' : 'Tocar'}>
+                {sound.trackPlaying ? <Pause /> : <Play />}
+              </button>
+              <button className="icon-btn sm" onClick={() => nextTrack()} aria-label="Próxima"><SkipForward /></button>
+              <button className="icon-btn sm" onClick={stopTrack} aria-label="Parar playlist"><X /></button>
+            </div>
+            {volumeBar}
           </div>
         )}
         <div className={`mini${timer.running ? ' live' : ''}${timer.mode !== 'focus' ? ' pause' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Pomodoro">

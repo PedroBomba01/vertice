@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, ListChecks, Plus, RotateCw, X, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, ExternalLink, FileText, Globe, Plus, RotateCw, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
-import { dayKey, hostOf, pct, todayKey } from '../lib/util';
-import { AppIcon, inkVar } from '../components/ui';
+import { hostOf } from '../lib/util';
+import { AppIcon, useMenu } from '../components/ui';
+import { PdfReader } from './Pdfs';
 
 const NEW = 'vertice:new';
 const frames = new Map<string, any>();
@@ -17,11 +18,28 @@ export function openNewTab() {
 
 export default function Browser({ visible }: { visible: boolean }) {
   const { tabs, active, activate, close, patch } = useWeb();
-  const tab = tabs.find((t) => t.id === active) ?? null;
-  const [logOpen, setLogOpen] = useState(false);
+  const webPdfId = useStore((s) => s.webPdfId);
+  const pdfsRaw = useStore((s) => s.data.pdfs);
+  const { openWebPdf, addPdfs } = useStore.getState();
+  const pdfs = useMemo(() => [...(pdfsRaw || [])].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), [pdfsRaw]);
+  const webPdfDoc = pdfs.find((p) => p.id === webPdfId) || null;
+  const tab = tabs.find((t) => t.id === active && !t.closing) ?? null;
   const [address, setAddress] = useState('');
+  const [paneFocus, setPaneFocus] = useState<'web' | 'pdf'>('web');
+  const [pdfSide, setPdfSide] = useState<'right' | 'left'>(() => {
+    try { return localStorage.getItem('vertice-web-pdf-side') === 'left' ? 'left' : 'right'; } catch { return 'right'; }
+  });
+  const [splitRatio, setSplitRatio] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem('vertice-web-pdf-ratio'));
+      return Number.isFinite(v) && v >= 0.25 && v <= 0.75 ? v : 0.52;
+    } catch { return 0.52; }
+  });
+  const [dragging, setDragging] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const addrRef = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
+  const pdfMenu = useMenu();
 
   useEffect(() => { if (!editing.current) setAddress(tab && tab.current !== NEW ? tab.current : ''); }, [tab?.id, tab?.current]);
 
@@ -34,7 +52,7 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       if (useStore.getState().view !== 'web' && e.key.toLowerCase() !== 't') return;
       if (['t', 'w', 'l', 'r'].includes(e.key.toLowerCase())) { e.preventDefault(); handleKey(e.key.toLowerCase()); }
     };
@@ -45,7 +63,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   function handleKey(k: string) {
     const w = useWeb.getState();
     const s = useStore.getState();
-    if (/^[1-6,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
+    if (/^[1-7,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
     if (k === 't') openNewTab();
     if (k === 'w' && s.view === 'web' && w.active) w.close(w.active);
     if (k === 'l' && s.view === 'web') { addrRef.current?.focus(); addrRef.current?.select(); }
@@ -56,10 +74,64 @@ export default function Browser({ visible }: { visible: boolean }) {
     if (!tab) { useWeb.getState().open(raw); return; }
     const url = normalizeUrl(raw);
     const el = frames.get(tab.id);
-    if (tab.current === NEW || !el) patch(tab.id, { url, current: url, loading: true });
+    if (tab.current === NEW || !el) patch(tab.id, { url, current: url, loading: url !== NEW && url !== 'about:blank' });
     else el.loadURL(url);
     editing.current = false;
     addrRef.current?.blur();
+  };
+
+  const togglePdfSide = () => {
+    const next = pdfSide === 'right' ? 'left' : 'right';
+    setPdfSide(next);
+    try { localStorage.setItem('vertice-web-pdf-side', next); } catch {}
+  };
+
+  const openPdfMenu = (e: React.MouseEvent) => {
+    const pickPdf = async () => {
+      const list = await bridge.pdfPick();
+      if (!list.length) return;
+      const ids = addPdfs(list);
+      if (ids[0]) openWebPdf(ids[0]);
+    };
+    pdfMenu.open(e, [
+      ...(webPdfDoc ? [
+        { label: `Mover PDF para a ${pdfSide === 'right' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
+        { label: 'Fechar PDF lateral', icon: <X />, danger: true, onClick: () => openWebPdf(null) },
+        'sep' as const,
+      ] : []),
+      { label: 'Escolher PDF do computador…', icon: <Plus />, onClick: pickPdf },
+      ...(pdfs.length ? [
+        'sep' as const,
+        ...pdfs.slice(0, 12).map((p) => ({
+          label: webPdfDoc?.id === p.id ? `✓ ${p.name}` : p.name,
+          icon: <FileText />,
+          onClick: () => openWebPdf(p.id),
+        })),
+      ] : []),
+    ]);
+  };
+
+  const startResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const body = bodyRef.current;
+    if (!body) return;
+    setDragging(true);
+    let latest = splitRatio;
+    const onMove = (ev: MouseEvent) => {
+      const rect = body.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.max(0.25, Math.min(0.75, (ev.clientX - rect.left) / rect.width));
+      latest = ratio;
+      setSplitRatio(ratio);
+    };
+    const onUp = () => {
+      setDragging(false);
+      try { localStorage.setItem('vertice-web-pdf-ratio', String(latest)); } catch {}
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   const el = tab ? frames.get(tab.id) : null;
@@ -68,9 +140,9 @@ export default function Browser({ visible }: { visible: boolean }) {
     <div className={`browser${visible ? '' : ' hidden'}`} aria-hidden={!visible}>
       <div className="web-tabs" role="tablist">
         {tabs.map((t) => (
-          <div key={t.id} role="tab" aria-selected={t.id === active} className={`web-tab${t.id === active ? ' on' : ''}`}
+          <div key={t.id} role="tab" aria-selected={t.id === active} className={`web-tab${t.id === active ? ' on' : ''}${t.closing ? ' closing' : ''}`}
             onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id); } }}
-            onClick={() => activate(t.id)} title={t.title || t.current}>
+            onClick={() => !t.closing && activate(t.id)} title={t.title || t.current}>
             {t.loading ? <span className="spin" /> : t.favicon ? <img src={t.favicon} alt="" onError={(e) => ((e.target as HTMLImageElement).style.visibility = 'hidden')} /> : <Globe size={14} />}
             <span className="tl">{t.current === NEW ? 'Nova aba' : t.title || hostOf(t.current)}</span>
             <button className="x" onClick={(e) => { e.stopPropagation(); close(t.id); }} aria-label="Fechar aba"><X size={12} /></button>
@@ -90,19 +162,54 @@ export default function Browser({ visible }: { visible: boolean }) {
             onChange={(e) => setAddress(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && addrRef.current?.blur()}
             spellCheck={false} aria-label="Endereço" />
         </form>
-        <button className={`btn${logOpen ? ' primary' : ''}`} onClick={() => setLogOpen(!logOpen)}><ListChecks />Registrar questões</button>
+        <button
+          className={`web-pdf-btn${webPdfDoc ? ' on' : ''}`}
+          onClick={openPdfMenu}
+          title={webPdfDoc ? `PDF ao lado: ${webPdfDoc.name}` : 'Abrir um PDF ao lado do navegador'}
+          aria-label="PDF ao lado"
+        >
+          <Columns2 size={14} />
+          <span>{webPdfDoc ? webPdfDoc.name : 'PDF ao lado'}</span>
+        </button>
         <button className="icon-btn" disabled={!tab || tab.current === NEW} onClick={() => tab && bridge.external(tab.current)} aria-label="Abrir no navegador padrão" title="Abrir no navegador padrão"><ExternalLink /></button>
       </div>
 
-      <div className={`web-body${logOpen ? ' with-log' : ''}`}>
-        <div className="web-stage">
-          {tabs.map((t) => (t.current === NEW && t.url === NEW
+      <div
+        ref={bodyRef}
+        className={`web-body${webPdfDoc ? ' with-pdf' : ''}${dragging ? ' dragging' : ''}${pdfSide === 'left' ? ' pdf-left' : ''}`}
+        style={webPdfDoc ? { gridTemplateColumns: `calc(${(splitRatio * 100).toFixed(2)}% - 3px) 6px minmax(0, 1fr)` } : undefined}
+      >
+        <div className="web-stage" onMouseDown={() => setPaneFocus('web')}>
+          {tabs.filter((t) => !t.closing).map((t) => (t.current === NEW && t.url === NEW
             ? (t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null)
             : <Frame key={t.id + t.url} tab={t} active={t.id === active} />))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
         </div>
-        {logOpen && <LogPanel source={tab && tab.current !== NEW ? hostOf(tab.current) : undefined} onClose={() => setLogOpen(false)} />}
+        {webPdfDoc && (
+          <>
+            <div
+              className="split-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Ajustar largura entre navegador e PDF"
+              onMouseDown={startResize}
+            />
+            <div className="web-pdf-pane" onMouseDown={() => setPaneFocus('pdf')}>
+              <PdfReader
+                key={webPdfDoc.id}
+                doc={webPdfDoc}
+                side={pdfSide}
+                isSplit
+                inBrowser
+                isFocused={visible && paneFocus === 'pdf'}
+                onFocus={() => setPaneFocus('pdf')}
+                onCloseSplit={() => openWebPdf(null)}
+              />
+            </div>
+          </>
+        )}
       </div>
+      {pdfMenu.node}
     </div>
   );
 }
@@ -120,6 +227,7 @@ function Frame({ tab, active }: { tab: WebTab; active: boolean }) {
     const on: Record<string, (e: any) => void> = {
       'did-start-loading': () => patch(tab.id, { loading: true }),
       'did-stop-loading': () => { patch(tab.id, { loading: false }); upd(); },
+      'did-fail-load': () => { patch(tab.id, { loading: false }); upd(); },
       'did-navigate': upd,
       'did-navigate-in-page': upd,
       'page-title-updated': (e) => patch(tab.id, { title: e.title }),
@@ -163,81 +271,5 @@ function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: st
       )}
       <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>Ctrl+T nova aba, Ctrl+W fecha, Ctrl+L vai para o endereço.</p>
     </div>
-  );
-}
-
-function LogPanel({ source, onClose }: { source?: string; onClose: () => void }) {
-  const subjects = useStore((s) => s.data.subjects);
-  const logsRaw = useStore((s) => s.data.questionLogs);
-  const logs = logsRaw || [];
-  const { logQuestions, undoLog, notify } = useStore.getState();
-  const [subjectId, setSubjectId] = useState(() => { try { return localStorage.getItem('vertice-log-subject') || ''; } catch { return ''; } });
-  const [topicId, setTopicId] = useState('');
-  const [right, setRight] = useState('');
-  const [total, setTotal] = useState('');
-  const subject = subjects.find((s) => s.id === subjectId) ?? subjects[0];
-  const r = parseInt(right || '0', 10), t = parseInt(total || '0', 10);
-  const valid = !!subject && t > 0 && r <= t;
-  const today = todayKey();
-  const todays = useMemo(() => logs.filter((l) => dayKey(l.at) === today).slice().reverse(), [logs, today]);
-  const tR = todays.reduce((a, l) => a + l.right, 0), tT = todays.reduce((a, l) => a + l.total, 0);
-
-  const submit = () => {
-    if (!valid || !subject) return;
-    logQuestions({ subjectId: subject.id, topicId: topicId || undefined, right: r, total: t, source });
-    try { localStorage.setItem('vertice-log-subject', subject.id); } catch {}
-    notify(`${r} de ${t} registradas em ${subject.name}.`);
-    setRight(''); setTotal('');
-    (document.getElementById('lg-right') as HTMLInputElement | null)?.focus();
-  };
-
-  return (
-    <aside className="log-panel" style={subject ? inkVar(subject.ink) : undefined} aria-label="Registrar questões">
-      <header><h3>Registrar questões</h3><button className="icon-btn sm" onClick={onClose} aria-label="Fechar"><X /></button></header>
-      {subjects.length === 0 ? <p className="muted" style={{ fontSize: 13 }}>Crie as matérias em Matérias para registrar questões.</p> : (
-        <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="log-form">
-          <div>
-            <label className="label" htmlFor="lg-s">Matéria</label>
-            <select id="lg-s" className="field" value={subject?.id} onChange={(e) => { setSubjectId(e.target.value); setTopicId(''); }}>
-              {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="label" htmlFor="lg-t">Tópico</label>
-            <select id="lg-t" className="field" value={topicId} onChange={(e) => setTopicId(e.target.value)}>
-              <option value="">Matéria em geral</option>
-              {subject?.topics.map((tp) => <option key={tp.id} value={tp.id}>{'  '.repeat(tp.level * 2)}{tp.title}</option>)}
-            </select>
-          </div>
-          <div className="log-nums">
-            <div><label className="label" htmlFor="lg-right">Acertos</label><input id="lg-right" className="field num" inputMode="numeric" value={right} onChange={(e) => setRight(e.target.value.replace(/\D/g, ''))} placeholder="0" /></div>
-            <div><label className="label" htmlFor="lg-total">Questões</label><input id="lg-total" className="field num" inputMode="numeric" value={total} onChange={(e) => setTotal(e.target.value.replace(/\D/g, ''))} placeholder="0" /></div>
-          </div>
-          <div className="log-result">
-            <b className={`num${t ? (r / t >= 0.8 ? ' good' : r / t < 0.6 ? ' bad' : '') : ''}`}>{t ? `${pct(r, t)}%` : '–'}</b>
-            <span>{r > t ? 'Acertos maior que o total' : t ? `${t - r} ${t - r === 1 ? 'erro' : 'erros'}` : 'de acerto'}</span>
-          </div>
-          <button className="btn primary" type="submit" disabled={!valid}>Registrar</button>
-          {source && <p className="hint" style={{ margin: 0 }}>Origem: {source}</p>}
-        </form>
-      )}
-      {todays.length > 0 && (
-        <div className="log-today">
-          <div className="sec-row" style={{ marginBottom: 8 }}><h2 className="sec" style={{ fontSize: 13.5 }}>Hoje</h2><span className="aside num">{tR}/{tT}, {pct(tR, tT)}%</span></div>
-          {todays.map((l) => {
-            const s = subjects.find((x) => x.id === l.subjectId);
-            const tp = s?.topics.find((x) => x.id === l.topicId);
-            return (
-              <div key={l.id} className="log-row">
-                <i className="dot" style={inkVar(s?.ink)} />
-                <span className="lt">{tp?.title || s?.name || 'Matéria removida'}</span>
-                <span className="num faint">{l.right}/{l.total}</span>
-                <button className="icon-btn sm" onClick={() => undoLog(l.id)} aria-label="Desfazer registro" title="Desfazer"><Undo2 /></button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </aside>
   );
 }

@@ -24,8 +24,6 @@ export default function Dashboard() {
 
   const allTopics = subjects.flatMap((s) => s.topics);
   const doneTopics = allTopics.filter((t) => t.done).length;
-  const qT = allTopics.reduce((a, t) => a + t.qTotal, 0) + subjects.reduce((a, s) => a + (s.qExtraTotal || 0), 0);
-  const qR = allTopics.reduce((a, t) => a + t.qRight, 0) + subjects.reduce((a, s) => a + (s.qExtraRight || 0), 0);
 
   const days = Array.from({ length: 14 }, (_, i) => addDays(today, i - 13));
   const perSubject = useMemo(() => {
@@ -73,11 +71,6 @@ export default function Dashboard() {
           <div className="k-value num">{pct(doneTopics, allTopics.length)}<small>%</small></div>
           <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
         </div>
-        <div className="kpi">
-          <div className="k-label">Acerto em questões</div>
-          <div className="k-value num">{qT ? pct(qR, qT) : '–'}{qT ? <small>%</small> : null}</div>
-          <div className="k-sub">{qT.toLocaleString('pt-BR')} resolvidas</div>
-        </div>
       </section>
 
       <section className="grid-2">
@@ -91,13 +84,13 @@ export default function Dashboard() {
             <>
               <div className="split">
                 {subjects.filter((s) => perSubject[s.id]).map((s) => <i key={s.id} style={{ ...inkVar(s.ink), flexGrow: perSubject[s.id] }} title={s.name} />)}
-                {perSubject._ ? <i style={{ background: '#3a3a3a', flexGrow: perSubject._ }} title="Sem matéria" /> : null}
+                {perSubject._ ? <i style={{ background: 'var(--text-3)', flexGrow: perSubject._ }} title="Sem matéria" /> : null}
               </div>
               <div className="legend">
                 {subjects.filter((s) => perSubject[s.id]).sort((a, b) => perSubject[b.id] - perSubject[a.id]).map((s) => (
                   <div key={s.id}><i className="dot" style={inkVar(s.ink)} /><span>{s.name}</span><b className="num">{fmtMinutes(perSubject[s.id])}</b></div>
                 ))}
-                {perSubject._ ? <div><i className="dot" style={{ background: '#3a3a3a' }} /><span>Sem matéria</span><b className="num">{fmtMinutes(perSubject._)}</b></div> : null}
+                {perSubject._ ? <div><i className="dot" style={{ background: 'var(--text-3)' }} /><span>Sem matéria</span><b className="num">{fmtMinutes(perSubject._)}</b></div> : null}
               </div>
             </>
           ) : <p className="faint" style={{ margin: 0 }}>Escolha a matéria no pomodoro e o tempo aparece aqui.</p>}
@@ -114,7 +107,7 @@ export default function Dashboard() {
                 return (
                   <button key={s.id} className="subj-row" onClick={() => { selectSubject(s.id); go('edital'); }}>
                     <span className="name"><Mark ink={s.ink} progress={st.progress}>{s.name}</Mark></span>
-                    <span className="meta num">{st.done}/{st.total} tópicos{st.qT ? `, ${pct(st.qR, st.qT)}% acerto` : ''}</span>
+                    <span className="meta num">{st.done}/{st.total} tópicos</span>
                     <span className="p num">{Math.round(st.progress * 100)}%</span>
                   </button>
                 );

@@ -32,6 +32,9 @@ export interface Bridge {
   pdfSave(o: { path: string; data: Uint8Array; mode: 'overwrite' | 'copy' }): Promise<{ ok: boolean; path?: string; error?: string; canceled?: boolean }>;
   pdfReveal(p: string): Promise<boolean>;
   pdfFromDrop(f: File): Promise<string | null>;
+  audioPick(): Promise<{ path: string; name: string }[]>;
+  audioRead(p: string): Promise<{ ok: true; data: Uint8Array; mime: string } | { ok: false; error: string }>;
+  youtubeMeta(videoId: string): Promise<string | null>;
   newsPci(region: string): Promise<{ ok: true; items: { url: string; title: string; date?: string; image?: string }[]; fetchedAt: number } | { ok: false; error: string }>;
   updateCheck(): Promise<boolean>;
   updateGet(): Promise<UpdateState>;
@@ -59,12 +62,28 @@ function readAsDataURL(f: File): Promise<string> {
   return new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.readAsDataURL(f); });
 }
 
-// Na prévia, PDFs abertos ficam só na memória desta aba
+// Na prévia, PDFs e áudios abertos ficam só na memória desta aba
 const memPdfs = new Map<string, Uint8Array>();
+const memAudio = new Map<string, { data: Uint8Array; mime: string }>();
 async function keepFile(f: File) {
   const key = `web:${f.name}:${f.size}`;
   memPdfs.set(key, new Uint8Array(await f.arrayBuffer()));
   return key;
+}
+async function keepAudio(f: File) {
+  const key = `webaudio:${f.name}:${f.size}`;
+  memAudio.set(key, { data: new Uint8Array(await f.arrayBuffer()), mime: f.type || 'audio/mpeg' });
+  return key;
+}
+function pickLocalFiles(accept: string): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.multiple = true;
+    input.onchange = () => resolve([...(input.files || [])]);
+    input.click();
+  });
 }
 
 const web: Bridge = {
@@ -119,10 +138,9 @@ const web: Bridge = {
     return [{ path: await keepFile(f), name: f.name.replace(/\.pdf$/i, '') }];
   },
   async pdfRead(p) {
-    if (p.startsWith('demo:') && !memPdfs.has(p)) {
-      try { const r = await fetch(`./demo/${p.slice(5)}.pdf`); if (r.ok) memPdfs.set(p, new Uint8Array(await r.arrayBuffer())); } catch {}
-    }
-    const d = memPdfs.get(p); return d ? { ok: true, data: d.slice(), mtime: 0 } : { ok: false, error: 'Na prévia, abra o PDF de novo pelo botão Abrir PDF.' }; },
+    const d = memPdfs.get(p);
+    return d ? { ok: true, data: d.slice(), mtime: 0 } : { ok: false, error: 'Na prévia, abra o PDF de novo pelo botão Abrir PDF.' };
+  },
   async pdfExists(p) { return memPdfs.has(p); },
   async pdfNotesGet(p) { try { return JSON.parse(localStorage.getItem('vertice-pdf:' + p) || 'null'); } catch { return null; } },
   async pdfNotesSet(p, n) { try { localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n)); } catch {} return true; },
@@ -130,6 +148,26 @@ const web: Bridge = {
   async pdfSave() { return { ok: false, error: 'Na prévia não dá para gravar arquivos. No app instalado, as marcações vão para o PDF.' }; },
   async pdfReveal() { return false; },
   async pdfFromDrop(f) { return f.name.toLowerCase().endsWith('.pdf') ? keepFile(f) : null; },
+  async audioPick() {
+    const files = await pickLocalFiles('audio/*,.mp3,.wav,.ogg,.m4a,.flac,.aac,.opus,.webm');
+    const out: { path: string; name: string }[] = [];
+    for (const f of files) {
+      out.push({ path: await keepAudio(f), name: f.name.replace(/\.[^.]+$/, '') });
+    }
+    return out;
+  },
+  async audioRead(p) {
+    const d = memAudio.get(p);
+    return d ? { ok: true, data: d.data.slice(), mime: d.mime } : { ok: false, error: 'Na prévia, selecione o arquivo de áudio novamente.' };
+  },
+  async youtubeMeta(videoId) {
+    try {
+      const r = await fetch(`https://noembed.com/embed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}`);
+      if (!r.ok) return null;
+      const j = await r.json();
+      return typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null;
+    } catch { return null; }
+  },
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
   async setTheme() { return true; },

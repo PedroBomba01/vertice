@@ -5,7 +5,7 @@ import { useWeb } from '../lib/web';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 
-const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 export default function News() {
   const st = useNews();

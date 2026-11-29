@@ -9,7 +9,7 @@ export default function Welcome() {
         <Logo size={40} />
         <h1>Seu edital, marcado até o fim.</h1>
         <p>
-          Organize o edital verticalizado por matéria, acompanhe questões e acertos, planeje tarefas
+          Organize o edital verticalizado por matéria, acompanhe seu progresso, planeje tarefas
           e estude com pomodoro e som ambiente. Tudo fica salvo neste computador.
         </p>
         <div className="row">

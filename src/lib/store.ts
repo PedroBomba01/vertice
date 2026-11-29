@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import type { Data, PdfDoc, Settings, Shortcut, Station, Subject, Task, TimerMode, Topic, View } from './types';
+import type { Data, PdfDoc, PdfExcerpt, PlaylistTrack, Settings, Shortcut, Station, Subject, Task, TimerMode, Topic, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData } from './demo';
-import { newTopic, nextInk, todayKey, uid } from './util';
+import { newTopic, nextInk, uid } from './util';
 import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
@@ -23,6 +23,12 @@ interface Sound {
   status: 'idle' | 'loading' | 'playing' | 'error';
   radioVolume: number;
   ambient: Partial<Record<AmbientId, number>>;
+  playlistId: string | null;
+  trackId: string | null;
+  trackPlaying: boolean;
+  trackShuffle: boolean;
+  trackRepeat: 'all' | 'one';
+  showVideo: boolean;
 }
 
 interface State {
@@ -61,7 +67,6 @@ interface State {
   updateTask(id: string, patch: Partial<Task>): void;
   removeTask(id: string): void;
   clearDone(): void;
-  setTasks(tasks: Task[]): void;
 
   // atalhos
   addShortcut(s: Omit<Shortcut, 'id'>): void;
@@ -69,25 +74,29 @@ interface State {
   removeShortcut(id: string): void;
   moveShortcut(from: number, to: number): void;
   openShortcut(s: Shortcut, forceExternal?: boolean): Promise<void>;
-  undoLog(id: string): void;
-  logQuestions(e: { subjectId: string; topicId?: string; right: number; total: number; source?: string }): void;
 
   // pdfs
   pdfOpen: string | null;
   pdfSplit: string | null;
+  webPdfId: string | null;
+  pdfJump: { id: string; page: number; seq: number; target?: 'pdf' | 'web' } | null;
   addPdfs(list: { path: string; name: string }[]): string[];
-  openPdf(id: string | null): void;
+  openPdf(id: string | null, page?: number): void;
   openPdfSplit(id: string | null): void;
+  openWebPdf(id: string | null, page?: number): void;
   closePdfSplit(): void;
   closePdfTab(id: string): void;
+  movePdfTab(fromId: string, toId: string, after?: boolean): void;
   openPdfPath(path: string, name?: string): void;
   updatePdf(id: string, p: Partial<PdfDoc>): void;
+  addPdfExcerpt(pdfId: string, ex: Omit<PdfExcerpt, 'id'>): string;
+  updatePdfExcerpt(pdfId: string, excerptId: string, patch: Partial<Omit<PdfExcerpt, 'id'>>): void;
+  removePdfExcerpt(pdfId: string, excerptId: string): void;
   removePdf(id: string): void;
   setEditalPdf(id?: string): void;
 
   // ajustes
   updateSettings(p: Partial<Settings>): void;
-
 
   // timer
   setMode(m: TimerMode): void;
@@ -98,16 +107,31 @@ interface State {
   setTimerSubject(id?: string): void;
   tick(): void;
 
-  // som
+  // som e playlists
   playStation(st: Station): void;
   stopStation(): void;
   setRadioVolume(v: number): void;
   setAmbient(id: AmbientId, v: number): void;
   addStation(s: Omit<Station, 'id' | 'custom'>): void;
   removeStation(id: string): void;
+  addPlaylist(name: string): string;
+  renamePlaylist(id: string, name: string): void;
+  removePlaylist(id: string): void;
+  addPlaylistTracks(playlistId: string, tracks: Omit<PlaylistTrack, 'id'>[]): void;
+  removePlaylistTrack(playlistId: string, trackId: string): void;
+  movePlaylistTrack(playlistId: string, from: number, to: number): void;
+  playTrack(playlistId: string, trackId: string): void;
+  toggleTrackPlay(): void;
+  stopTrack(): void;
+  nextTrack(auto?: boolean): void;
+  prevTrack(): void;
+  toggleShuffle(): void;
+  toggleRepeat(): void;
+  setShowVideo(v: boolean): void;
 }
 
 const durationOf = (s: Settings, m: TimerMode) => (m === 'focus' ? s.focus : m === 'short' ? s.short : s.long) * 60000;
+let pdfJumpSeq = 0;
 
 let saveTimer: any = null;
 function persist(data: Data) {
@@ -126,8 +150,16 @@ window.addEventListener('beforeunload', () => {
 const loadSound = (): Sound => {
   try {
     const s = JSON.parse(localStorage.getItem('vertice-sound') || '{}');
-    return { stationId: null, status: 'idle', radioVolume: s.radioVolume ?? 0.6, ambient: {} };
-  } catch { return { stationId: null, status: 'idle', radioVolume: 0.6, ambient: {} }; }
+    return {
+      stationId: null, status: 'idle', radioVolume: s.radioVolume ?? 0.6, ambient: {},
+      playlistId: null, trackId: null, trackPlaying: false, trackShuffle: false, trackRepeat: 'all', showVideo: false,
+    };
+  } catch {
+    return {
+      stationId: null, status: 'idle', radioVolume: 0.6, ambient: {},
+      playlistId: null, trackId: null, trackPlaying: false, trackShuffle: false, trackRepeat: 'all', showVideo: false,
+    };
+  }
 };
 
 export const useStore = create<State>((set, get) => {
@@ -168,7 +200,6 @@ export const useStore = create<State>((set, get) => {
       const wantsDemo = new URLSearchParams(location.search).has('demo') || import.meta.env.VITE_PREVIEW === '1';
       if (wantsDemo && (!data || !data.subjects?.length)) {
         data = demoData();
-        if (import.meta.env.VITE_PREVIEW === '1') data.pdfs = [{ id: 'demo-pdf', path: 'demo:apostila', name: 'Apostila de exemplo', pages: 4, lastPage: 1, addedAt: Date.now(), openedAt: 0 }];
       }
       if (data) {
         data = { ...emptyData(), ...data, settings: { ...defaultSettings, ...(data.settings || {}) } };
@@ -203,11 +234,32 @@ export const useStore = create<State>((set, get) => {
       set({ toast: { id, text } });
       setTimeout(() => { if (get().toast?.id === id) set({ toast: null }); }, 3200);
     },
-    loadDemo() { const d = { ...demoData(), welcomed: true }; set({ data: d, subjectId: d.subjects[0]?.id ?? null, pdfOpen: null, pdfSplit: null }); persist(d); },
+    loadDemo() {
+      const d = { ...demoData(), welcomed: true };
+      set({
+        data: d,
+        subjectId: d.subjects[0]?.id ?? null,
+        pdfOpen: null,
+        pdfSplit: null,
+        webPdfId: null,
+        pdfJump: null,
+        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(d.settings, 'focus'), completed: 0, startedAt: null, accrued: 0 },
+      });
+      persist(d);
+    },
     startEmpty() { mut((d) => ({ ...d, welcomed: true })); },
     replaceData(d) {
       const data = { ...emptyData(), ...d, settings: { ...defaultSettings, ...(d.settings || {}) } };
-      set({ data, subjectId: data.subjects[0]?.id ?? null, pdfOpen: null, pdfSplit: null }); persist(data);
+      set({
+        data,
+        subjectId: data.subjects[0]?.id ?? null,
+        pdfOpen: null,
+        pdfSplit: null,
+        webPdfId: null,
+        pdfJump: null,
+        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0 },
+      });
+      persist(data);
     },
 
     /* edital */
@@ -224,7 +276,15 @@ export const useStore = create<State>((set, get) => {
         ...d,
         subjects: d.subjects.filter((s) => s.id !== id),
         tasks: d.tasks.map((t) => (t.subjectId === id ? { ...t, subjectId: undefined } : t)),
-        pdfs: (d.pdfs || []).map((p) => (p.subjectId === id ? { ...p, subjectId: undefined, topicId: undefined } : p)),
+        pdfs: (d.pdfs || []).map((p) => {
+          const excerpts = p.excerpts?.filter((ex) => ex.subjectId !== id);
+          return {
+            ...p,
+            subjectId: p.subjectId === id ? undefined : p.subjectId,
+            topicId: p.subjectId === id ? undefined : p.topicId,
+            excerpts: excerpts?.length ? excerpts : undefined,
+          };
+        }),
       }));
       set((s) => ({
         subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
@@ -251,7 +311,6 @@ export const useStore = create<State>((set, get) => {
           if (t.id !== topicId) return t;
           const n = { ...t, ...patch };
           if (patch.done === true && !t.done) n.doneAt = Date.now();
-          if (n.qRight > n.qTotal) n.qTotal = n.qRight;
           return n;
         }),
       }));
@@ -260,7 +319,14 @@ export const useStore = create<State>((set, get) => {
       mut((d) => ({
         ...d,
         subjects: d.subjects.map((s) => (s.id === subjectId ? { ...s, topics: s.topics.filter((t) => t.id !== topicId) } : s)),
-        pdfs: (d.pdfs || []).map((p) => (p.topicId === topicId ? { ...p, topicId: undefined } : p)),
+        pdfs: (d.pdfs || []).map((p) => {
+          const excerpts = p.excerpts?.filter((ex) => ex.topicId !== topicId);
+          return {
+            ...p,
+            topicId: p.topicId === topicId ? undefined : p.topicId,
+            excerpts: excerpts?.length ? excerpts : undefined,
+          };
+        }),
       }));
     },
     moveTopic(subjectId, from, to) {
@@ -309,7 +375,6 @@ export const useStore = create<State>((set, get) => {
     },
     removeTask(id) { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => t.id !== id) })); },
     clearDone() { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => !t.done) })); },
-    setTasks(tasks) { mut((d) => ({ ...d, tasks })); },
 
     /* atalhos */
     addShortcut(s) { mut((d) => ({ ...d, shortcuts: [...d.shortcuts, { id: uid(), ...s }] })); },
@@ -338,6 +403,8 @@ export const useStore = create<State>((set, get) => {
 
     pdfOpen: null,
     pdfSplit: null,
+    webPdfId: null,
+    pdfJump: null,
     addPdfs(list) {
       const ids: string[] = [];
       mut((d) => {
@@ -352,7 +419,8 @@ export const useStore = create<State>((set, get) => {
       });
       return ids;
     },
-    openPdf(id) {
+    openPdf(id, page) {
+      const targetPage = page && page >= 1 ? Math.floor(page) : undefined;
       if (id) {
         mut((d) => {
           const openPdfIds = [...(d.openPdfIds || [])];
@@ -364,11 +432,18 @@ export const useStore = create<State>((set, get) => {
           };
         });
       }
-      set((s) => ({
-        pdfOpen: id,
-        pdfSplit: id === null ? null : s.pdfSplit === id ? s.pdfOpen : s.pdfSplit,
-        view: 'pdf',
-      }));
+      set((s) => {
+        const jump = id && targetPage ? { id, page: targetPage, seq: ++pdfJumpSeq, target: 'pdf' as const } : s.pdfJump;
+        if (id && targetPage && s.pdfSplit === id && s.pdfOpen) {
+          return { pdfJump: jump, view: 'pdf' };
+        }
+        return {
+          pdfOpen: id,
+          pdfSplit: id === null ? null : s.pdfSplit === id ? s.pdfOpen : s.pdfSplit,
+          pdfJump: jump,
+          view: 'pdf',
+        };
+      });
     },
     openPdfSplit(id) {
       if (!id || id === get().pdfOpen) {
@@ -386,6 +461,19 @@ export const useStore = create<State>((set, get) => {
       });
       if (!get().pdfOpen) set({ pdfOpen: id, pdfSplit: null, view: 'pdf' });
       else set({ pdfSplit: id, view: 'pdf' });
+    },
+    openWebPdf(id, page) {
+      const targetPage = page && page >= 1 ? Math.floor(page) : undefined;
+      if (id) {
+        mut((d) => ({
+          ...d,
+          pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)),
+        }));
+      }
+      set((s) => ({
+        webPdfId: id,
+        pdfJump: id && targetPage ? { id, page: targetPage, seq: ++pdfJumpSeq, target: 'web' as const } : s.pdfJump,
+      }));
     },
     closePdfSplit() {
       set({ pdfSplit: null });
@@ -408,11 +496,74 @@ export const useStore = create<State>((set, get) => {
         set({ pdfSplit: null });
       }
     },
+    movePdfTab(fromId, toId, after = false) {
+      if (fromId === toId) return;
+      mut((d) => {
+        const pdfs = d.pdfs || [];
+        const list = [...(d.openPdfIds || [])].filter((id) => pdfs.some((p) => p.id === id));
+        const curOpen = get().pdfOpen;
+        const curSplit = get().pdfSplit;
+        if (curOpen && !list.includes(curOpen) && pdfs.some((p) => p.id === curOpen)) list.push(curOpen);
+        if (curSplit && !list.includes(curSplit) && pdfs.some((p) => p.id === curSplit)) list.push(curSplit);
+        const from = list.indexOf(fromId);
+        const to = list.indexOf(toId);
+        if (from < 0 || to < 0) return d;
+        let insertAt = to + (after ? 1 : 0);
+        if (from < insertAt) insertAt--;
+        if (insertAt === from) return d;
+        const [item] = list.splice(from, 1);
+        list.splice(insertAt, 0, item);
+        return { ...d, openPdfIds: list };
+      });
+    },
     openPdfPath(path, name) {
       const [id] = get().addPdfs([{ path, name: name || path.split(/[\\/]/).pop()!.replace(/\.pdf$/i, '') }]);
       get().openPdf(id);
     },
     updatePdf(id, p) { mut((d) => ({ ...d, pdfs: (d.pdfs || []).map((x) => (x.id === id ? { ...x, ...p } : x)) })); },
+    addPdfExcerpt(pdfId, ex) {
+      const id = uid();
+      const startPage = Math.max(1, Math.floor(ex.startPage));
+      const endPage = ex.endPage && ex.endPage >= startPage ? Math.floor(ex.endPage) : undefined;
+      const label = ex.label?.trim() || undefined;
+      const item: PdfExcerpt = { id, subjectId: ex.subjectId, topicId: ex.topicId, startPage, endPage, label };
+      mut((d) => ({
+        ...d,
+        pdfs: (d.pdfs || []).map((p) => {
+          if (p.id !== pdfId) return p;
+          const next = [...(p.excerpts || []), item].sort((a, b) => a.startPage - b.startPage);
+          return { ...p, subjectId: p.subjectId || ex.subjectId, excerpts: next };
+        }),
+      }));
+      return id;
+    },
+    updatePdfExcerpt(pdfId, excerptId, patch) {
+      mut((d) => ({
+        ...d,
+        pdfs: (d.pdfs || []).map((p) => {
+          if (p.id !== pdfId) return p;
+          const next = (p.excerpts || []).map((ex) => {
+            if (ex.id !== excerptId) return ex;
+            const merged = { ...ex, ...patch };
+            const startPage = Math.max(1, Math.floor(merged.startPage));
+            const endPage = merged.endPage && merged.endPage >= startPage ? Math.floor(merged.endPage) : undefined;
+            const label = merged.label?.trim() || undefined;
+            return { ...merged, startPage, endPage, label };
+          }).sort((a, b) => a.startPage - b.startPage);
+          return { ...p, excerpts: next };
+        }),
+      }));
+    },
+    removePdfExcerpt(pdfId, excerptId) {
+      mut((d) => ({
+        ...d,
+        pdfs: (d.pdfs || []).map((p) => {
+          if (p.id !== pdfId) return p;
+          const next = (p.excerpts || []).filter((ex) => ex.id !== excerptId);
+          return { ...p, excerpts: next.length ? next : undefined };
+        }),
+      }));
+    },
     removePdf(id) {
       const list = [...(get().data.openPdfIds || [])];
       const idx = list.indexOf(id);
@@ -430,36 +581,9 @@ export const useStore = create<State>((set, get) => {
       } else if (get().pdfSplit === id) {
         set({ pdfSplit: null });
       }
+      if (get().webPdfId === id) set({ webPdfId: null });
     },
     setEditalPdf(id) { mut((d) => ({ ...d, editalPdfId: id })); },
-
-    undoLog(id) {
-      const l = (get().data.questionLogs || []).find((x) => x.id === id);
-      if (!l) return;
-      mut((d) => ({
-        ...d,
-        questionLogs: (d.questionLogs || []).filter((x) => x.id !== id),
-        subjects: d.subjects.map((s) => {
-          if (s.id !== l.subjectId) return s;
-          const topic = l.topicId ? s.topics.find((t) => t.id === l.topicId) : undefined;
-          if (topic) return { ...s, topics: s.topics.map((t) => (t.id === l.topicId ? { ...t, qRight: Math.max(0, t.qRight - l.right), qTotal: Math.max(0, t.qTotal - l.total) } : t)) };
-          return { ...s, qExtraRight: Math.max(0, (s.qExtraRight || 0) - l.right), qExtraTotal: Math.max(0, (s.qExtraTotal || 0) - l.total) };
-        }),
-      }));
-    },
-    logQuestions({ subjectId, topicId, right, total, source }) {
-      right = Math.max(0, Math.round(right)); total = Math.max(right, Math.round(total));
-      if (!total) return;
-      mut((d) => ({
-        ...d,
-        questionLogs: [...(d.questionLogs || []), { id: uid(), at: Date.now(), subjectId, topicId, right, total, source }],
-        subjects: d.subjects.map((s) => {
-          if (s.id !== subjectId) return s;
-          if (topicId) return { ...s, topics: s.topics.map((t) => (t.id === topicId ? { ...t, qRight: t.qRight + right, qTotal: t.qTotal + total } : t)) };
-          return { ...s, qExtraRight: (s.qExtraRight || 0) + right, qExtraTotal: (s.qExtraTotal || 0) + total };
-        }),
-      }));
-    },
 
     updateSettings(p) {
       mut((d) => ({ ...d, settings: { ...d.settings, ...p } }));
@@ -530,10 +654,12 @@ export const useStore = create<State>((set, get) => {
       });
     },
 
-    /* som */
+    /* som e playlists */
     playStation(st) {
       audio.playRadio(st.urls, get().sound.radioVolume);
-      set((s) => ({ sound: { ...s.sound, stationId: st.id, status: 'loading' } }));
+      set((s) => ({
+        sound: { ...s.sound, stationId: st.id, status: 'loading', playlistId: null, trackId: null, trackPlaying: false },
+      }));
     },
     stopStation() { audio.stopRadio(); set((s) => ({ sound: { ...s.sound, stationId: null, status: 'idle' } })); },
     setRadioVolume(v) {
@@ -550,12 +676,103 @@ export const useStore = create<State>((set, get) => {
       if (get().sound.stationId === id) get().stopStation();
       mut((d) => ({ ...d, stations: d.stations.filter((s) => s.id !== id) }));
     },
+
+    addPlaylist(name) {
+      const id = uid();
+      const clean = name.trim() || 'Nova playlist';
+      mut((d) => ({ ...d, playlists: [...(d.playlists || []), { id, name: clean, tracks: [] }] }));
+      return id;
+    },
+    renamePlaylist(id, name) {
+      const clean = name.trim();
+      if (!clean) return;
+      mut((d) => ({ ...d, playlists: (d.playlists || []).map((p) => (p.id === id ? { ...p, name: clean } : p)) }));
+    },
+    removePlaylist(id) {
+      if (get().sound.playlistId === id) get().stopTrack();
+      mut((d) => ({ ...d, playlists: (d.playlists || []).filter((p) => p.id !== id) }));
+    },
+    addPlaylistTracks(playlistId, tracks) {
+      if (!tracks.length) return;
+      const items: PlaylistTrack[] = tracks.map((t) => ({ ...t, id: uid() }));
+      mut((d) => ({
+        ...d,
+        playlists: (d.playlists || []).map((p) => (p.id === playlistId ? { ...p, tracks: [...p.tracks, ...items] } : p)),
+      }));
+    },
+    removePlaylistTrack(playlistId, trackId) {
+      const s = get().sound;
+      if (s.playlistId === playlistId && s.trackId === trackId) get().stopTrack();
+      mut((d) => ({
+        ...d,
+        playlists: (d.playlists || []).map((p) => (p.id === playlistId ? { ...p, tracks: p.tracks.filter((t) => t.id !== trackId) } : p)),
+      }));
+    },
+    movePlaylistTrack(playlistId, from, to) {
+      mut((d) => ({
+        ...d,
+        playlists: (d.playlists || []).map((p) => {
+          if (p.id !== playlistId) return p;
+          if (from < 0 || to < 0 || from >= p.tracks.length || to >= p.tracks.length) return p;
+          const arr = [...p.tracks];
+          const [it] = arr.splice(from, 1);
+          arr.splice(to, 0, it);
+          return { ...p, tracks: arr };
+        }),
+      }));
+    },
+    playTrack(playlistId, trackId) {
+      audio.stopRadio();
+      set((s) => ({
+        sound: {
+          ...s.sound,
+          stationId: null,
+          status: 'idle',
+          playlistId,
+          trackId,
+          trackPlaying: true,
+        },
+      }));
+    },
+    toggleTrackPlay() {
+      set((s) => {
+        if (!s.sound.trackId) return s;
+        return { sound: { ...s.sound, trackPlaying: !s.sound.trackPlaying } };
+      });
+    },
+    stopTrack() {
+      set((s) => ({ sound: { ...s.sound, playlistId: null, trackId: null, trackPlaying: false, showVideo: false } }));
+    },
+    nextTrack(auto) {
+      const { sound, data } = get();
+      const pl = (data.playlists || []).find((p) => p.id === sound.playlistId);
+      if (!pl || !pl.tracks.length) return;
+      const idx = pl.tracks.findIndex((t) => t.id === sound.trackId);
+      if (auto && sound.trackRepeat === 'one' && idx >= 0) {
+        // Recomeça a mesma faixa: força um ciclo rápido de trackPlaying
+        set((s) => ({ sound: { ...s.sound, trackPlaying: true } }));
+        return;
+      }
+      let nextIdx = 0;
+      if (sound.trackShuffle && pl.tracks.length > 1) {
+        do { nextIdx = Math.floor(Math.random() * pl.tracks.length); } while (nextIdx === idx);
+      } else {
+        nextIdx = idx >= 0 ? (idx + 1) % pl.tracks.length : 0;
+      }
+      get().playTrack(pl.id, pl.tracks[nextIdx].id);
+    },
+    prevTrack() {
+      const { sound, data } = get();
+      const pl = (data.playlists || []).find((p) => p.id === sound.playlistId);
+      if (!pl || !pl.tracks.length) return;
+      const idx = pl.tracks.findIndex((t) => t.id === sound.trackId);
+      const prevIdx = idx > 0 ? idx - 1 : pl.tracks.length - 1;
+      get().playTrack(pl.id, pl.tracks[prevIdx].id);
+    },
+    toggleShuffle() { set((s) => ({ sound: { ...s.sound, trackShuffle: !s.sound.trackShuffle } })); },
+    toggleRepeat() { set((s) => ({ sound: { ...s.sound, trackRepeat: s.sound.trackRepeat === 'all' ? 'one' : 'all' } })); },
+    setShowVideo(v) { set((s) => ({ sound: { ...s.sound, showVideo: v } })); },
   };
 });
 
-// Mantém o tempo de foco contado mesmo se o usuário trocar de modo no meio
-export const focusElapsedMs = (t: Timer) => {
-  if (t.mode !== 'focus' || !t.startedAt) return 0;
-  return t.accrued;
-};
 export { durationOf };

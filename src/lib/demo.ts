@@ -53,12 +53,8 @@ export function demoData(): Data {
     const n = Math.round(topics.length * progress[i]);
     topics.slice(0, n).forEach((t, j) => {
       t.done = true;
-      t.revisions = j % 4 === 0 ? 2 : j % 3 === 0 ? 1 : j % 5 === 0 ? 3 : 1;
-      t.qTotal = 20 + ((j * 7) % 30);
-      t.qRight = Math.round(t.qTotal * (0.58 + ((j * 13) % 35) / 100));
       t.doneAt = Date.now() - j * 86400000;
     });
-    if (topics[n]) { topics[n].qTotal = 10; topics[n].qRight = 5; }
     return { id: uid(), name, ink: inks[i], weight: weights[i], topics };
   });
 

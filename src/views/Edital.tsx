@@ -1,11 +1,14 @@
-import { useMemo, useRef, useState } from 'react';
-import { BookOpenCheck, FileText, FolderOpen, GripVertical, IndentDecrease, IndentIncrease, MoreHorizontal, Paperclip, Plus, Search, Trash2, Upload, ArrowUp, ArrowDown, Palette, StickyNote } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { BookOpenCheck, Bookmark, ExternalLink, FileText, FolderOpen, Globe, GripVertical, IndentDecrease, IndentIncrease, Link2, MoreHorizontal, Paperclip, Pencil, Plus, Search, Trash2, Upload, ArrowUp, ArrowDown, Palette, StickyNote } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
-import type { Ink, Subject, Topic } from '../lib/types';
+import { useWeb, normalizeUrl } from '../lib/web';
+import type { Ink, PdfDoc, PdfExcerpt, Subject, Topic } from '../lib/types';
 import { INKS, fmtMinutes, parseEdital, pct, subjectStats } from '../lib/util';
 import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
+
+const fmtRange = (start: number, end?: number) => (end && end > start ? `p. ${start}–${end}` : `p. ${start}`);
 
 export default function Edital() {
   const subjects = useStore((s) => s.data.subjects);
@@ -129,15 +132,28 @@ export default function Edital() {
 
 function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes: number; onEdit: () => void }) {
   const pdfs = useStore((s) => s.data.pdfs) || [];
-  const { updateSubject, addTopics, updateTopic, removeTopic, moveTopic, moveSubject, removeSubject, openPdf, addPdfs, updatePdf, notify } = useStore.getState();
+  const { updateSubject, addTopics, updateTopic, removeTopic, moveTopic, moveSubject, removeSubject, openPdf, addPdfs, updatePdf, removePdfExcerpt, notify } = useStore.getState();
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [q, setQ] = useState('');
   const [draft, setDraft] = useState('');
   const [notes, setNotes] = useState<Topic | null>(null);
+  const [tecModal, setTecModal] = useState<Topic | null>(null);
+  const [excerptModal, setExcerptModal] = useState<null | { topic: Topic; pdfId?: string; excerpt?: PdfExcerpt }>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [drag, setDrag] = useState<{ from: number; over: number | null; after: boolean } | null>(null);
   const menu = useMenu();
   const st = subjectStats(subject);
+
+  const openTec = (t: Topic, forceExternal = false) => {
+    if (!t.tecUrl) return;
+    const url = normalizeUrl(t.tecUrl);
+    if (forceExternal) { bridge.external(url); return; }
+    const w = useWeb.getState();
+    const existing = w.tabs.find((tab) => !tab.closing && tab.current === url);
+    if (existing) w.activate(existing.id);
+    else w.open(url, { title: `Tec · ${t.title}` });
+    useStore.getState().go('web');
+  };
 
   const subjectPdfs = useMemo(
     () => pdfs.filter((p) => p.subjectId === subject.id && !p.topicId),
@@ -150,6 +166,19 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         const list = m.get(p.topicId) || [];
         list.push(p);
         m.set(p.topicId, list);
+      }
+    }
+    return m;
+  }, [pdfs, subject.id]);
+
+  const excerptsByTopic = useMemo(() => {
+    const m = new Map<string, { pdf: PdfDoc; excerpt: PdfExcerpt }[]>();
+    for (const p of pdfs) {
+      for (const ex of p.excerpts || []) {
+        if (ex.subjectId !== subject.id) continue;
+        const list = m.get(ex.topicId) || [];
+        list.push({ pdf: p, excerpt: ex });
+        m.set(ex.topicId, list);
       }
     }
     return m;
@@ -197,8 +226,32 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     { label: 'Excluir matéria', icon: <Trash2 />, danger: true, onClick: async () => { if (await ask(`Excluir ${subject.name}?`, { text: `A matéria e os ${subject.topics.length} tópicos dela serão apagados. O tempo de foco registrado continua no histórico.`, action: 'Excluir matéria', danger: true })) removeSubject(subject.id); } },
   ]);
 
+  const excerptMenu = (e: React.MouseEvent, p: PdfDoc, ex: PdfExcerpt, t: Topic) => {
+    e.stopPropagation();
+    menu.open(e, [
+      { label: `Abrir trecho (${fmtRange(ex.startPage, ex.endPage)})`, icon: <FileText />, onClick: () => openPdf(p.id, ex.startPage) },
+      { label: 'Editar trecho…', icon: <Pencil />, onClick: () => setExcerptModal({ topic: t, pdfId: p.id, excerpt: ex }) },
+      'sep',
+      { label: 'Desvincular trecho', icon: <Trash2 />, danger: true, onClick: () => { removePdfExcerpt(p.id, ex.id); notify('Trecho desvinculado.'); } },
+    ]);
+  };
+
+  const tecMenu = (e: React.MouseEvent, t: Topic) => {
+    e.stopPropagation();
+    menu.open(e, [
+      { label: 'Abrir no Navegador do Vértice', icon: <Globe />, onClick: () => openTec(t) },
+      { label: 'Abrir no navegador padrão', icon: <ExternalLink />, onClick: () => openTec(t, true) },
+      { label: 'Editar link do caderno…', icon: <Pencil />, onClick: () => setTecModal(t) },
+      'sep',
+      { label: 'Remover link do TecConcursos', icon: <Trash2 />, danger: true, onClick: () => { updateTopic(subject.id, t.id, { tecUrl: undefined }); notify('Link do TecConcursos removido.'); } },
+    ]);
+  };
+
   const topicMenu = (e: React.MouseEvent, t: Topic) => menu.open(e, [
     { label: t.notes ? 'Ver anotações' : 'Adicionar anotação', icon: <StickyNote />, onClick: () => setNotes(t) },
+    ...(t.tecUrl ? [{ label: 'Abrir caderno do TecConcursos', icon: <Globe />, onClick: () => openTec(t) }] : []),
+    { label: t.tecUrl ? 'Editar caderno do TecConcursos…' : 'Vincular caderno do TecConcursos…', icon: <Link2 />, onClick: () => setTecModal(t) },
+    { label: 'Vincular trecho de PDF…', icon: <Bookmark />, onClick: () => setExcerptModal({ topic: t }) },
     { label: 'Vincular novo PDF a este tópico…', icon: <Paperclip />, onClick: () => pickPdfFor(t.id) },
     ...(pdfs.length ? [
       ...pdfs.slice(0, 10).map((p) => ({
@@ -211,7 +264,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
       })),
     ] : []),
     'sep',
-    { label: 'Renomear', icon: <FileText />, onClick: () => setEditing(t.id) },
+    { label: 'Renomear', icon: <Pencil />, onClick: () => setEditing(t.id) },
     { label: 'Avançar nível', icon: <IndentIncrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.min(2, t.level + 1) }) },
     { label: 'Recuar nível', icon: <IndentDecrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.max(0, t.level - 1) }) },
     'sep',
@@ -227,23 +280,26 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         </div>
         <div className="subj-stats">
           <div><b className="num">{st.done}/{st.total}</b><span>tópicos estudados</span></div>
-          <div><b className="num">{st.qT ? `${pct(st.qR, st.qT)}%` : '–'}</b><span>{st.qT ? `de ${st.qT} questões` : 'questões'}</span></div>
           <div><b className="num">{minutes ? fmtMinutes(minutes) : '–'}</b><span>de foco</span></div>
           <div><b className="num">{subject.weight}</b><span>peso</span></div>
         </div>
         {subjectPdfs.length > 0 && (
           <div className="edital-pdfs" aria-label="PDFs vinculados à matéria">
-            {subjectPdfs.map((p) => (
-              <button
-                key={p.id}
-                className="edital-pdf-btn"
-                onClick={() => openPdf(p.id)}
-                title={`Abrir PDF: ${p.name}`}
-              >
-                <FileText size={13} />
-                <span>{p.name}</span>
-              </button>
-            ))}
+            {subjectPdfs.map((p) => {
+              const exCount = (p.excerpts || []).filter((ex) => ex.subjectId === subject.id).length;
+              return (
+                <button
+                  key={p.id}
+                  className="edital-pdf-btn"
+                  onClick={() => openPdf(p.id)}
+                  title={`Abrir PDF: ${p.name}${exCount ? ` (${exCount} ${exCount === 1 ? 'trecho vinculado' : 'trechos vinculados'})` : ''}`}
+                >
+                  <FileText size={13} />
+                  <span>{p.name}</span>
+                  {exCount > 0 && <em className="pg num">{exCount}</em>}
+                </button>
+              );
+            })}
           </div>
         )}
         <div className="progress-line"><i style={{ width: `${st.progress * 100}%` }} /></div>
@@ -262,13 +318,11 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         <div className="topics-head" role="row">
           <span />
           <span>Tópico</span>
-          <span className="r">Acertos / questões</span>
-          <span className="r">%</span>
           <span />
         </div>
         {visible.map(({ t, i }) => {
-          const acc = t.qTotal ? t.qRight / t.qTotal : null;
           const topicPdfs = pdfsByTopic.get(t.id) || [];
+          const topicExcerpts = excerptsByTopic.get(t.id) || [];
           const cls = ['topic', `l${t.level}`, t.done ? 'done' : '', drag?.from === i ? 'dragging' : '', drag?.over === i && drag.from !== i ? (drag.after ? 'drop-after' : 'drop-before') : ''].join(' ');
           return (
             <div
@@ -304,13 +358,31 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                     <span>{p.name}</span>
                   </button>
                 ))}
+                {topicExcerpts.map(({ pdf: p, excerpt: ex }) => (
+                  <button
+                    key={ex.id}
+                    className="topic-pdf-btn excerpt"
+                    onClick={(e) => { e.stopPropagation(); openPdf(p.id, ex.startPage); }}
+                    onContextMenu={(e) => excerptMenu(e, p, ex, t)}
+                    title={`Abrir ${p.name} (${fmtRange(ex.startPage, ex.endPage)})${ex.label ? ` · ${ex.label}` : ''} — clique direito para editar`}
+                  >
+                    <Bookmark size={11} />
+                    <span>{ex.label || p.name}</span>
+                    <em className="pg num">{fmtRange(ex.startPage, ex.endPage)}</em>
+                  </button>
+                ))}
+                {t.tecUrl && (
+                  <button
+                    className="topic-tec-btn"
+                    onClick={(e) => { e.stopPropagation(); openTec(t); }}
+                    onContextMenu={(e) => tecMenu(e, t)}
+                    title={`Abrir caderno do TecConcursos (${t.tecUrl}) — clique direito para editar`}
+                  >
+                    <ExternalLink size={11} />
+                    <span>TecConcursos</span>
+                  </button>
+                )}
               </div>
-              <div className="qs">
-                <NumberCell value={t.qRight} label="Acertos" onChange={(v) => updateTopic(subject.id, t.id, { qRight: v })} />
-                <span>/</span>
-                <NumberCell value={t.qTotal} label="Questões" onChange={(v) => updateTopic(subject.id, t.id, { qTotal: Math.max(v, t.qRight) })} />
-              </div>
-              <span className={`acc num ${acc === null ? 'faint' : acc >= 0.8 ? 'good' : acc >= 0.6 ? 'mid' : 'bad'}`}>{acc === null ? '–' : `${Math.round(acc * 100)}`}</span>
               <button className="icon-btn sm" onClick={(e) => topicMenu(e, t)} aria-label="Opções do tópico"><MoreHorizontal /></button>
             </div>
           );
@@ -332,23 +404,227 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
       </div>
 
       {notes && <NotesModal subjectId={subject.id} topic={notes} onClose={() => setNotes(null)} />}
+      {tecModal && <TecLinkModal subjectId={subject.id} topic={tecModal} onClose={() => setTecModal(null)} />}
+      {excerptModal && (
+        <TopicExcerptModal
+          subject={subject}
+          topic={excerptModal.topic}
+          initialPdfId={excerptModal.pdfId}
+          excerpt={excerptModal.excerpt}
+          onClose={() => setExcerptModal(null)}
+        />
+      )}
       {menu.node}
     </section>
   );
 }
 
-function NumberCell({ value, onChange, label }: { value: number; onChange: (v: number) => void; label: string }) {
-  const ref = useRef<HTMLInputElement>(null);
+function TecLinkModal({ subjectId, topic, onClose }: { subjectId: string; topic: Topic; onClose: () => void }) {
+  const [url, setUrl] = useState(topic.tecUrl || '');
+  const clean = url.trim();
+  const parsed = (() => {
+    if (!clean) return null;
+    if (/\s/.test(clean)) return null;
+    const candidate = /^[a-z][a-z0-9+.-]*:/i.test(clean) ? clean : `https://${clean}`;
+    try {
+      const u = new URL(candidate);
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname.includes('.')) return null;
+      return u.href;
+    } catch {
+      return null;
+    }
+  })();
+  const valid = !clean || Boolean(parsed);
+
+  const save = () => {
+    if (!valid) return;
+    const finalUrl = parsed || undefined;
+    useStore.getState().updateTopic(subjectId, topic.id, { tecUrl: finalUrl });
+    useStore.getState().notify(finalUrl ? 'Caderno do TecConcursos vinculado ao assunto.' : 'Link do TecConcursos removido.');
+    onClose();
+  };
+
   return (
-    <input
-      ref={ref} aria-label={label} inputMode="numeric" defaultValue={value || ''} key={value} placeholder="0"
-      onFocus={(e) => e.target.select()}
-      onBlur={(e) => { const n = Math.max(0, parseInt(e.target.value.replace(/\D/g, '') || '0', 10)); if (n !== value) onChange(n); else e.target.value = value ? String(value) : ''; }}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); onChange(Math.max(0, value + (e.key === 'ArrowUp' ? 1 : -1))); }
-      }}
-    />
+    <Modal
+      title="Caderno do TecConcursos"
+      onClose={onClose}
+      footer={
+        <>
+          {topic.tecUrl && (
+            <button
+              className="btn ghost left"
+              onClick={() => {
+                useStore.getState().updateTopic(subjectId, topic.id, { tecUrl: undefined });
+                useStore.getState().notify('Link do TecConcursos removido.');
+                onClose();
+              }}
+            >
+              Remover link
+            </button>
+          )}
+          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn primary" disabled={!valid || !clean} onClick={save}>Salvar link</button>
+        </>
+      }
+    >
+      <div>
+        <span className="label">Assunto</span>
+        <div style={{ fontSize: 13.5, color: 'var(--text)' }}>{topic.title}</div>
+      </div>
+      <div>
+        <label className="label" htmlFor="tec-url">Link do caderno</label>
+        <input
+          id="tec-url"
+          className="field"
+          autoFocus
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && valid && clean && save()}
+          placeholder="https://www.tecconcursos.com.br/questoes/cadernos/..."
+        />
+        <p className="hint">Um botão “TecConcursos” aparecerá ao lado deste assunto para abrir o caderno direto no navegador do Vértice.</p>
+      </div>
+    </Modal>
+  );
+}
+
+function TopicExcerptModal({
+  subject,
+  topic,
+  initialPdfId,
+  excerpt,
+  onClose,
+}: {
+  subject: Subject;
+  topic: Topic;
+  initialPdfId?: string;
+  excerpt?: PdfExcerpt;
+  onClose: () => void;
+}) {
+  const pdfs = useStore((s) => s.data.pdfs) || [];
+  const { addPdfs, addPdfExcerpt, updatePdfExcerpt, removePdfExcerpt, notify } = useStore.getState();
+
+  const sortedPdfs = useMemo(() => {
+    return [...pdfs].sort((a, b) => {
+      const aMatch = a.subjectId === subject.id ? 0 : 1;
+      const bMatch = b.subjectId === subject.id ? 0 : 1;
+      return aMatch - bMatch || (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt);
+    });
+  }, [pdfs, subject.id]);
+
+  const [pdfId, setPdfId] = useState(initialPdfId || sortedPdfs[0]?.id || '');
+  const [startStr, setStartStr] = useState(String(excerpt?.startPage ?? 1));
+  const [endStr, setEndStr] = useState(excerpt?.endPage ? String(excerpt.endPage) : '');
+  const [label, setLabel] = useState(excerpt?.label || '');
+
+  const selectedPdf = pdfs.find((p) => p.id === pdfId);
+
+  const pickNewPdf = async () => {
+    const list = await bridge.pdfPick();
+    if (!list.length) return;
+    const ids = addPdfs([list[0]]);
+    if (ids[0]) setPdfId(ids[0]);
+  };
+
+  const save = () => {
+    if (!pdfId) return;
+    const maxP = selectedPdf?.pages || 99999;
+    const startPage = Math.max(1, Math.min(maxP, Number(startStr) || 1));
+    const endPage = endStr.trim() ? Math.max(startPage, Math.min(maxP, Number(endStr) || startPage)) : undefined;
+    if (excerpt && initialPdfId) {
+      if (initialPdfId !== pdfId) {
+        removePdfExcerpt(initialPdfId, excerpt.id);
+        addPdfExcerpt(pdfId, { subjectId: subject.id, topicId: topic.id, startPage, endPage, label: label.trim() || undefined });
+      } else {
+        updatePdfExcerpt(pdfId, excerpt.id, { startPage, endPage, label: label.trim() || undefined });
+      }
+      notify('Trecho atualizado.');
+    } else {
+      addPdfExcerpt(pdfId, { subjectId: subject.id, topicId: topic.id, startPage, endPage, label: label.trim() || undefined });
+      notify(`Trecho (${fmtRange(startPage, endPage)}) vinculado a este assunto.`);
+    }
+    onClose();
+  };
+
+  return (
+    <Modal
+      title={excerpt ? 'Editar trecho de PDF' : 'Vincular trecho de PDF'}
+      onClose={onClose}
+      footer={
+        <>
+          {excerpt && initialPdfId && (
+            <button
+              className="btn ghost left"
+              onClick={() => { removePdfExcerpt(initialPdfId, excerpt.id); notify('Trecho removido.'); onClose(); }}
+            >
+              Desvincular
+            </button>
+          )}
+          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn primary" disabled={!pdfId || !startStr.trim()} onClick={save}>
+            {excerpt ? 'Salvar trecho' : 'Vincular trecho'}
+          </button>
+        </>
+      }
+    >
+      <div>
+        <span className="label">Assunto</span>
+        <div style={{ fontSize: 13.5, color: 'var(--text)' }}>{topic.title}</div>
+      </div>
+      <div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+          <label className="label" htmlFor="te-pdf" style={{ margin: 0 }}>PDF</label>
+          <button type="button" className="ex-now" onClick={pickNewPdf}>Escolher outro arquivo…</button>
+        </div>
+        <select id="te-pdf" className="field" value={pdfId} onChange={(e) => setPdfId(e.target.value)}>
+          {sortedPdfs.length === 0 && <option value="">Nenhum PDF aberto ainda</option>}
+          {sortedPdfs.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}{p.pages ? ` (${p.pages} pág.)` : ''}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="excerpts-pages-row">
+        <div>
+          <label className="label" htmlFor="te-start">Página inicial</label>
+          <input
+            id="te-start"
+            className="field num"
+            inputMode="numeric"
+            autoFocus
+            value={startStr}
+            onChange={(e) => setStartStr(e.target.value.replace(/\D/g, ''))}
+            onKeyDown={(e) => e.key === 'Enter' && save()}
+            placeholder="Ex.: 15"
+          />
+        </div>
+        <div>
+          <label className="label" htmlFor="te-end">Página final (opcional)</label>
+          <input
+            id="te-end"
+            className="field num"
+            inputMode="numeric"
+            value={endStr}
+            onChange={(e) => setEndStr(e.target.value.replace(/\D/g, ''))}
+            onKeyDown={(e) => e.key === 'Enter' && save()}
+            placeholder="Ex.: 42"
+          />
+        </div>
+      </div>
+      <div>
+        <label className="label" htmlFor="te-lbl">Rótulo (opcional)</label>
+        <input
+          id="te-lbl"
+          className="field"
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && save()}
+          placeholder="Ex.: Teoria, Lei seca, Questões"
+        />
+        <p className="hint">Ao clicar no trecho neste assunto, o PDF abrirá direto na página inicial.</p>
+      </div>
+    </Modal>
   );
 }
 

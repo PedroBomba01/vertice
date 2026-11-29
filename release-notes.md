@@ -1,12 +1,25 @@
+- Revisão geral e estabilidade: corrigido o conflito de atalhos com AltGr no teclado brasileiro (ABNT2), o clique direito em texto selecionado com marca-texto ativo nos PDFs, o salto direto para a página ao abrir PDFs lado a lado pelas Marcações, a preservação da última página e anotações entre painéis, além de limpeza de código e estilos não utilizados.
+- Marcações (Highlights): nova tela no menu lateral listando todos os seus marca-textos em PDFs, organizados automaticamente por disciplina e assunto (incluindo trechos vinculados), com filtros por busca, PDF e cor, e salto direto para a página marcada.
+- PDFs (menu de seleção): ao clicar com o botão direito em um texto selecionado no PDF, agora aparece a opção "Abrir no Navegador" (além de copiar e destacar).
+- Matérias (TecConcursos): agora é possível vincular o link do caderno do TecConcursos em cada assunto (pelos 3 pontinhos do tópico) e abri-lo em 1 clique no navegador do app.
+- PDFs (mover abas): agora é possível arrastar e reordenar as abas superiores dos PDFs abertos.
+- Barra lateral (volume): adicionada barra de volume e botão de silenciar logo abaixo da rádio ou música tocando, sem precisar entrar na tela do Pomodoro.
+- Pomodoro (Playlists): agora é possível criar playlists personalizadas misturando vídeos do YouTube e músicas baixadas no computador (MP3, WAV, FLAC, M4A…), com reprodução contínua ao navegar pelo app, modo aleatório, repetição e opção de exibir ou ocultar o vídeo.
+- Navegador + PDF lado a lado: agora você pode abrir qualquer PDF em um painel lateral redimensionável enquanto usa o navegador (com opção de inverter o lado esquerdo/direito pelo botão "PDF ao lado").
+- PDFs (última página): corrigido o salvamento e a restauração da página onde você parou, garantindo que o PDF sempre reabra na mesma página mesmo após fechar o app ou carregar arquivos longos.
+- PDFs (trechos por assunto): agora é possível vincular intervalos de páginas de um PDF grande a assuntos específicos da matéria (pelo painel "Trechos" no leitor ou pelo menu do tópico em Matérias) e abrir direto na página marcada sem recortar o arquivo.
+- PDFs (links clicáveis): restaurados os links internos (como itens de sumário) e externos dentro dos PDFs, com botão de voltar à página anterior após pular por um link.
+- PDFs (ferramenta de texto): corrigido o salvamento de anotações de texto ao clicar fora ou gravar no PDF, com barra rápida de concluir, tamanho da fonte e apagar.
+- Navegador: movimento suave ao abrir e fechar abas e correção do ícone de carregamento que ficava girando em abas novas vazias.
+- Matérias e PDFs: corrigida a abertura do menu dos 3 pontinhos em matérias, tópicos e lista de PDFs.
+- Questões: removida a função de registrar questões/acertos do navegador, de Matérias e do painel inicial.
 - Tarefas: removida completamente a sincronização com o Google Tasks e dependências do Firebase.
 - Dados locais: corrigida a abertura do app instalado para preservar abas do navegador, notícias lidas, preferências do leitor de PDF e volume entre reinicializações.
-- Modo claro: corrigida a cor da logo do Vértice na barra lateral e aplicada a cor do tema salvo já na abertura da janela, evitando piscada escura inicial.
-- Matérias e Atalhos: corrigido o arrastar-e-soltar para reordenar tópicos e atalhos, além do alinhamento de PDFs vinculados em títulos longos.
+- Modo claro: corrigida a cor da logo do Vértice na barra lateral e aplicada a cor do tema salvo já na abertura da janela.
 - Foco: removidos o indicador de minutos por etapa e a frase de dica abaixo do resumo diário para manter a tela mais limpa.
 - Aparência e Fluidez: adicionado Modo Claro com paleta moderna de alto contraste e transições suaves ao alternar entre modo claro/escuro e ao trocar de abas e seções do app.
 - PDFs: agora é possível visualizar 2 PDFs ao mesmo tempo, um ao lado do outro (pelo botão de tela dividida na barra de ferramentas do leitor ou no ícone das abas).
 - Navegação: a seção "Edital" foi renomeada para "Matérias".
-- PDFs e Matérias: agora os PDFs abrem em abas (estilo navegador) para manter vários documentos abertos ao mesmo tempo, e podem ser vinculados a uma matéria ou tópico específico.
 - Notícias: lista ordenada sempre pelas notícias mais recentes primeiro, com foto/brasão da instituição e data de publicação destacada quando for de hoje.
 - Pomodoro: adicionada seleção rápida da matéria estudada diretamente dentro do card do Pomodoro na barra lateral.
 - Rádios: adicionadas duas novas estações de música clássica (France Musique Classique e Peaceful Piano) e corrigida a conexão dos streams.

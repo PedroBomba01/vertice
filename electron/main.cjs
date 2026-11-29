@@ -129,13 +129,14 @@ function attachContextMenu(contents) {
 function handleDownloads(ses) {
   ses.on('will-download', (_e, item) => {
     const dir = app.getPath('downloads');
-    const name = item.getFilename() || 'download';
+    const rawName = path.basename(item.getFilename() || 'download').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+    const name = rawName && rawName !== '.' && rawName !== '..' ? rawName : 'download';
     const ext = path.extname(name), base = path.basename(name, ext);
     let target = path.join(dir, name), i = 1;
     while (fs.existsSync(target)) target = path.join(dir, `${base} (${i++})${ext}`);
     item.setSavePath(target);
     item.once('done', (_ev, state) => {
-      if (!win) return;
+      if (!win || win.isDestroyed()) return;
       const isPdf = /\.pdf$/i.test(target) || item.getMimeType() === 'application/pdf';
       win.webContents.send('download:done', { ok: state === 'completed', path: target, name: path.basename(target), pdf: isPdf });
     });
@@ -161,8 +162,8 @@ app.on('web-contents-created', (_e, contents) => {
       return { action: 'deny' };
     });
     contents.on('before-input-event', (_ev, input) => {
-      // Atalhos do Vértice continuam funcionando com o foco no site
-      if (input.type === 'keyDown' && (input.control || input.meta) && /^[1-6twlr,]$/i.test(input.key) && contents.hostWebContents) {
+      // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr/Shift para não quebrar teclado ABNT2)
+      if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && /^[1-7twlr,]$/i.test(input.key) && contents.hostWebContents) {
         _ev.preventDefault();
         contents.hostWebContents.send('web:key', input.key.toLowerCase());
       }
@@ -315,6 +316,7 @@ ipcMain.handle('shortcut:pickImage', async () => {
 ipcMain.handle('shortcut:favicon', async (_e, url) => {
   try {
     const u = new URL(normalizeUrl(url));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     const candidates = [
       `${u.origin}/apple-touch-icon.png`,
       `https://www.google.com/s2/favicons?domain=${u.hostname}&sz=128`,
@@ -370,8 +372,14 @@ ipcMain.handle('pdf:pick', async () => {
   return r.filePaths.map((p) => ({ path: p, name: path.basename(p).replace(/\.pdf$/i, '') }));
 });
 ipcMain.handle('pdf:read', async (_e, p) => {
-  try { const buf = fs.readFileSync(p); return { ok: true, data: new Uint8Array(buf), mtime: fs.statSync(p).mtimeMs }; }
-  catch (e) { return { ok: false, error: e.code === 'ENOENT' ? 'Arquivo não encontrado. Ele pode ter sido movido ou apagado.' : String(e.message || e) }; }
+  try {
+    const stat = fs.statSync(p);
+    if (!stat.isFile()) return { ok: false, error: 'O caminho selecionado não é um arquivo PDF válido.' };
+    const buf = fs.readFileSync(p);
+    return { ok: true, data: new Uint8Array(buf), mtime: stat.mtimeMs };
+  } catch (e) {
+    return { ok: false, error: e.code === 'ENOENT' ? 'Arquivo não encontrado. Ele pode ter sido movido ou apagado.' : String(e.message || e) };
+  }
 });
 ipcMain.handle('pdf:exists', async (_e, p) => fs.existsSync(p));
 ipcMain.handle('pdf:notes:get', async (_e, p) => {
@@ -392,7 +400,7 @@ ipcMain.on('pdf:notes:setSync', (e, p, notes) => {
     e.returnValue = true;
   } catch { e.returnValue = false; }
 });
-// Grava o PDF anotado. mode 'overwrite' guarda antes uma cópia do original.
+// Grava o PDF anotado. mode 'overwrite' guarda antes uma cópia do original (mantém até 5 por arquivo).
 ipcMain.handle('pdf:save', async (_e, { path: p, data, mode }) => {
   try {
     let target = p;
@@ -400,10 +408,19 @@ ipcMain.handle('pdf:save', async (_e, { path: p, data, mode }) => {
       const r = await dialog.showSaveDialog(win, { title: 'Salvar cópia anotada', defaultPath: p.replace(/\.pdf$/i, '') + ' (anotado).pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
       target = r.filePath;
-    } else {
-      fs.mkdirSync(backupDir(), { recursive: true });
+    } else if (fs.existsSync(p)) {
+      const bdir = backupDir();
+      fs.mkdirSync(bdir, { recursive: true });
+      const base = path.basename(p, path.extname(p));
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      fs.copyFileSync(p, path.join(backupDir(), `${path.basename(p, '.pdf')} ${stamp}.pdf`));
+      fs.copyFileSync(p, path.join(bdir, `${base} ${stamp}.pdf`));
+      try {
+        const prefix = base + ' ';
+        const old = fs.readdirSync(bdir).filter((f) => f.startsWith(prefix) && f.endsWith('.pdf')).sort();
+        for (const extra of old.slice(0, Math.max(0, old.length - 5))) {
+          try { fs.unlinkSync(path.join(bdir, extra)); } catch {}
+        }
+      } catch {}
     }
     fs.writeFileSync(target + '.tmp', Buffer.from(data));
     fs.renameSync(target + '.tmp', target);
@@ -413,6 +430,47 @@ ipcMain.handle('pdf:save', async (_e, { path: p, data, mode }) => {
   }
 });
 ipcMain.handle('pdf:reveal', async (_e, p) => { shell.showItemInFolder(p); return true; });
+
+/* ---------- Áudio e playlists ---------- */
+const AUDIO_EXTS = ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'webm'];
+const AUDIO_MIME = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4',
+  '.flac': 'audio/flac', '.aac': 'audio/aac', '.opus': 'audio/opus', '.webm': 'audio/webm',
+};
+ipcMain.handle('audio:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Adicionar músicas',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Áudio', extensions: AUDIO_EXTS }],
+  });
+  if (r.canceled) return [];
+  return r.filePaths.map((p) => ({ path: p, name: path.basename(p).replace(/\.[^.]+$/, '') }));
+});
+ipcMain.handle('audio:read', async (_e, p) => {
+  try {
+    const ext = path.extname(p).toLowerCase();
+    const mime = AUDIO_MIME[ext];
+    if (!mime) return { ok: false, error: 'Formato de áudio não suportado.' };
+    const stat = fs.statSync(p);
+    if (!stat.isFile()) return { ok: false, error: 'Arquivo de áudio inválido.' };
+    const buf = fs.readFileSync(p);
+    return { ok: true, data: new Uint8Array(buf), mime };
+  } catch (e) {
+    return { ok: false, error: e.code === 'ENOENT' ? 'Arquivo de áudio não encontrado. Ele pode ter sido movido ou apagado.' : String(e.message || e) };
+  }
+});
+ipcMain.handle('audio:youtubeMeta', async (_e, videoId) => {
+  try {
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(String(videoId || ''))) return null;
+    const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
+    const res = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA() } });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null;
+  } catch {
+    return null;
+  }
+});
 
 /* ---------- Notícias (PCI Concursos) ---------- */
 const PCI = process.env.VERTICE_PCI_URL || 'https://www.pciconcursos.com.br';
@@ -528,7 +586,7 @@ const UPDATE_API = process.env.VERTICE_UPDATE_API || 'https://api.github.com';
 const updatesEnabled = () => (!!process.env.VERTICE_UPDATE_API || app.isPackaged) && (process.platform === 'win32' || !!process.env.VERTICE_UPDATE_API) && /^[\w.-]+\/[\w.-]+$/.test(UPDATE_REPO) && !UPDATE_REPO.startsWith('OWNER/');
 let update = { state: 'idle', version: null, notes: '', progress: 0, file: null, error: null, checkedAt: 0 };
 const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return app.getVersion(); } })();
-const sendUpdate = () => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update:state', { ...update, current: APP_VERSION }));
+const sendUpdate = () => BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.webContents.send('update:state', { ...update, current: APP_VERSION }); });
 const newer = (a, b) => {
   const pa = String(a).replace(/^v/, '').split('.').map(Number), pb = String(b).replace(/^v/, '').split('.').map(Number);
   for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false; }
@@ -539,6 +597,8 @@ async function checkForUpdate(manual) {
   if (!updatesEnabled()) { if (manual) { update = { ...update, state: 'disabled' }; sendUpdate(); } return; }
   if (update.state === 'downloading' || update.state === 'ready') { sendUpdate(); return; }
   update = { ...update, state: 'checking', error: null }; if (manual) sendUpdate();
+  let tmp = '';
+  let out = null;
   try {
     const res = await net.fetch(`${UPDATE_API}/repos/${UPDATE_REPO}/releases/latest`, { headers: { 'User-Agent': 'Vertice-App', Accept: 'application/vnd.github+json' } });
     if (!res.ok) throw new Error(res.status === 404 ? 'Nenhuma versão publicada ainda.' : 'GitHub respondeu ' + res.status);
@@ -548,12 +608,12 @@ async function checkForUpdate(manual) {
     if (!newer(rel.tag_name, APP_VERSION) || !asset) { update = { ...update, state: 'latest' }; sendUpdate(); return; }
     update = { ...update, state: 'downloading', version: String(rel.tag_name).replace(/^v/, ''), notes: String(rel.body || '').slice(0, 2000), progress: 0 };
     sendUpdate();
-    const target = path.join(app.getPath('temp'), asset.name);
+    const target = path.join(app.getPath('temp'), path.basename(asset.name));
     if (fs.existsSync(target) && fs.statSync(target).size === asset.size) { update = { ...update, state: 'ready', file: target, progress: 1 }; sendUpdate(); return; }
     const dl = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'Vertice-App' } });
     if (!dl.ok || !dl.body) throw new Error('Falha ao baixar a atualização.');
-    const tmp = target + '.part';
-    const out = fs.createWriteStream(tmp);
+    tmp = target + '.part';
+    out = fs.createWriteStream(tmp);
     const reader = dl.body.getReader();
     let got = 0, lastSent = 0;
     for (;;) {
@@ -564,11 +624,15 @@ async function checkForUpdate(manual) {
       if (Date.now() - lastSent > 400) { lastSent = Date.now(); update.progress = asset.size ? got / asset.size : 0; sendUpdate(); }
     }
     await new Promise((r) => out.end(r));
+    out = null;
     if (asset.size && fs.statSync(tmp).size !== asset.size) { fs.unlinkSync(tmp); throw new Error('Download incompleto. Tentaremos de novo mais tarde.'); }
     fs.renameSync(tmp, target);
+    tmp = '';
     update = { ...update, state: 'ready', file: target, progress: 1 };
     sendUpdate();
   } catch (e) {
+    if (out) { try { out.destroy(); } catch {} }
+    if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
     update = { ...update, state: 'error', error: String((e && e.message) || e) };
     sendUpdate();
   }
@@ -593,10 +657,10 @@ app.whenReady().then(() => {
 ipcMain.handle('notify', async (_e, { title, body }) => {
   if (Notification.isSupported()) {
     const n = new Notification({ title, body, silent: true, icon: path.join(__dirname, '..', 'build', 'icon.png') });
-    n.on('click', () => { if (win) { win.show(); win.focus(); } });
+    n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
     n.show();
   }
-  if (win && !win.isFocused()) win.flashFrame(true);
+  if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true);
   return true;
 });
 

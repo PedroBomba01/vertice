@@ -216,10 +216,6 @@ export function setAmbient(id: AmbientId, volume: number) {
   layers[id] = { src, gain };
 }
 
-export function stopAllAmbient() {
-  (Object.keys(layers) as AmbientId[]).forEach((k) => setAmbient(k, 0));
-}
-
 export function chime() {
   const c = ac();
   const t = c.currentTime;

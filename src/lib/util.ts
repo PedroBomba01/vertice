@@ -29,7 +29,7 @@ export const addDays = (key: string, n: number) => {
   const [y, m, d] = key.split('-').map(Number);
   return dayKey(new Date(y, m - 1, d + n));
 };
-export const parseKey = (key: string) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
+const parseKey = (key: string) => { const [y, m, d] = key.split('-').map(Number); return new Date(y, m - 1, d); };
 export const diffDays = (a: string, b: string) => Math.round((parseKey(a).getTime() - parseKey(b).getTime()) / 86400000);
 
 const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
@@ -73,10 +73,7 @@ export const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0)
 export const subjectStats = (s: Subject) => {
   const total = s.topics.length;
   const done = s.topics.filter((t) => t.done).length;
-  const rev = s.topics.reduce((a, t) => a + t.revisions, 0);
-  const qT = s.topics.reduce((a, t) => a + t.qTotal, 0) + (s.qExtraTotal || 0);
-  const qR = s.topics.reduce((a, t) => a + t.qRight, 0) + (s.qExtraRight || 0);
-  return { total, done, progress: total ? done / total : 0, rev, qT, qR, acc: qT ? qR / qT : 0 };
+  return { total, done, progress: total ? done / total : 0 };
 };
 
 // Importa texto colado do edital. Linhas com "# " criam matérias;
@@ -109,7 +106,7 @@ export function parseEdital(text: string): { subject?: string; topics: { title: 
 }
 
 export const newTopic = (title: string, level = 0): Topic => ({
-  id: uid(), title, level, done: false, revisions: 0, qTotal: 0, qRight: 0, notes: '',
+  id: uid(), title, level, done: false, notes: '',
 });
 
 export const hostOf = (url: string) => {

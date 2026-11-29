@@ -5,11 +5,10 @@ export interface Topic {
   title: string;
   level: number; // 0 = tópico, 1 = subtópico, 2 = item
   done: boolean;
-  revisions: number; // 0..3
-  qTotal: number;
-  qRight: number;
+  revisions?: number;
   notes: string;
   doneAt?: number;
+  tecUrl?: string;
 }
 
 export interface Subject {
@@ -18,8 +17,6 @@ export interface Subject {
   ink: Ink;
   weight: number; // peso no edital
   topics: Topic[];
-  qExtraTotal?: number; // questões registradas sem tópico
-  qExtraRight?: number;
 }
 
 export interface Task {
@@ -60,6 +57,20 @@ export interface Station {
   custom?: boolean;
 }
 
+export interface PlaylistTrack {
+  id: string;
+  kind: 'youtube' | 'local';
+  title: string;
+  source: string; // YouTube videoId (11 chars) ou caminho local do arquivo
+  url?: string;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  tracks: PlaylistTrack[];
+}
+
 export interface Settings {
   name: string;
   exam: string;
@@ -82,8 +93,8 @@ export interface Data {
   shortcuts: Shortcut[];
   sessions: Session[];
   stations: Station[]; // rádios personalizadas
+  playlists?: Playlist[]; // playlists de YouTube e músicas locais
   settings: Settings;
-  questionLogs?: QuestionLog[];
   pdfs?: PdfDoc[];
   openPdfIds?: string[];
   editalPdfId?: string;
@@ -92,8 +103,27 @@ export interface Data {
 }
 
 export type TimerMode = 'focus' | 'short' | 'long';
-export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'noticias';
+export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias';
 
-export interface PdfDoc { id: string; path: string; name: string; pages: number; lastPage: number; openedAt: number; addedAt: number; subjectId?: string; topicId?: string; notes?: number }
+export interface PdfExcerpt {
+  id: string;
+  subjectId: string;
+  topicId: string;
+  startPage: number;
+  endPage?: number;
+  label?: string;
+}
 
-export interface QuestionLog { id: string; at: number; subjectId: string; topicId?: string; right: number; total: number; source?: string }
+export interface PdfDoc {
+  id: string;
+  path: string;
+  name: string;
+  pages: number;
+  lastPage: number;
+  openedAt: number;
+  addedAt: number;
+  subjectId?: string;
+  topicId?: string;
+  excerpts?: PdfExcerpt[];
+  notes?: number;
+}

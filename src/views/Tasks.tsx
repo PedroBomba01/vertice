@@ -79,7 +79,7 @@ export default function Tasks() {
           {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </select>
         <button className={`chip${priority ? ' on' : ''}`} onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)} title="Prioridade" aria-label="Prioridade">
-          <Flag style={{ color: priority === 2 ? '#ff8a8a' : priority === 1 ? '#f7ae6b' : undefined }} />{['Normal', 'Alta', 'Urgente'][priority]}
+          <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--fire)' : undefined }} />{['Normal', 'Alta', 'Urgente'][priority]}
         </button>
         <button className="btn primary" onClick={submit} disabled={!title.trim()}>Adicionar</button>
       </div>
