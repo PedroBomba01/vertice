@@ -48,7 +48,7 @@ export function Range({ value, onChange, label, min = 0, max = 1, step = 0.01 }:
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, footer, wide, xl }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; xl?: boolean }) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -58,7 +58,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
   }, []);
   return createPortal(
     <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal aria-label={title}>
+      <div className={`modal${wide ? ' wide' : ''}${xl ? ' xl' : ''}`} role="dialog" aria-modal aria-label={title}>
         <header>
           <h3>{title}</h3>
           <button className="icon-btn" onClick={onClose} aria-label="Fechar"><X /></button>

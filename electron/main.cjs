@@ -309,7 +309,7 @@ app.on('web-contents-created', (_e, contents) => {
     });
     contents.on('before-input-event', (_ev, input) => {
       // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr/Shift para não quebrar teclado ABNT2)
-      if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && /^[1-8twlr,]$/i.test(input.key) && contents.hostWebContents) {
+      if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && /^[1-9twlr,]$/i.test(input.key) && contents.hostWebContents) {
         _ev.preventDefault();
         contents.hostWebContents.send('web:key', input.key.toLowerCase());
       }
@@ -398,15 +398,20 @@ ipcMain.on('data:saveSync', (e, data) => {
 
 ipcMain.handle('data:folder', async () => { shell.openPath(dataDir()); return dataDir(); });
 
-ipcMain.handle('backup:export', async (_e, json) => {
+ipcMain.handle('backup:export', async (_e, payload) => {
   const stamp = new Date().toISOString().slice(0, 10);
+  const isObj = payload && typeof payload === 'object';
+  const isZip = isObj && payload.ext === 'zip' && payload.bytes;
   const r = await dialog.showSaveDialog(win, {
     title: 'Exportar backup',
-    defaultPath: path.join(app.getPath('documents'), `vertice-backup-${stamp}.json`),
-    filters: [{ name: 'Backup do Vértice', extensions: ['json'] }],
+    defaultPath: path.join(app.getPath('documents'), `vertice-backup-${stamp}.${isZip ? 'zip' : 'json'}`),
+    filters: isZip
+      ? [{ name: 'Backup do Vértice (com imagens)', extensions: ['zip'] }]
+      : [{ name: 'Backup do Vértice', extensions: ['json'] }],
   });
   if (r.canceled || !r.filePath) return false;
-  fs.writeFileSync(r.filePath, json);
+  if (isZip) fs.writeFileSync(r.filePath, Buffer.from(payload.bytes));
+  else fs.writeFileSync(r.filePath, typeof payload === 'string' ? payload : String(payload?.text || ''), 'utf8');
   return true;
 });
 
@@ -414,10 +419,254 @@ ipcMain.handle('backup:import', async () => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Importar backup',
     properties: ['openFile'],
-    filters: [{ name: 'Backup do Vértice', extensions: ['json'] }],
+    filters: [{ name: 'Backup do Vértice', extensions: ['zip', 'json'] }],
   });
   if (r.canceled || !r.filePaths[0]) return null;
-  return fs.readFileSync(r.filePaths[0], 'utf8');
+  const p = r.filePaths[0];
+  if (/\.zip$/i.test(p)) {
+    return { ext: 'zip', bytes: new Uint8Array(fs.readFileSync(p)) };
+  }
+  return { ext: 'json', text: fs.readFileSync(p, 'utf8') };
+});
+
+/* ---------- Resumos (imagens fora do vertice-data.json) ---------- */
+const summariesDir = () => path.join(dataDir(), 'resumos');
+const VALID_SUMMARY_ID = /^[a-zA-Z0-9_-]{1,64}$/;
+const SUMMARY_IMG_MIME = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+};
+const MAX_SUMMARY_ASSET_BYTES = 10 * 1024 * 1024;
+const MAX_SUMMARY_IMPORT_FILES = 150;
+const MAX_SUMMARY_IMPORT_TOTAL = 50 * 1024 * 1024;
+
+function safeSummaryDir(summaryId) {
+  if (typeof summaryId !== 'string' || !VALID_SUMMARY_ID.test(summaryId)) return null;
+  const base = path.resolve(summariesDir());
+  const dir = path.resolve(base, summaryId);
+  if (!dir.startsWith(base + path.sep)) return null;
+  return dir;
+}
+
+function safeSummaryAssetPath(baseDir, relPath) {
+  if (typeof relPath !== 'string') return null;
+  const clean = relPath.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
+  if (!clean || clean.includes('\0')) return null;
+  const parts = clean.split('/');
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+  const ext = path.extname(clean).toLowerCase();
+  if (!SUMMARY_IMG_MIME[ext]) return null;
+  const full = path.resolve(baseDir, clean);
+  if (!full.startsWith(baseDir + path.sep)) return null;
+  return { full, rel: parts.join('/'), mime: SUMMARY_IMG_MIME[ext] };
+}
+
+function parseDataUrlImage(dataUrl) {
+  if (typeof dataUrl !== 'string') return null;
+  const m = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif|bmp|avif|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!m) return null;
+  const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+  if (buf.length > MAX_SUMMARY_ASSET_BYTES) return null;
+  return buf;
+}
+
+function collectSummaryImages(dir, rootDir, out, state) {
+  if (!fs.existsSync(dir)) return;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const ent of entries) {
+    if (state.count >= MAX_SUMMARY_IMPORT_FILES || state.bytes >= MAX_SUMMARY_IMPORT_TOTAL) return;
+    const full = path.resolve(dir, ent.name);
+    if (!full.startsWith(rootDir + path.sep)) continue;
+    if (ent.isDirectory()) {
+      collectSummaryImages(full, rootDir, out, state);
+    } else if (ent.isFile()) {
+      const ext = path.extname(ent.name).toLowerCase();
+      const mime = SUMMARY_IMG_MIME[ext];
+      if (!mime) continue;
+      const stat = fs.statSync(full);
+      if (stat.size > MAX_SUMMARY_ASSET_BYTES || state.bytes + stat.size > MAX_SUMMARY_IMPORT_TOTAL) continue;
+      const buf = fs.readFileSync(full);
+      const rel = path.relative(rootDir, full).split(path.sep).join('/');
+      out[rel] = `data:${mime};base64,${buf.toString('base64')}`;
+      state.count++;
+      state.bytes += stat.size;
+    }
+  }
+}
+
+ipcMain.handle('summary:saveAssets', async (_e, { summaryId, assets }) => {
+  const dir = safeSummaryDir(summaryId);
+  if (!dir || !Array.isArray(assets)) return false;
+  fs.mkdirSync(dir, { recursive: true });
+  for (const item of assets.slice(0, MAX_SUMMARY_IMPORT_FILES)) {
+    const safe = safeSummaryAssetPath(dir, item?.relPath);
+    if (!safe) continue;
+    const buf = parseDataUrlImage(item?.dataUrl);
+    if (!buf) continue;
+    fs.mkdirSync(path.dirname(safe.full), { recursive: true });
+    fs.writeFileSync(safe.full, buf);
+  }
+  return true;
+});
+
+ipcMain.handle('summary:loadAssets', async (_e, summaryId) => {
+  const dir = safeSummaryDir(summaryId);
+  if (!dir || !fs.existsSync(dir)) return {};
+  const out = {};
+  collectSummaryImages(dir, dir, out, { count: 0, bytes: 0 });
+  return out;
+});
+
+ipcMain.handle('summary:loadAllAssets', async () => {
+  const root = path.resolve(summariesDir());
+  if (!fs.existsSync(root)) return {};
+  const result = {};
+  const state = { count: 0, bytes: 0 };
+  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!ent.isDirectory() || !VALID_SUMMARY_ID.test(ent.name)) continue;
+    const dir = safeSummaryDir(ent.name);
+    if (!dir) continue;
+    const map = {};
+    collectSummaryImages(dir, dir, map, state);
+    if (Object.keys(map).length) result[ent.name] = map;
+  }
+  return result;
+});
+
+ipcMain.handle('summary:restoreAllAssets', async (_e, allAssets) => {
+  if (!allAssets || typeof allAssets !== 'object') return false;
+  const root = path.resolve(summariesDir());
+  fs.mkdirSync(root, { recursive: true });
+  for (const [summaryId, map] of Object.entries(allAssets)) {
+    const dir = safeSummaryDir(summaryId);
+    if (!dir || !map || typeof map !== 'object') continue;
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [relPath, dataUrl] of Object.entries(map)) {
+      const safe = safeSummaryAssetPath(dir, relPath);
+      if (!safe) continue;
+      const buf = parseDataUrlImage(dataUrl);
+      if (!buf) continue;
+      fs.mkdirSync(path.dirname(safe.full), { recursive: true });
+      fs.writeFileSync(safe.full, buf);
+    }
+  }
+  return true;
+});
+
+ipcMain.handle('summary:deleteAssets', async (_e, summaryId) => {
+  const dir = safeSummaryDir(summaryId);
+  if (!dir) return false;
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  return true;
+});
+
+ipcMain.handle('summary:pickImages', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Adicionar imagens ao resumo',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Imagens', extensions: ['svg', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'] }],
+  });
+  if (r.canceled) return [];
+  const out = [];
+  for (const p of r.filePaths) {
+    const ext = path.extname(p).toLowerCase();
+    const mime = SUMMARY_IMG_MIME[ext];
+    if (!mime) continue;
+    const stat = fs.statSync(p);
+    if (!stat.isFile() || stat.size > MAX_SUMMARY_ASSET_BYTES) continue;
+    const baseName = path.basename(p).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
+    const buf = fs.readFileSync(p);
+    out.push({ relPath: `imagens/${baseName}`, dataUrl: `data:${mime};base64,${buf.toString('base64')}` });
+  }
+  return out;
+});
+
+function findMarkdownInDir(dir, rootDir, depth = 0) {
+  if (depth > 4) return null;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const mdFile = entries.find((e) => e.isFile() && /\.md$/i.test(e.name));
+  if (mdFile) {
+    const full = path.resolve(dir, mdFile.name);
+    if (full.startsWith(rootDir + path.sep) || full === rootDir) return full;
+  }
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.')) continue;
+    const sub = path.resolve(dir, e.name);
+    if (!sub.startsWith(rootDir + path.sep)) continue;
+    const found = findMarkdownInDir(sub, rootDir, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+ipcMain.handle('summary:pickImport', async (_e, kind) => {
+  if (kind === 'folder') {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Importar pasta de resumo (.md e imagens)',
+      properties: ['openDirectory'],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const folder = path.resolve(r.filePaths[0]);
+    const mdPath = findMarkdownInDir(folder, folder);
+    if (!mdPath) return { error: 'Nenhum arquivo .md encontrado nessa pasta.' };
+    const mdDir = path.dirname(mdPath);
+    const markdown = fs.readFileSync(mdPath, 'utf8');
+    const map = {};
+    collectSummaryImages(mdDir, mdDir, map, { count: 0, bytes: 0 });
+    return {
+      kind: 'parsed',
+      fileName: path.basename(mdPath),
+      markdown,
+      assets: Object.entries(map).map(([relPath, dataUrl]) => ({ relPath, dataUrl })),
+    };
+  }
+
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Importar resumo (.md ou .zip)',
+    properties: ['openFile'],
+    filters: [{ name: 'Resumo (.md ou .zip)', extensions: ['md', 'zip'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = path.resolve(r.filePaths[0]);
+  if (/\.zip$/i.test(p)) {
+    const stat = fs.statSync(p);
+    if (stat.size > MAX_SUMMARY_IMPORT_TOTAL) return { error: 'Arquivo .zip muito grande (limite de 50 MB).' };
+    return { kind: 'zip', fileName: path.basename(p), bytes: new Uint8Array(fs.readFileSync(p)) };
+  }
+  const markdown = fs.readFileSync(p, 'utf8');
+  const mdDir = path.dirname(p);
+  const imgDir = path.resolve(mdDir, 'imagens');
+  const map = {};
+  if (imgDir.startsWith(mdDir + path.sep) && fs.existsSync(imgDir) && fs.statSync(imgDir).isDirectory()) {
+    collectSummaryImages(imgDir, mdDir, map, { count: 0, bytes: 0 });
+  }
+  return {
+    kind: 'parsed',
+    fileName: path.basename(p),
+    markdown,
+    assets: Object.entries(map).map(([relPath, dataUrl]) => ({ relPath, dataUrl })),
+  };
+});
+
+ipcMain.handle('summary:writeExport', async (_e, { defaultName, ext, bytes, text }) => {
+  const isZip = ext === 'zip' && bytes;
+  const r = await dialog.showSaveDialog(win, {
+    title: isZip ? 'Exportar resumo com imagens' : 'Exportar resumo (.md)',
+    defaultPath: path.join(app.getPath('documents'), `${defaultName}.${isZip ? 'zip' : 'md'}`),
+    filters: isZip
+      ? [{ name: 'Resumo com imagens (.zip)', extensions: ['zip'] }]
+      : [{ name: 'Markdown (.md)', extensions: ['md'] }],
+  });
+  if (r.canceled || !r.filePath) return false;
+  if (isZip) fs.writeFileSync(r.filePath, Buffer.from(bytes));
+  else fs.writeFileSync(r.filePath, String(text || ''), 'utf8');
+  return true;
 });
 
 /* ---------- Atalhos ---------- */

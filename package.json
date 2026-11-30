@@ -29,7 +29,12 @@
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@types/dompurify": "^3.0.5",
+    "dompurify": "^3.5.0",
+    "jszip": "^3.10.2",
+    "marked": "^18.4.0"
+  },
   "productName": "Vértice",
   "type": "module",
   "build": {

@@ -191,6 +191,26 @@ export interface SavedTimer {
   savedAt: number;
 }
 
+export type SummarySource = 'claude' | 'chatgpt' | 'gemini' | 'outra' | 'eu';
+export type SummaryStatus = 'a-conferir' | 'conferido';
+
+export interface Summary {
+  id: string;
+  title: string;
+  subjectId?: string;
+  topicIds: string[];
+  source: SummarySource;
+  sourceLabel?: string;
+  content: string;
+  status: SummaryStatus;
+  updatedLawAt?: string; // AAAA-MM-DD
+  checkNotes?: string;
+  createdAt: number;
+  updatedAt: number;
+  lastReadAt?: number;
+  readCount: number;
+}
+
 export interface Data {
   version: 1;
   subjects: Subject[];
@@ -207,12 +227,13 @@ export interface Data {
   essays?: Essay[];
   essayThemes?: EssayThemeItem[];
   questions?: StudyQuestion[];
+  summaries?: Summary[];
   seeded?: boolean;
   welcomed?: boolean;
 }
 
 export type TimerMode = 'focus' | 'short' | 'long';
-export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
+export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes' | 'resumos';
 
 export interface PdfExcerpt {
   id: string;

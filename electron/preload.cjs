@@ -42,4 +42,12 @@ contextBridge.exposeInMainWorld('vertice', {
   setTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   timerSync: (state) => ipcRenderer.send('timer:sync', state),
   onTimerAction: (fn) => { const h = (_e, a) => fn(a); ipcRenderer.on('timer:action', h); return () => ipcRenderer.removeListener('timer:action', h); },
+  summarySaveAssets: (summaryId, assets) => ipcRenderer.invoke('summary:saveAssets', { summaryId, assets }),
+  summaryLoadAssets: (summaryId) => ipcRenderer.invoke('summary:loadAssets', summaryId),
+  summaryLoadAllAssets: () => ipcRenderer.invoke('summary:loadAllAssets'),
+  summaryRestoreAllAssets: (allAssets) => ipcRenderer.invoke('summary:restoreAllAssets', allAssets),
+  summaryDeleteAssets: (summaryId) => ipcRenderer.invoke('summary:deleteAssets', summaryId),
+  summaryPickImages: () => ipcRenderer.invoke('summary:pickImages'),
+  summaryPickImport: (kind) => ipcRenderer.invoke('summary:pickImport', kind),
+  summaryWriteExport: (payload) => ipcRenderer.invoke('summary:writeExport', payload),
 });

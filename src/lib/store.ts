@@ -1,7 +1,7 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, SavedTimer, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Task, TimerMode, Topic, View } from './types';
+import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, SavedTimer, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, View } from './types';
 import { bridge } from './bridge';
-import { emptyData, defaultSettings, demoData } from './demo';
+import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { dayKey, newTopic, nextInk, todayKey, uid } from './util';
 import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
@@ -113,6 +113,16 @@ interface State {
   updateQuestion(id: string, patch: Partial<StudyQuestion>): void;
   removeQuestion(id: string): void;
   resetQuestionAttempts(ids?: string[]): void;
+
+  // resumos
+  summaryOpen: string | null;
+  summaryDraft: { subjectId?: string; topicIds?: string[] } | null;
+  openSummary(id: string | null): void;
+  startNewSummary(draft?: { subjectId?: string; topicIds?: string[] }): void;
+  clearSummaryDraft(): void;
+  addSummary(s: Omit<Summary, 'id' | 'createdAt' | 'updatedAt' | 'readCount'>, fixedId?: string): string;
+  updateSummary(id: string, patch: Partial<Summary>): void;
+  removeSummary(id: string): void;
 
   // ajustes
   updateSettings(p: Partial<Settings>): void;
@@ -338,13 +348,19 @@ export const useStore = create<State>((set, get) => {
         data = demoData();
       }
       if (data) {
+        const hadSummariesField = Array.isArray(data.summaries);
         data = { ...emptyData(), ...data, settings: { ...defaultSettings, ...(data.settings || {}) } };
+        let seededDemoSummaries = false;
+        if (wantsDemo && !hadSummariesField && data.subjects.length > 0) {
+          data = { ...data, summaries: createDemoSummaries(data.subjects) };
+          seededDemoSummaries = true;
+        }
         const restored = restoreTimer(data);
         const nextData = restored.dirty
           ? { ...data, sessions: restored.sessions, timer: toSavedTimer(restored.timer, Date.now()) }
           : data;
         set({ data: nextData, loaded: true, subjectId: nextData.subjects[0]?.id ?? null, timer: restored.timer });
-        if (restored.dirty) persist(nextData);
+        if (restored.dirty || seededDemoSummaries) persist(nextData);
       } else {
         const empty = emptyData();
         set({
@@ -397,6 +413,8 @@ export const useStore = create<State>((set, get) => {
         pdfSplit: null,
         webPdfId: null,
         pdfJump: null,
+        summaryOpen: null,
+        summaryDraft: null,
         timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(d.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
       persist(d);
@@ -411,6 +429,8 @@ export const useStore = create<State>((set, get) => {
         pdfSplit: null,
         webPdfId: null,
         pdfJump: null,
+        summaryOpen: null,
+        summaryDraft: null,
         timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
       persist(data);
@@ -446,6 +466,9 @@ export const useStore = create<State>((set, get) => {
               excerpts: excerpts?.length ? excerpts : undefined,
             };
           }),
+          summaries: (d.summaries || []).map((sum) =>
+            sum.subjectId === id ? { ...sum, subjectId: undefined, topicIds: [] } : sum,
+          ),
           timer: d.timer?.subjectId === id ? { ...d.timer, subjectId: undefined } : d.timer,
         };
       });
@@ -491,6 +514,9 @@ export const useStore = create<State>((set, get) => {
             excerpts: excerpts?.length ? excerpts : undefined,
           };
         }),
+        summaries: (d.summaries || []).map((sum) =>
+          sum.topicIds.includes(topicId) ? { ...sum, topicIds: sum.topicIds.filter((tid) => tid !== topicId) } : sum,
+        ),
       }));
     },
     moveTopic(subjectId, from, to) {
@@ -826,6 +852,61 @@ export const useStore = create<State>((set, get) => {
         ...d,
         questions: (d.questions || []).map((q) => (!idSet || idSet.has(q.id) ? { ...q, attempts: [] } : q)),
       }));
+    },
+
+    /* resumos */
+    summaryOpen: null,
+    summaryDraft: null,
+    openSummary(id) {
+      if (!id) {
+        set({ summaryOpen: null });
+        return;
+      }
+      const exists = (get().data.summaries || []).some((s) => s.id === id);
+      if (!exists) {
+        set({ summaryOpen: null, view: 'resumos' });
+        return;
+      }
+      const now = Date.now();
+      mut((d) => ({
+        ...d,
+        summaries: (d.summaries || []).map((s) =>
+          s.id === id ? { ...s, readCount: (s.readCount || 0) + 1, lastReadAt: now } : s,
+        ),
+      }));
+      set({ summaryOpen: id, summaryDraft: null, view: 'resumos' });
+    },
+    startNewSummary(draft) {
+      set({ summaryOpen: null, summaryDraft: draft ?? {}, view: 'resumos' });
+    },
+    clearSummaryDraft() {
+      set({ summaryDraft: null });
+    },
+    addSummary(s, fixedId) {
+      const id = fixedId || uid();
+      const now = Date.now();
+      const item: Summary = {
+        ...s,
+        id,
+        createdAt: now,
+        updatedAt: now,
+        readCount: 0,
+      };
+      mut((d) => ({ ...d, summaries: [item, ...(d.summaries || [])] }));
+      return id;
+    },
+    updateSummary(id, patch) {
+      mut((d) => ({
+        ...d,
+        summaries: (d.summaries || []).map((s) =>
+          s.id === id ? { ...s, ...patch, updatedAt: Date.now() } : s,
+        ),
+      }));
+    },
+    removeSummary(id) {
+      mut((d) => ({ ...d, summaries: (d.summaries || []).filter((s) => s.id !== id) }));
+      if (get().summaryOpen === id) set({ summaryOpen: null });
+      bridge.summaryDeleteAssets(id);
     },
 
     updateSettings(p) {

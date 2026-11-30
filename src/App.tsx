@@ -1,8 +1,9 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, ListChecks, Moon, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, ListChecks, Moon, NotebookText, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
+import Summaries from './views/Summaries';
 import Essays from './views/Essays';
 import News from './views/News';
 import { useNews, unseenCount } from './lib/news';
@@ -29,6 +30,7 @@ const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
   { id: 'pdf', label: 'Arquivos', icon: FileText, key: '3' },
   { id: 'questoes', label: 'Questões', icon: ListChecks, key: '4' },
+  { id: 'resumos', label: 'Resumos', icon: NotebookText, key: '9' },
   { id: 'redacoes', label: 'Redações', icon: PenTool, key: '5' },
   { id: 'web', label: 'Navegador', icon: Globe, key: '6' },
 ];
@@ -138,11 +140,14 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-8,]$/.test(e.key)) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-9,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
-        const v = e.key === ',' ? 'ajustes' : NAV[Number(e.key) - 1].id;
-        if (v === 'pdf' && st.view === 'pdf') st.openPdf(null); else st.go(v);
+        const v = e.key === ',' ? 'ajustes' : NAV.find((n) => n.key === e.key)?.id;
+        if (!v) return;
+        if (v === 'pdf' && st.view === 'pdf') st.openPdf(null);
+        else if (v === 'resumos' && st.view === 'resumos') st.openSummary(null);
+        else st.go(v);
       }
       if (!typing && e.code === 'Space' && useStore.getState().view === 'foco' && !document.querySelector('.overlay')) {
         e.preventDefault();
@@ -172,6 +177,7 @@ export default function App() {
             {view === 'edital' && <Edital />}
             {view === 'marcacoes' && <Highlights />}
             {view === 'questoes' && <Questions />}
+            {view === 'resumos' && <Summaries />}
             {view === 'redacoes' && <Essays />}
             {view === 'foco' && <Focus />}
             {view === 'ajustes' && <SettingsView />}
@@ -199,7 +205,7 @@ function Sidebar() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
   const playlists = useStore((s) => s.data.playlists) || [];
-  const { start, pause, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, setTimerSubject, updateSettings } = useStore.getState();
+  const { start, pause, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, openSummary, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
   const total = durationOf(settings, timer.mode);
@@ -256,6 +262,9 @@ function Sidebar() {
                 if (n.id === 'pdf') {
                   openPdf(null);
                   go('pdf');
+                } else if (n.id === 'resumos') {
+                  openSummary(null);
+                  go('resumos');
                 } else {
                   go(n.id);
                 }

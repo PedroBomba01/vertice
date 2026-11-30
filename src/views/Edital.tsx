@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { BookOpenCheck, Bookmark, ExternalLink, FileText, FolderOpen, Globe, GripVertical, IndentDecrease, IndentIncrease, Link2, MoreHorizontal, Paperclip, Pencil, Plus, Search, Trash2, Upload, ArrowUp, ArrowDown, Palette, StickyNote } from 'lucide-react';
+import { BookOpenCheck, Bookmark, ExternalLink, FileText, FolderOpen, Globe, GripVertical, IndentDecrease, IndentIncrease, Link2, MoreHorizontal, NotebookText, Paperclip, Pencil, Plus, Search, Trash2, Upload, ArrowUp, ArrowDown, Palette, StickyNote } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
-import type { Ink, PdfDoc, PdfExcerpt, Subject, Topic } from '../lib/types';
+import type { Ink, PdfDoc, PdfExcerpt, Subject, Summary, Topic } from '../lib/types';
 import { INKS, fmtMinutes, parseEdital, pct, subjectPctColor, subjectStats } from '../lib/util';
 import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
@@ -133,7 +133,8 @@ export default function Edital() {
 
 function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes: number; onEdit: () => void }) {
   const pdfs = useStore((s) => s.data.pdfs) || [];
-  const { updateSubject, addTopics, updateTopic, removeTopic, moveTopic, moveSubject, removeSubject, openPdf, addPdfs, updatePdf, removePdfExcerpt, notify } = useStore.getState();
+  const summaries = useStore((s) => s.data.summaries) || [];
+  const { updateSubject, addTopics, updateTopic, removeTopic, moveTopic, moveSubject, removeSubject, openPdf, addPdfs, updatePdf, removePdfExcerpt, openSummary, startNewSummary, notify } = useStore.getState();
   const [filter, setFilter] = useState<'all' | 'open' | 'done'>('all');
   const [q, setQ] = useState('');
   const [draft, setDraft] = useState('');
@@ -184,6 +185,19 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     }
     return m;
   }, [pdfs, subject.id]);
+
+  const summariesByTopic = useMemo(() => {
+    const m = new Map<string, Summary[]>();
+    for (const s of summaries) {
+      if (s.subjectId !== subject.id) continue;
+      for (const tid of s.topicIds) {
+        const list = m.get(tid) || [];
+        list.push(s);
+        m.set(tid, list);
+      }
+    }
+    return m;
+  }, [summaries, subject.id]);
 
   const pickPdfFor = async (topicId?: string) => {
     const list = await bridge.pdfPick();
@@ -248,29 +262,61 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     ]);
   };
 
-  const topicMenu = (e: React.MouseEvent, t: Topic) => menu.open(e, [
-    { label: t.notes ? 'Ver anotações' : 'Adicionar anotação', icon: <StickyNote />, onClick: () => setNotes(t) },
-    ...(t.tecUrl ? [{ label: 'Abrir caderno do TecConcursos', icon: <Globe />, onClick: () => openTec(t) }] : []),
-    { label: t.tecUrl ? 'Editar caderno do TecConcursos…' : 'Vincular caderno do TecConcursos…', icon: <Link2 />, onClick: () => setTecModal(t) },
-    { label: 'Vincular trecho de PDF…', icon: <Bookmark />, onClick: () => setExcerptModal({ topic: t }) },
-    { label: 'Vincular novo PDF a este tópico…', icon: <Paperclip />, onClick: () => pickPdfFor(t.id) },
-    ...(pdfs.length ? [
-      ...pdfs.slice(0, 10).map((p) => ({
-        label: p.topicId === t.id ? `✓ PDF: ${p.name}` : `Vincular PDF: ${p.name}`,
-        icon: <FileText />,
-        onClick: () => updatePdf(p.id, {
-          subjectId: p.topicId === t.id ? p.subjectId : subject.id,
-          topicId: p.topicId === t.id ? undefined : t.id,
-        }),
+  const openTopicSummary = (e: React.MouseEvent, t: Topic, list: Summary[]) => {
+    e.stopPropagation();
+    if (list.length === 1) {
+      openSummary(list[0].id);
+      return;
+    }
+    menu.open(e, [
+      ...list.map((s) => ({
+        label: s.title,
+        icon: <NotebookText />,
+        onClick: () => openSummary(s.id),
       })),
-    ] : []),
-    'sep',
-    { label: 'Renomear', icon: <Pencil />, onClick: () => setEditing(t.id) },
-    { label: 'Avançar nível', icon: <IndentIncrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.min(2, t.level + 1) }) },
-    { label: 'Recuar nível', icon: <IndentDecrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.max(0, t.level - 1) }) },
-    'sep',
-    { label: 'Excluir tópico', icon: <Trash2 />, danger: true, onClick: () => removeTopic(subject.id, t.id) },
-  ]);
+      'sep',
+      { label: 'Adicionar resumo', icon: <Plus />, onClick: () => startNewSummary({ subjectId: subject.id, topicIds: [t.id] }) },
+    ]);
+  };
+
+  const topicMenu = (e: React.MouseEvent, t: Topic) => {
+    const topicSums = summariesByTopic.get(t.id) || [];
+    return menu.open(e, [
+      ...(topicSums.length > 0
+        ? [
+            ...(topicSums.length === 1
+              ? [{ label: 'Ver resumo', icon: <NotebookText />, onClick: () => openSummary(topicSums[0].id) }]
+              : topicSums.slice(0, 6).map((s) => ({
+                  label: `Ver resumo: ${s.title}`,
+                  icon: <NotebookText />,
+                  onClick: () => openSummary(s.id),
+                }))),
+            { label: 'Adicionar resumo', icon: <Plus />, onClick: () => startNewSummary({ subjectId: subject.id, topicIds: [t.id] }) },
+          ]
+        : [{ label: 'Adicionar resumo', icon: <NotebookText />, onClick: () => startNewSummary({ subjectId: subject.id, topicIds: [t.id] }) }]),
+      { label: t.notes ? 'Ver anotações' : 'Adicionar anotação', icon: <StickyNote />, onClick: () => setNotes(t) },
+      ...(t.tecUrl ? [{ label: 'Abrir caderno do TecConcursos', icon: <Globe />, onClick: () => openTec(t) }] : []),
+      { label: t.tecUrl ? 'Editar caderno do TecConcursos…' : 'Vincular caderno do TecConcursos…', icon: <Link2 />, onClick: () => setTecModal(t) },
+      { label: 'Vincular trecho de PDF…', icon: <Bookmark />, onClick: () => setExcerptModal({ topic: t }) },
+      { label: 'Vincular novo PDF a este tópico…', icon: <Paperclip />, onClick: () => pickPdfFor(t.id) },
+      ...(pdfs.length ? [
+        ...pdfs.slice(0, 10).map((p) => ({
+          label: p.topicId === t.id ? `✓ PDF: ${p.name}` : `Vincular PDF: ${p.name}`,
+          icon: <FileText />,
+          onClick: () => updatePdf(p.id, {
+            subjectId: p.topicId === t.id ? p.subjectId : subject.id,
+            topicId: p.topicId === t.id ? undefined : t.id,
+          }),
+        })),
+      ] : []),
+      'sep',
+      { label: 'Renomear', icon: <Pencil />, onClick: () => setEditing(t.id) },
+      { label: 'Avançar nível', icon: <IndentIncrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.min(2, t.level + 1) }) },
+      { label: 'Recuar nível', icon: <IndentDecrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.max(0, t.level - 1) }) },
+      'sep',
+      { label: 'Excluir tópico', icon: <Trash2 />, danger: true, onClick: () => removeTopic(subject.id, t.id) },
+    ]);
+  };
 
   return (
     <section style={inkVar(subject.ink)} aria-label={subject.name}>
@@ -324,6 +370,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         {visible.map(({ t, i }) => {
           const topicPdfs = pdfsByTopic.get(t.id) || [];
           const topicExcerpts = excerptsByTopic.get(t.id) || [];
+          const topicSummaries = summariesByTopic.get(t.id) || [];
           const cls = ['topic', `l${t.level}`, t.done ? 'done' : '', drag?.from === i ? 'dragging' : '', drag?.over === i && drag.from !== i ? (drag.after ? 'drop-after' : 'drop-before') : ''].join(' ');
           return (
             <div
@@ -348,6 +395,21 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                   <Mark ink={subject.ink} soft progress={t.done ? 1 : 0}>{t.title}</Mark>
                 )}
                 {t.notes && <button className="note-dot" title="Tem anotação" onClick={() => setNotes(t)} aria-label="Ver anotação" />}
+                {topicSummaries.length > 0 && (
+                  <button
+                    className="topic-sum-btn"
+                    onClick={(e) => openTopicSummary(e, t, topicSummaries)}
+                    title={
+                      topicSummaries.length === 1
+                        ? `Abrir resumo: ${topicSummaries[0].title}`
+                        : `${topicSummaries.length} resumos ligados a este tópico`
+                    }
+                    aria-label={topicSummaries.length === 1 ? `Abrir resumo: ${topicSummaries[0].title}` : `Ver ${topicSummaries.length} resumos`}
+                  >
+                    <NotebookText size={12} />
+                    {topicSummaries.length > 1 && <span className="num">{topicSummaries.length}</span>}
+                  </button>
+                )}
                 {topicPdfs.map((p) => (
                   <button
                     key={p.id}
