@@ -180,6 +180,17 @@ export interface StudyQuestion {
   createdAt: number;
 }
 
+export interface SavedTimer {
+  mode: TimerMode;
+  remaining: number;
+  completed: number;
+  subjectId?: string;
+  startedAt: number | null;
+  accrued: number;
+  sessionId?: string | null;
+  savedAt: number;
+}
+
 export interface Data {
   version: 1;
   subjects: Subject[];
@@ -189,6 +200,7 @@ export interface Data {
   stations: Station[]; // rádios personalizadas
   playlists?: Playlist[]; // playlists de YouTube e músicas locais
   settings: Settings;
+  timer?: SavedTimer;
   pdfs?: PdfDoc[];
   openPdfIds?: string[];
   editalPdfId?: string;

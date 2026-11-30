@@ -369,19 +369,29 @@ ipcMain.handle('data:load', async () => {
   }
 });
 
+function writeDataFile(data) {
+  const dir = dataDir();
+  const target = dataFile();
+  const json = JSON.stringify(data);
+  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(tmp, json);
+  try {
+    fs.renameSync(tmp, target);
+  } catch {
+    fs.writeFileSync(target, json);
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
 ipcMain.handle('data:save', async (_e, data) => {
-  const tmp = dataFile() + '.tmp';
-  fs.mkdirSync(dataDir(), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(data));
-  fs.renameSync(tmp, dataFile());
+  writeDataFile(data);
   return true;
 });
 
 ipcMain.on('data:saveSync', (e, data) => {
   try {
-    fs.mkdirSync(dataDir(), { recursive: true });
-    fs.writeFileSync(dataFile() + '.tmp', JSON.stringify(data));
-    fs.renameSync(dataFile() + '.tmp', dataFile());
+    writeDataFile(data);
     e.returnValue = true;
   } catch { e.returnValue = false; }
 });
@@ -653,7 +663,7 @@ function collectPciDates(html) {
     if (!/^\d{2}\/\d{2}\/\d{4}$/.test(d)) continue;
     const body = parts[i].slice(end + 5);
     for (const m of body.matchAll(/href=["'](?:https?:\/\/[^"']+)?\/noticias\/([a-z0-9-]+)\/?["']/gi)) {
-      const slug = m[1].replace(/-+$/, '');
+      const slug = m[1].toLowerCase().replace(/-+$/, '');
       if (!pciDates.has(slug)) pciDates.set(slug, d);
     }
   }
@@ -682,24 +692,37 @@ ipcMain.handle('news:pci', async (_e, region) => {
       } catch {}
     }));
 
-    const seen = new Set();
+    const bySlug = new Map();
+    const byId = new Map();
     const items = [];
     const host = new URL(PCI).host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`<a\\b([^>]*)href=["']((?:https?:\\/\\/${host})?\\/noticias\\/([a-z0-9-]+)\\/?)["']([^>]*)>([\\s\\S]*?)<\\/a>`, 'gi');
     let m;
     while ((m = re.exec(html))) {
-      const slug = m[3].replace(/-+$/, '');
-      if (REGIONS.includes(slug) || seen.has(slug)) continue;
+      const slug = m[3].toLowerCase().replace(/-+$/, '');
+      if (!slug || REGIONS.includes(slug)) continue;
       const attrs = m[1] + ' ' + m[4];
       const inner = m[5];
       const title = decodeEntities(inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
       if (title.length < 18) continue;
       const idMatch = attrs.match(/\bn(\d+)\b/);
+      const id = idMatch ? idMatch[1] : undefined;
       const imgMatch = inner.match(/\b(?:data-src|src)=["'](https?:\/\/[^"']+)["']/i);
-      const image = (idMatch && icons.get(idMatch[1])) || (imgMatch && imgMatch[1]) || undefined;
-      seen.add(slug);
-      items.push({ url: `${PCI}/noticias/${m[3]}`, slug, title, date: pciDates.get(slug), image });
-      if (items.length >= 120) break;
+      const image = (id && icons.get(id)) || (imgMatch && imgMatch[1]) || undefined;
+
+      const existing = bySlug.get(slug) || (id ? byId.get(id) : undefined);
+      if (existing) {
+        if (!existing.id && id) { existing.id = id; byId.set(id, existing); }
+        if (!existing.image && image) existing.image = image;
+        if (!bySlug.has(slug)) bySlug.set(slug, existing);
+        continue;
+      }
+      if (items.length >= 120) continue;
+
+      const item = { id, url: `${PCI}/noticias/${slug}`, slug, title, date: pciDates.get(slug), image };
+      bySlug.set(slug, item);
+      if (id) byId.set(id, item);
+      items.push(item);
     }
     if (!items.length) return { ok: false, error: 'parse' };
 

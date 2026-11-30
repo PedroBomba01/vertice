@@ -25,7 +25,7 @@ export default function Focus() {
   const { setMode, start, pause, reset, skip, setTimerSubject } = useStore.getState();
 
   const total = durationOf(settings, timer.mode);
-  const progress = 1 - timer.remaining / total;
+  const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
   const [mm, ss] = fmtClock(timer.remaining).split(':');
   const isAnki = timer.subjectId === ANKI_SUBJECT_ID;
   const subject = isAnki ? undefined : subjects.find((s) => s.id === timer.subjectId);

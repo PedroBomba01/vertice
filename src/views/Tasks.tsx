@@ -20,16 +20,17 @@ interface PadRect {
 const STORAGE_KEY = 'vertice-tasks-pad-v1';
 const MIN_W = 320;
 const MIN_H = 280;
+const MIN_TOP = 42;
 
 function clampRect(r: PadRect): PadRect {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const w = Math.max(MIN_W, Math.min(r.w, vw - 24));
-  const h = Math.max(MIN_H, Math.min(r.h, vh - 48));
+  const h = Math.max(MIN_H, Math.min(r.h, vh - MIN_TOP - 12));
   const maxX = Math.max(12, vw - w - 12);
-  const maxY = Math.max(38, vh - (r.collapsed ? 48 : h) - 12);
+  const maxY = Math.max(MIN_TOP, vh - (r.collapsed ? 48 : h) - 12);
   const x = Math.max(12, Math.min(r.x, maxX));
-  const y = Math.max(38, Math.min(r.y, maxY));
+  const y = Math.max(MIN_TOP, Math.min(r.y, maxY));
   return { x, y, w, h, collapsed: !!r.collapsed };
 }
 
@@ -74,10 +75,16 @@ export default function Tasks() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('tasks-dragging', interacting);
+    return () => { document.documentElement.classList.remove('tasks-dragging'); };
+  }, [interacting]);
+
   const startMove = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button, input, select, label')) return;
     e.preventDefault();
+    e.stopPropagation();
     const startX = e.clientX;
     const startY = e.clientY;
     const init = rectRef.current;
@@ -95,9 +102,11 @@ export default function Tasks() {
       setInteracting(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const startResize = (dir: ResizeDir, e: React.MouseEvent) => {
@@ -130,7 +139,7 @@ export default function Tasks() {
       }
       if (dir.includes('n')) {
         const maxTop = init.y + init.h - MIN_H;
-        const newY = Math.max(38, Math.min(maxTop, init.y + dy));
+        const newY = Math.max(MIN_TOP, Math.min(maxTop, init.y + dy));
         h = init.h + (init.y - newY);
         y = newY;
       }
@@ -140,9 +149,11 @@ export default function Tasks() {
       setInteracting(false);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const submit = () => {
@@ -218,7 +229,11 @@ export default function Tasks() {
         <header
           className="tasks-pad-head"
           onMouseDown={startMove}
-          onDoubleClick={() => setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }))}
+          onDragStart={(e) => e.preventDefault()}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }));
+          }}
         >
           <div className="tp-title">
             <CheckSquare size={15} className="tp-icon" />

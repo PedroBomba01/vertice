@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { bridge } from './bridge';
 
-export interface NewsItem { url: string; title: string; date?: string; image?: string }
+export interface NewsItem { id?: string; url: string; title: string; date?: string; image?: string }
 export const REGIONS = [
   { id: '', label: 'Todas' },
   { id: 'nacional', label: 'Nacional' },
@@ -49,23 +49,121 @@ interface NewsState {
   markAllSeen(): void;
 }
 
+const MAX_SEEN = 6000;
+const KEY_REGION = 'vertice-news-region';
+const KEY_FEEDS = 'vertice-news-feeds';
+const KEY_SEEN = 'vertice-news-seen';
+const KEY_BASELINE = 'vertice-news-baseline';
+
 const load = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const saveCritical = (k: string, v: unknown) => {
+  const json = JSON.stringify(v);
+  try {
+    localStorage.setItem(k, json);
+  } catch {
+    // Se o cache de feeds antigos encheu o localStorage, limpa o cache descartável e grava o estado lido
+    try {
+      localStorage.removeItem(KEY_FEEDS);
+      localStorage.setItem(k, json);
+    } catch {}
+  }
+};
+
+const extractSlug = (url: string): string => {
+  const m = /\/noticias\/([a-z0-9-]+)\/?(?:[?#].*)?$/i.exec(String(url || '').trim());
+  return m ? m[1].toLowerCase().replace(/-+$/, '') : '';
+};
+
+const normalizeTitle = (title: string): string =>
+  String(title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+const normalizeStoredKey = (raw: string): string => {
+  const k = String(raw || '').trim();
+  if (!k) return '';
+  if (k.startsWith('id:') || k.startsWith('slug:') || k.startsWith('t:')) return k;
+  const slug = extractSlug(k);
+  return slug ? `slug:${slug}` : k.toLowerCase().replace(/\/+$/, '');
+};
+
+const itemKeys = (item: Pick<NewsItem, 'id' | 'url' | 'title' | 'date'>): string[] => {
+  const keys: string[] = [];
+  if (item.id) keys.push(`id:${String(item.id).trim()}`);
+  const slug = extractSlug(item.url);
+  if (slug) keys.push(`slug:${slug}`);
+  const normTitle = normalizeTitle(item.title);
+  if (item.date && normTitle.length >= 18) keys.push(`t:${item.date}|${normTitle}`);
+  if (!keys.length && item.url) keys.push(item.url.toLowerCase().replace(/\/+$/, ''));
+  return keys;
+};
+
+const touchKeys = (set: Set<string>, keys: string[]) => {
+  for (const k of keys) {
+    if (!k) continue;
+    set.delete(k);
+    set.add(k);
+  }
+};
+
+const trimSet = (set: Set<string>, max = MAX_SEEN) => {
+  if (set.size <= max) return set;
+  return new Set([...set].slice(-max));
+};
+
+const stripDataImages = (feeds: Record<string, Feed>): Record<string, Feed> => {
+  const out: Record<string, Feed> = {};
+  for (const [k, f] of Object.entries(feeds || {})) {
+    if (!f || !Array.isArray(f.items)) continue;
+    out[k] = {
+      fetchedAt: f.fetchedAt,
+      items: f.items.map((i) => (i.image && i.image.startsWith('data:') ? { ...i, image: undefined } : i)),
+    };
+  }
+  return out;
+};
+
+const loadKeySet = (storageKey: string): Set<string> => {
+  const raw = load<string[]>(storageKey, []);
+  const set = new Set<string>();
+  for (const entry of raw) {
+    const k = normalizeStoredKey(entry);
+    if (k) { set.delete(k); set.add(k); }
+  }
+  return set;
+};
+
+// Remove imagens base64 grandes que versões anteriores gravavam no localStorage e impediam salvar "lidas"
+const initialFeeds = (() => {
+  const raw = load<Record<string, Feed>>(KEY_FEEDS, {});
+  const hadBlobs = Object.values(raw).some((f) => f?.items?.some((i) => i.image?.startsWith('data:')));
+  const clean = stripDataImages(raw);
+  if (hadBlobs) save(KEY_FEEDS, clean);
+  return clean;
+})();
 
 export const useNews = create<NewsState>((set, get) => ({
-  region: load('vertice-news-region', ''),
-  feeds: load('vertice-news-feeds', {}),
+  region: load(KEY_REGION, ''),
+  feeds: initialFeeds,
   status: 'idle',
-  seen: new Set(load<string[]>('vertice-news-seen', [])),
-  baseline: new Set(load<string[]>('vertice-news-baseline', [])),
+  seen: trimSet(loadKeySet(KEY_SEEN)),
+  baseline: loadKeySet(KEY_BASELINE),
   selected: null,
-  setRegion(region) { set({ region }); save('vertice-news-region', region); get().refresh(); },
+  setRegion(region) { set({ region }); save(KEY_REGION, region); get().refresh(); },
   refresh(force) { return get().fetchRegion(get().region, force); },
   async fetchRegion(region, force, quiet) {
     const { feeds } = get();
     const cur = feeds[region];
     const hasMeta = cur?.items?.some((i) => i.date || i.image);
-    if (!force && cur && hasMeta && Date.now() - cur.fetchedAt < 15 * 60000) { if (!quiet) set({ status: 'ok' }); return; }
+    const hasImages = cur?.items?.some((i) => !!i.image);
+    if (!force && cur && hasMeta && hasImages && Date.now() - cur.fetchedAt < 15 * 60000) {
+      if (!quiet) set({ status: 'ok' });
+      return;
+    }
     if (!bridge.native) {
       set({ status: 'web', feeds: { ...feeds, [region]: { items: SAMPLE, fetchedAt: Date.now() } } });
       return;
@@ -73,27 +171,65 @@ export const useNews = create<NewsState>((set, get) => ({
     if (!quiet) set({ status: 'loading' });
     const r = await bridge.newsPci(region);
     if (r.ok) {
-      const next = { ...get().feeds, [region]: { items: r.items, fetchedAt: r.fetchedAt } };
+      const state = get();
+      const next = { ...state.feeds, [region]: { items: r.items, fetchedAt: r.fetchedAt } };
+      let nextBaseline = state.baseline;
+      let baselineChanged = false;
+      let nextSeen = state.seen;
+      let seenChanged = false;
+
       // na primeira leitura, nada aparece como novo
-      if (!get().baseline.size) {
-        const b = new Set(r.items.map((i) => i.url));
-        set({ baseline: b }); save('vertice-news-baseline', [...b]);
+      if (!nextBaseline.size) {
+        nextBaseline = new Set<string>();
+        r.items.forEach((i) => itemKeys(i).forEach((k) => nextBaseline.add(k)));
+        baselineChanged = true;
+      } else {
+        // vincula IDs/slugs atualizados e mantém itens ativos no topo do LRU para nunca expirarem
+        for (const item of r.items) {
+          const keys = itemKeys(item);
+          if (keys.some((k) => nextSeen.has(k))) {
+            if (!seenChanged) { nextSeen = new Set(nextSeen); seenChanged = true; }
+            touchKeys(nextSeen, keys);
+          }
+          if (keys.some((k) => nextBaseline.has(k)) && keys.some((k) => !nextBaseline.has(k))) {
+            if (!baselineChanged) { nextBaseline = new Set(nextBaseline); baselineChanged = true; }
+            keys.forEach((k) => nextBaseline.add(k));
+          }
+        }
       }
-      set(quiet && get().region !== region ? { feeds: next } : { feeds: next, status: 'ok' });
-      save('vertice-news-feeds', next);
+
+      if (seenChanged) nextSeen = trimSet(nextSeen);
+
+      const patch: Partial<NewsState> = quiet && state.region !== region ? { feeds: next } : { feeds: next, status: 'ok' };
+      if (baselineChanged) patch.baseline = nextBaseline;
+      if (seenChanged) patch.seen = nextSeen;
+      set(patch);
+
+      if (baselineChanged) saveCritical(KEY_BASELINE, [...nextBaseline]);
+      if (seenChanged) saveCritical(KEY_SEEN, [...nextSeen]);
+      save(KEY_FEEDS, stripDataImages(next));
     } else if (!quiet || get().region === region) set({ status: 'error' });
   },
   open(item) {
-    const seen = new Set(get().seen); seen.add(item.url);
-    set({ selected: item, seen });
-    save('vertice-news-seen', [...seen].slice(-1500));
+    const seen = new Set(get().seen);
+    touchKeys(seen, itemKeys(item));
+    const trimmed = trimSet(seen);
+    set({ selected: item, seen: trimmed });
+    saveCritical(KEY_SEEN, [...trimmed]);
   },
   markAllSeen() {
     const seen = new Set(get().seen);
-    Object.values(get().feeds).forEach((f) => f.items.forEach((i) => seen.add(i.url)));
-    set({ seen }); save('vertice-news-seen', [...seen].slice(-1500));
+    Object.values(get().feeds).forEach((f) => f.items.forEach((i) => touchKeys(seen, itemKeys(i))));
+    const trimmed = trimSet(seen);
+    set({ seen: trimmed });
+    saveCritical(KEY_SEEN, [...trimmed]);
   },
 }));
 
-export const isNew = (s: NewsState, url: string) => !s.seen.has(url) && s.baseline.size > 0 && !s.baseline.has(url);
-export const unseenCount = (s: NewsState) => (s.feeds['']?.items || []).filter((i) => isNew(s, i.url)).length;
+export const isSeen = (s: NewsState, item: NewsItem) => itemKeys(item).some((k) => s.seen.has(k));
+export const isNew = (s: NewsState, item: NewsItem) => {
+  if (!s.baseline.size) return false;
+  const keys = itemKeys(item);
+  return !keys.some((k) => s.seen.has(k) || s.baseline.has(k));
+};
+export const unseenCount = (s: NewsState) => (s.feeds['']?.items || []).filter((i) => isNew(s, i)).length;

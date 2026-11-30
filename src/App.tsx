@@ -203,7 +203,7 @@ function Sidebar() {
   const lastVolRef = useRef(0.6);
 
   const total = durationOf(settings, timer.mode);
-  const progress = 1 - timer.remaining / total;
+  const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
   const active = timer.running || timer.startedAt !== null;
   const station = [...STATIONS, ...custom].find((s) => s.id === sound.stationId);
   const activePl = playlists.find((p) => p.id === sound.playlistId);

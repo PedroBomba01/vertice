@@ -1,11 +1,13 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, Settings, Shortcut, Station, StudyQuestion, Subject, Task, TimerMode, Topic, View } from './types';
+import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, SavedTimer, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Task, TimerMode, Topic, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData } from './demo';
-import { newTopic, nextInk, uid } from './util';
+import { dayKey, newTopic, nextInk, todayKey, uid } from './util';
 import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
+
+export const ANKI_SUBJECT_ID = '__anki__';
 
 interface Timer {
   mode: TimerMode;
@@ -16,6 +18,7 @@ interface Timer {
   subjectId?: string;
   startedAt: number | null;
   accrued: number; // ms de foco já contados nesta sessão
+  sessionId: string | null; // sessão em `data.sessions` vinculada ao foco atual
 }
 
 interface Sound {
@@ -121,6 +124,7 @@ interface State {
   reset(): void;
   skip(): void;
   setTimerSubject(id?: string): void;
+  flushTimer(): void;
   tick(): void;
 
   // som e playlists
@@ -150,19 +154,146 @@ interface State {
 const durationOf = (s: Settings, m: TimerMode) => (m === 'focus' ? s.focus : m === 'short' ? s.short : s.long) * 60000;
 let pdfJumpSeq = 0;
 
+function toSavedTimer(t: Timer, now = Date.now()): SavedTimer {
+  return {
+    mode: t.mode,
+    remaining: Math.max(0, Math.round(t.remaining)),
+    completed: t.completed,
+    subjectId: t.subjectId,
+    startedAt: t.startedAt,
+    accrued: Math.max(0, Math.round(t.accrued)),
+    sessionId: t.sessionId,
+    savedAt: now,
+  };
+}
+
+function upsertFocusSession(
+  sessions: Session[],
+  timer: Pick<Timer, 'mode' | 'startedAt' | 'accrued' | 'subjectId' | 'sessionId'>,
+): { sessions: Session[]; sessionId: string | null } {
+  if (timer.mode !== 'focus' || !timer.startedAt) {
+    return { sessions, sessionId: timer.sessionId };
+  }
+  const minutes = Math.round(timer.accrued / 60000);
+  if (minutes < 1) {
+    return { sessions, sessionId: timer.sessionId };
+  }
+  if (timer.sessionId) {
+    const idx = sessions.findIndex((s) => s.id === timer.sessionId);
+    if (idx >= 0) {
+      const cur = sessions[idx];
+      if (cur.minutes === minutes && cur.subjectId === timer.subjectId) {
+        return { sessions, sessionId: timer.sessionId };
+      }
+      const next = [...sessions];
+      next[idx] = { ...cur, minutes, subjectId: timer.subjectId };
+      return { sessions: next, sessionId: timer.sessionId };
+    }
+  }
+  const id = timer.sessionId || uid();
+  return {
+    sessions: [...sessions, { id, subjectId: timer.subjectId, start: timer.startedAt, minutes }],
+    sessionId: id,
+  };
+}
+
+function restoreTimer(data: Data): { timer: Timer; sessions: Session[]; dirty: boolean } {
+  const validSubject = (id?: string) =>
+    id && (id === ANKI_SUBJECT_ID || data.subjects.some((s) => s.id === id)) ? id : undefined;
+  const fresh = (subjectId?: string): Timer => ({
+    mode: 'focus',
+    running: false,
+    endsAt: null,
+    remaining: durationOf(data.settings, 'focus'),
+    completed: 0,
+    subjectId,
+    startedAt: null,
+    accrued: 0,
+    sessionId: null,
+  });
+
+  const saved = data.timer;
+  if (!saved || typeof saved !== 'object') {
+    return { timer: fresh(), sessions: data.sessions, dirty: false };
+  }
+
+  const mode: TimerMode = saved.mode === 'short' || saved.mode === 'long' ? saved.mode : 'focus';
+  const subjectId = validSubject(saved.subjectId);
+  const completed = Number.isFinite(saved.completed) && saved.completed >= 0 ? Math.floor(saved.completed) : 0;
+  const accrued = Number.isFinite(saved.accrued) && saved.accrued >= 0 ? saved.accrued : 0;
+  const startedAt = typeof saved.startedAt === 'number' && Number.isFinite(saved.startedAt) && saved.startedAt > 0 ? saved.startedAt : null;
+  const savedAt = typeof saved.savedAt === 'number' && Number.isFinite(saved.savedAt) && saved.savedAt > 0 ? saved.savedAt : (startedAt ?? 0);
+  const existingSessionId = typeof saved.sessionId === 'string' && data.sessions.some((s) => s.id === saved.sessionId) ? saved.sessionId : null;
+  const fullDuration = durationOf(data.settings, mode);
+  const remaining = typeof saved.remaining === 'number' && Number.isFinite(saved.remaining) ? saved.remaining : fullDuration;
+  const sameDay = savedAt > 0 && dayKey(savedAt) === todayKey();
+
+  if (!sameDay) {
+    const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId });
+    return { timer: fresh(subjectId), sessions: synced.sessions, dirty: true };
+  }
+
+  if (startedAt && remaining > 0) {
+    const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId });
+    return {
+      timer: {
+        mode,
+        running: false,
+        endsAt: null,
+        remaining,
+        completed,
+        subjectId,
+        startedAt,
+        accrued,
+        sessionId: synced.sessionId,
+      },
+      sessions: synced.sessions,
+      dirty: synced.sessions !== data.sessions || synced.sessionId !== (saved.sessionId ?? null) || subjectId !== saved.subjectId,
+    };
+  }
+
+  const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId });
+  return {
+    timer: {
+      mode,
+      running: false,
+      endsAt: null,
+      remaining: fullDuration,
+      completed,
+      subjectId,
+      startedAt: null,
+      accrued: 0,
+      sessionId: null,
+    },
+    sessions: synced.sessions,
+    dirty: synced.sessions !== data.sessions || Boolean(startedAt) || subjectId !== saved.subjectId,
+  };
+}
+
 let saveTimer: any = null;
 function persist(data: Data) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => bridge.save(data), 350);
 }
-// Ao fechar: registra o foco em andamento e grava tudo de forma síncrona
-window.addEventListener('beforeunload', () => {
+function persistNow(data: Data) {
+  clearTimeout(saveTimer);
+  bridge.save(data);
+}
+// Ao fechar: preserva o estado atual do pomodoro (sem zerar), garante o tempo já contado no histórico e grava de forma síncrona
+let lastUnloadFlush = 0;
+function flushBeforeUnload() {
   clearTimeout(saveTimer);
   const st = useStore.getState();
-  if (st.timer.mode === 'focus' && st.timer.startedAt) st.reset();
+  if (!st.loaded) return;
+  const now = Date.now();
+  if (now - lastUnloadFlush < 1000) return;
+  lastUnloadFlush = now;
+  st.flushTimer();
   clearTimeout(saveTimer);
   bridge.saveSync(useStore.getState().data);
-});
+}
+window.addEventListener('beforeunload', flushBeforeUnload);
+window.addEventListener('pagehide', flushBeforeUnload);
 
 const loadSound = (): Sound => {
   try {
@@ -188,18 +319,6 @@ export const useStore = create<State>((set, get) => {
   const mapSubject = (id: string, fn: (s: Subject) => Subject) =>
     mut((d) => ({ ...d, subjects: d.subjects.map((s) => (s.id === id ? fn(s) : s)) }));
 
-  // Converte o tempo de foco decorrido em sessão registrada
-  const commitFocus = () => {
-    const { timer } = get();
-    if (timer.mode !== 'focus' || !timer.startedAt) return;
-    const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - Date.now())) : 0;
-    const elapsed = timer.accrued + activeRun;
-    const minutes = Math.round(elapsed / 60000);
-    if (minutes >= 1) {
-      mut((d) => ({ ...d, sessions: [...d.sessions, { id: uid(), subjectId: timer.subjectId, start: timer.startedAt!, minutes }] }));
-    }
-  };
-
   audio.onRadioStatus((status) => set((s) => ({ sound: { ...s.sound, status } })));
 
   return {
@@ -207,7 +326,7 @@ export const useStore = create<State>((set, get) => {
     data: emptyData(),
     view: 'inicio',
     subjectId: null,
-    timer: { mode: 'focus', running: false, endsAt: null, remaining: 25 * 60000, completed: 0, startedAt: null, accrued: 0 },
+    timer: { mode: 'focus', running: false, endsAt: null, remaining: 25 * 60000, completed: 0, startedAt: null, accrued: 0, sessionId: null },
     sound: loadSound(),
     toast: null,
     now: Date.now(),
@@ -220,9 +339,20 @@ export const useStore = create<State>((set, get) => {
       }
       if (data) {
         data = { ...emptyData(), ...data, settings: { ...defaultSettings, ...(data.settings || {}) } };
-        set({ data, loaded: true, subjectId: data.subjects[0]?.id ?? null });
-        set((s) => ({ timer: { ...s.timer, remaining: durationOf(data!.settings, 'focus') } }));
-      } else set({ loaded: true, data: emptyData() });
+        const restored = restoreTimer(data);
+        const nextData = restored.dirty
+          ? { ...data, sessions: restored.sessions, timer: toSavedTimer(restored.timer, Date.now()) }
+          : data;
+        set({ data: nextData, loaded: true, subjectId: nextData.subjects[0]?.id ?? null, timer: restored.timer });
+        if (restored.dirty) persist(nextData);
+      } else {
+        const empty = emptyData();
+        set({
+          loaded: true,
+          data: empty,
+          timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(empty.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
+        });
+      }
 
       // Encontra programas instalados (Anki etc.) e oferece como atalho
       if (bridge.native) {
@@ -259,7 +389,7 @@ export const useStore = create<State>((set, get) => {
       setTimeout(() => { if (get().toast?.id === id) set({ toast: null }); }, 3200);
     },
     loadDemo() {
-      const d = { ...demoData(), welcomed: true };
+      const d = { ...demoData(), welcomed: true, timer: undefined };
       set({
         data: d,
         subjectId: d.subjects[0]?.id ?? null,
@@ -267,13 +397,13 @@ export const useStore = create<State>((set, get) => {
         pdfSplit: null,
         webPdfId: null,
         pdfJump: null,
-        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(d.settings, 'focus'), completed: 0, startedAt: null, accrued: 0 },
+        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(d.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
       persist(d);
     },
     startEmpty() { mut((d) => ({ ...d, welcomed: true })); },
     replaceData(d) {
-      const data = { ...emptyData(), ...d, settings: { ...defaultSettings, ...(d.settings || {}) } };
+      const data = { ...emptyData(), ...d, timer: undefined, settings: { ...defaultSettings, ...(d.settings || {}) } };
       set({
         data,
         subjectId: data.subjects[0]?.id ?? null,
@@ -281,7 +411,7 @@ export const useStore = create<State>((set, get) => {
         pdfSplit: null,
         webPdfId: null,
         pdfJump: null,
-        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0 },
+        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
       persist(data);
     },
@@ -316,6 +446,7 @@ export const useStore = create<State>((set, get) => {
               excerpts: excerpts?.length ? excerpts : undefined,
             };
           }),
+          timer: d.timer?.subjectId === id ? { ...d.timer, subjectId: undefined } : d.timer,
         };
       });
       set((s) => ({
@@ -700,40 +831,143 @@ export const useStore = create<State>((set, get) => {
     updateSettings(p) {
       mut((d) => ({ ...d, settings: { ...d.settings, ...p } }));
       const { timer, data } = get();
-      if (!timer.running && !timer.startedAt) set({ timer: { ...timer, remaining: durationOf(data.settings, timer.mode) } });
+      if (!timer.running && !timer.startedAt) {
+        const nextTimer: Timer = { ...timer, remaining: durationOf(data.settings, timer.mode) };
+        const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, Date.now()) };
+        set({ data: nextData, timer: nextTimer });
+        persist(nextData);
+      }
     },
 
     /* timer */
     setMode(mode) {
-      commitFocus();
-      set((s) => ({ timer: { ...s.timer, mode, running: false, endsAt: null, startedAt: null, accrued: 0, remaining: durationOf(s.data.settings, mode) } }));
+      const { timer, data } = get();
+      const now = Date.now();
+      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
+      const synced = upsertFocusSession(data.sessions, { ...timer, accrued: timer.accrued + activeRun });
+      const nextTimer: Timer = {
+        ...timer,
+        mode,
+        running: false,
+        endsAt: null,
+        startedAt: null,
+        accrued: 0,
+        sessionId: null,
+        remaining: durationOf(data.settings, mode),
+      };
+      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+      set({ data: nextData, timer: nextTimer });
+      persistNow(nextData);
     },
     start() {
-      const { timer } = get();
+      const { timer, data } = get();
       if (timer.running) return;
       const now = Date.now();
-      set({ timer: { ...timer, running: true, endsAt: now + timer.remaining, startedAt: timer.startedAt ?? now } });
+      const nextTimer: Timer = {
+        ...timer,
+        running: true,
+        endsAt: now + timer.remaining,
+        startedAt: timer.startedAt ?? now,
+      };
+      const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
+      set({ data: nextData, timer: nextTimer });
+      persist(nextData);
     },
     pause() {
-      const { timer } = get();
+      const { timer, data } = get();
       if (!timer.running || !timer.endsAt) return;
       const now = Date.now();
       const rem = Math.max(0, timer.endsAt - now);
       const added = Math.max(0, timer.remaining - rem);
-      set({ timer: { ...timer, running: false, endsAt: null, remaining: rem, accrued: timer.accrued + added } });
+      const pausedTimer: Timer = {
+        ...timer,
+        running: false,
+        endsAt: null,
+        remaining: rem,
+        accrued: timer.accrued + added,
+      };
+      const synced = upsertFocusSession(data.sessions, pausedTimer);
+      const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId };
+      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
+      set({ data: nextData, timer: finalTimer });
+      persistNow(nextData);
     },
     reset() {
-      commitFocus();
-      set((s) => ({ timer: { ...s.timer, running: false, endsAt: null, startedAt: null, accrued: 0, remaining: durationOf(s.data.settings, s.timer.mode) } }));
+      const { timer, data } = get();
+      const now = Date.now();
+      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
+      const synced = upsertFocusSession(data.sessions, { ...timer, accrued: timer.accrued + activeRun });
+      const nextTimer: Timer = {
+        ...timer,
+        running: false,
+        endsAt: null,
+        startedAt: null,
+        accrued: 0,
+        sessionId: null,
+        remaining: durationOf(data.settings, timer.mode),
+      };
+      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+      set({ data: nextData, timer: nextTimer });
+      persistNow(nextData);
     },
     skip() {
       const { timer, data } = get();
-      commitFocus();
+      const now = Date.now();
+      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
+      const synced = upsertFocusSession(data.sessions, { ...timer, accrued: timer.accrued + activeRun });
       const completed = timer.mode === 'focus' ? timer.completed + 1 : timer.completed;
       const next: TimerMode = timer.mode === 'focus' ? (completed % data.settings.longEvery === 0 ? 'long' : 'short') : 'focus';
-      set({ timer: { ...timer, mode: next, completed: timer.mode === 'long' ? 0 : completed, running: false, endsAt: null, startedAt: null, accrued: 0, remaining: durationOf(data.settings, next) } });
+      const nextTimer: Timer = {
+        ...timer,
+        mode: next,
+        completed: timer.mode === 'long' ? 0 : completed,
+        running: false,
+        endsAt: null,
+        startedAt: null,
+        accrued: 0,
+        sessionId: null,
+        remaining: durationOf(data.settings, next),
+      };
+      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+      set({ data: nextData, timer: nextTimer });
+      persistNow(nextData);
     },
-    setTimerSubject(id) { set((s) => ({ timer: { ...s.timer, subjectId: id } })); },
+    setTimerSubject(id) {
+      const { timer, data } = get();
+      const now = Date.now();
+      const nextTimer: Timer = { ...timer, subjectId: id };
+      let nextSessions = data.sessions;
+      if (timer.mode === 'focus' && timer.startedAt && timer.sessionId) {
+        nextSessions = upsertFocusSession(data.sessions, nextTimer).sessions;
+      }
+      const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
+      set({ data: nextData, timer: nextTimer });
+      persist(nextData);
+    },
+    flushTimer() {
+      const { timer, data } = get();
+      const now = Date.now();
+      if (timer.running && timer.endsAt) {
+        const rem = Math.max(0, timer.endsAt - now);
+        const added = Math.max(0, timer.remaining - rem);
+        const pausedTimer: Timer = {
+          ...timer,
+          running: false,
+          endsAt: null,
+          remaining: rem,
+          accrued: timer.accrued + added,
+        };
+        const synced = upsertFocusSession(data.sessions, pausedTimer);
+        const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId };
+        set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
+        return;
+      }
+      if (timer.startedAt) {
+        const synced = upsertFocusSession(data.sessions, timer);
+        const finalTimer: Timer = { ...timer, sessionId: synced.sessionId };
+        set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
+      }
+    },
     tick() {
       const { timer, data } = get();
       if (!timer.running || !timer.endsAt) return;
@@ -741,29 +975,53 @@ export const useStore = create<State>((set, get) => {
       const remaining = timer.endsAt - now;
       if (remaining > 0) {
         const added = Math.max(0, timer.remaining - remaining);
-        set({ now, timer: { ...timer, remaining, accrued: timer.accrued + added } });
+        const nextAccrued = timer.accrued + added;
+        const nextTimer: Timer = { ...timer, remaining, accrued: nextAccrued };
+        const focusMinuteChanged = timer.mode === 'focus' && Math.round(nextAccrued / 60000) !== Math.round(timer.accrued / 60000);
+        const breakMinuteChanged = timer.mode !== 'focus' && Math.floor(remaining / 60000) !== Math.floor(timer.remaining / 60000);
+        if (focusMinuteChanged || breakMinuteChanged) {
+          const synced = upsertFocusSession(data.sessions, nextTimer);
+          const finalTimer: Timer = { ...nextTimer, sessionId: synced.sessionId };
+          const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
+          set({ now, data: nextData, timer: finalTimer });
+          persist(nextData);
+        } else {
+          set({ now, timer: nextTimer });
+        }
         return;
       }
 
       // terminou
       const s = data.settings;
       const finalAdded = Math.max(0, timer.remaining);
-      set({ timer: { ...timer, remaining: 0, endsAt: null, running: false, accrued: timer.accrued + finalAdded } });
-      commitFocus();
+      const finishedTimer: Timer = {
+        ...timer,
+        remaining: 0,
+        endsAt: null,
+        running: false,
+        accrued: timer.accrued + finalAdded,
+      };
+      const synced = upsertFocusSession(data.sessions, finishedTimer);
       const wasFocus = timer.mode === 'focus';
       const completed = wasFocus ? timer.completed + 1 : timer.mode === 'long' ? 0 : timer.completed;
       const next: TimerMode = wasFocus ? (completed % s.longEvery === 0 ? 'long' : 'short') : 'focus';
       if (s.chime) audio.chime();
       if (s.notifications) bridge.notify(wasFocus ? 'Foco concluído' : 'Pausa encerrada', wasFocus ? `Hora da ${next === 'long' ? 'pausa longa' : 'pausa'}: ${next === 'long' ? s.long : s.short} min.` : `Próximo foco: ${s.focus} min.`);
       const remainingNext = durationOf(s, next);
-      set({
-        now,
-        timer: {
-          ...timer, mode: next, completed, accrued: 0,
-          running: s.autoStart, endsAt: s.autoStart ? now + remainingNext : null,
-          startedAt: s.autoStart ? now : null, remaining: remainingNext,
-        },
-      });
+      const nextTimer: Timer = {
+        ...timer,
+        mode: next,
+        completed,
+        accrued: 0,
+        sessionId: null,
+        running: s.autoStart,
+        endsAt: s.autoStart ? now + remainingNext : null,
+        startedAt: s.autoStart ? now : null,
+        remaining: remainingNext,
+      };
+      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+      set({ now, data: nextData, timer: nextTimer });
+      persistNow(nextData);
     },
 
     /* som e playlists */
@@ -898,5 +1156,4 @@ export const useStore = create<State>((set, get) => {
   };
 });
 
-export const ANKI_SUBJECT_ID = '__anki__';
 export { durationOf };

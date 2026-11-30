@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AppWindow, CheckCheck, ExternalLink, Newspaper, RotateCw, Search } from 'lucide-react';
-import { useNews, REGIONS, isNew, todayBr, type NewsItem } from '../lib/news';
+import { useNews, REGIONS, isNew, isSeen, todayBr, type NewsItem } from '../lib/news';
 import { useWeb } from '../lib/web';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
@@ -24,7 +24,7 @@ export default function News() {
     const nq = fold(q.trim());
     return list.filter((i) => fold(i.title).includes(nq));
   }, [feed, q]);
-  const fresh = items.filter((i) => isNew(st, i.url)).length;
+  const fresh = items.filter((i) => isNew(st, i)).length;
   const time = feed ? new Date(feed.fetchedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
   const today = todayBr();
 
@@ -67,8 +67,8 @@ export default function News() {
           )}
           {feed && items.length === 0 && <div className="news-empty"><p>Nenhuma notícia com “{q}”.</p></div>}
           {items.map((i) => {
-            const nw = isNew(st, i.url);
-            const read = st.seen.has(i.url);
+            const nw = isNew(st, i);
+            const read = isSeen(st, i);
             const isToday = i.date === today;
             return (
               <button key={i.url + i.title} role="listitem" className={`news-item${selected?.url === i.url && selected.title === i.title ? ' on' : ''}${read ? ' read' : ''}`} onClick={() => open(i)}>
