@@ -1,6 +1,7 @@
 import { Download, FolderOpen, Upload } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
+import { defaultSettings, emptyData } from '../lib/demo';
 import { fmtMinutes } from '../lib/util';
 import type { Settings } from '../lib/types';
 import { Toggle } from '../components/ui';
@@ -31,8 +32,9 @@ export default function SettingsView() {
     if (!json) return;
     try {
       const d = JSON.parse(json);
-      if (!Array.isArray(d.subjects)) throw new Error();
-      if (await ask('Restaurar este backup?', { text: 'Os dados atuais serão substituídos pelos do arquivo.', action: 'Restaurar backup' })) { replaceData(d); notify('Backup restaurado.'); }
+      if (!d || typeof d !== 'object' || !Array.isArray(d.subjects)) throw new Error();
+      const merged = { ...emptyData(), ...d, settings: { ...defaultSettings, ...(d.settings || {}) } };
+      if (await ask('Restaurar este backup?', { text: 'Os dados atuais serão substituídos pelos do arquivo.', action: 'Restaurar backup' })) { replaceData(merged); notify('Backup restaurado.'); }
     } catch { notify('Esse arquivo não é um backup do Vértice.'); }
   };
 

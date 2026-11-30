@@ -9,12 +9,14 @@ export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'download
 export interface TimerOverlayState { running: boolean; enabled: boolean; clock: string; progress: number; mode: 'focus' | 'short' | 'long'; label: string; theme: 'dark' | 'light'; lastMinute: boolean }
 export interface SummaryAssetFile { relPath: string; dataUrl: string }
 export interface SummaryImportResult { markdown: string; fileName: string; assets: SummaryAssetFile[] }
+export interface SummaryBatchImportItem extends SummaryImportResult { folderName?: string }
+export interface SummaryBatchImportResult { sourceName: string; items: SummaryBatchImportItem[] }
 
 export interface Bridge {
   native: boolean;
   platform: string;
   load(): Promise<any | null>;
-  save(data: any): Promise<boolean>;
+  save(data: any): Promise<{ ok: boolean; error?: string }>;
   saveSync(data: any): boolean;
   onDownload(fn: (p: { ok: boolean; path: string; name: string; pdf: boolean }) => void): (() => void) | void;
   openDataFolder(): Promise<string>;
@@ -57,6 +59,7 @@ export interface Bridge {
   summaryDeleteAssets(summaryId: string): Promise<boolean>;
   summaryPickImages(): Promise<SummaryAssetFile[]>;
   summaryPickImport(kind: 'file' | 'folder'): Promise<SummaryImportResult | { error: string } | null>;
+  summaryPickImportBatch(kind: 'zip' | 'folder'): Promise<SummaryBatchImportResult | { error: string } | null>;
   summaryExport(opts: { summaryId: string; fileName: string; markdown: string }): Promise<boolean>;
 }
 
@@ -143,6 +146,101 @@ async function extractSummaryZip(bytes: Uint8Array, fileName: string): Promise<S
       fileName: mdSafe.split('/').pop() || fileName,
       assets,
     };
+  } catch {
+    return { error: 'Não foi possível abrir esse arquivo .zip.' };
+  }
+}
+
+const MAX_BATCH_SUMMARIES = 200;
+const MAX_BATCH_ASSETS = 600;
+const MAX_BATCH_TOTAL_BYTES = 150 * 1024 * 1024;
+
+function dirOf(relPath: string): string {
+  const idx = relPath.lastIndexOf('/');
+  return idx >= 0 ? relPath.slice(0, idx) : '';
+}
+
+function isHiddenPath(relPath: string): boolean {
+  return relPath.split('/').some((seg) => seg.startsWith('.') || seg === '__MACOSX');
+}
+
+function belongsToOwnSubfolder(fileDir: string, mdDir: string, otherMdDirs: string[]): boolean {
+  const inside = mdDir === '' ? true : (fileDir === mdDir || fileDir.startsWith(mdDir + '/'));
+  if (!inside) return false;
+  for (const other of otherMdDirs) {
+    if (!other) continue;
+    // Se existe outro resumo numa subpasta mais específica que contém este arquivo, ele não pertence a mdDir
+    if (fileDir === other || fileDir.startsWith(other + '/')) {
+      if (other.length > mdDir.length) return false;
+    }
+  }
+  return true;
+}
+
+async function extractSummaryBatchZip(bytes: Uint8Array, fileName: string): Promise<SummaryBatchImportResult | { error: string }> {
+  try {
+    const zip = await JSZip.loadAsync(bytes);
+    const entries: { safe: string; entry: JSZip.JSZipObject }[] = [];
+    for (const f of Object.values(zip.files)) {
+      if (f.dir) continue;
+      const safe = sanitizeRelPath(f.name);
+      if (!safe || isHiddenPath(safe)) continue;
+      entries.push({ safe, entry: f });
+    }
+    entries.sort((a, b) => a.safe.localeCompare(b.safe));
+
+    let mdEntries = entries.filter((e) => /\.md$/i.test(e.safe));
+    if (!mdEntries.length) return { error: 'Nenhum arquivo .md encontrado dentro do .zip.' };
+
+    // Se houver .md em subpastas, ignora um README.md solto na raiz (ou na pasta wrapper única)
+    const minDepth = Math.min(...mdEntries.map((e) => e.safe.split('/').length));
+    const hasDeeper = mdEntries.some((e) => e.safe.split('/').length > minDepth);
+    if (hasDeeper) {
+      mdEntries = mdEntries.filter(
+        (e) => !(e.safe.split('/').length === minDepth && /^readme\.md$/i.test(e.safe.split('/').pop() || '')),
+      );
+    }
+    mdEntries = mdEntries.slice(0, MAX_BATCH_SUMMARIES);
+
+    const allMdDirs = [...new Set(mdEntries.map((e) => dirOf(e.safe)))];
+    const imageEntries = entries.filter((e) => Boolean(IMG_MIME_BY_EXT[extOf(e.safe)]));
+
+    const items: SummaryBatchImportItem[] = [];
+    let totalAssets = 0;
+    let totalBytes = 0;
+
+    for (const md of mdEntries) {
+      const mdDir = dirOf(md.safe);
+      const otherDirs = allMdDirs.filter((d) => d !== mdDir);
+      const markdown = await md.entry.async('string');
+      const assets: SummaryAssetFile[] = [];
+
+      for (const img of imageEntries) {
+        if (totalAssets >= MAX_BATCH_ASSETS || totalBytes >= MAX_BATCH_TOTAL_BYTES) break;
+        const imgDir = dirOf(img.safe);
+        if (!belongsToOwnSubfolder(imgDir, mdDir, otherDirs)) continue;
+        const rel = mdDir ? img.safe.slice(mdDir.length + 1) : img.safe;
+        const cleanRel = sanitizeRelPath(rel);
+        if (!cleanRel) continue;
+        const mime = IMG_MIME_BY_EXT[extOf(cleanRel)];
+        if (!mime) continue;
+        const buf = await img.entry.async('uint8array');
+        if (buf.byteLength > MAX_ASSET_BYTES || totalBytes + buf.byteLength > MAX_BATCH_TOTAL_BYTES) continue;
+        totalBytes += buf.byteLength;
+        totalAssets += 1;
+        assets.push({ relPath: cleanRel, dataUrl: `data:${mime};base64,${bytesToBase64(buf)}` });
+      }
+
+      const folderName = mdDir ? mdDir.split('/').pop() : undefined;
+      items.push({
+        fileName: md.safe.split('/').pop() || 'resumo.md',
+        folderName,
+        markdown,
+        assets,
+      });
+    }
+
+    return { sourceName: fileName, items };
   } catch {
     return { error: 'Não foi possível abrir esse arquivo .zip.' };
   }
@@ -314,8 +412,15 @@ const web: Bridge = {
   native: false,
   platform: 'web',
   async load() { try { const s = localStorage.getItem(KEY); return s ? JSON.parse(s) : null; } catch { return null; } },
-  async save(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} return true; },
-  saveSync(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} return true; },
+  async save(data) {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(data));
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  },
+  saveSync(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch { return false; } },
   onDownload() { return () => {}; },
   async openDataFolder() { return 'localStorage'; },
   async exportBackup(json) {
@@ -380,8 +485,20 @@ const web: Bridge = {
   },
   async pdfExists(p) { return memPdfs.has(p); },
   async pdfNotesGet(p) { try { return JSON.parse(localStorage.getItem('vertice-pdf:' + p) || 'null'); } catch { return null; } },
-  async pdfNotesSet(p, n) { try { localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n)); } catch {} return true; },
-  pdfNotesSetSync(p, n) { try { localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n)); } catch {} return true; },
+  async pdfNotesSet(p, n) {
+    try {
+      if (!n || !n.length) localStorage.removeItem('vertice-pdf:' + p);
+      else localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n));
+    } catch {}
+    return true;
+  },
+  pdfNotesSetSync(p, n) {
+    try {
+      if (!n || !n.length) localStorage.removeItem('vertice-pdf:' + p);
+      else localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n));
+    } catch {}
+    return true;
+  },
   async pdfSave() { return { ok: false, error: 'Na prévia não dá para gravar arquivos. No app instalado, as marcações vão para o PDF.' }; },
   async pdfReveal() { return false; },
   async pdfFromDrop(f) { return f.name.toLowerCase().endsWith('.pdf') ? keepFile(f) : null; },
@@ -467,6 +584,76 @@ const web: Bridge = {
     }
     return { markdown: await f.text(), fileName: f.name, assets: [] };
   },
+  async summaryPickImportBatch(kind) {
+    if (kind === 'zip') {
+      const f = await pickLocalFile('.zip,application/zip');
+      if (!f) return null;
+      if (f.size > MAX_BATCH_TOTAL_BYTES) return { error: 'Arquivo .zip muito grande (limite de 150 MB).' };
+      return extractSummaryBatchZip(new Uint8Array(await f.arrayBuffer()), f.name);
+    }
+    const files = await pickLocalFiles('', true);
+    if (!files.length) return null;
+
+    const indexed: { safe: string; file: File }[] = [];
+    for (const file of files) {
+      const rawRel = ((file as any).webkitRelativePath || file.name).replace(/\\/g, '/');
+      const safe = sanitizeRelPath(rawRel);
+      if (!safe || isHiddenPath(safe)) continue;
+      indexed.push({ safe, file });
+    }
+    indexed.sort((a, b) => a.safe.localeCompare(b.safe));
+
+    let mdFiles = indexed.filter((x) => /\.md$/i.test(x.safe));
+    if (!mdFiles.length) return { error: 'Nenhum arquivo .md encontrado nessa pasta ou nas subpastas.' };
+
+    const minDepth = Math.min(...mdFiles.map((e) => e.safe.split('/').length));
+    const hasDeeper = mdFiles.some((e) => e.safe.split('/').length > minDepth);
+    if (hasDeeper) {
+      mdFiles = mdFiles.filter(
+        (e) => !(e.safe.split('/').length === minDepth && /^readme\.md$/i.test(e.safe.split('/').pop() || '')),
+      );
+    }
+    mdFiles = mdFiles.slice(0, MAX_BATCH_SUMMARIES);
+
+    const allMdDirs = [...new Set(mdFiles.map((e) => dirOf(e.safe)))];
+    const imageFiles = indexed.filter((e) => Boolean(IMG_MIME_BY_EXT[extOf(e.safe)]));
+    const rootName = indexed[0]?.safe.split('/')[0] || 'pasta';
+
+    const items: SummaryBatchImportItem[] = [];
+    let totalAssets = 0;
+    let totalBytes = 0;
+
+    for (const md of mdFiles) {
+      const mdDir = dirOf(md.safe);
+      const otherDirs = allMdDirs.filter((d) => d !== mdDir);
+      const markdown = await md.file.text();
+      const assets: SummaryAssetFile[] = [];
+
+      for (const img of imageFiles) {
+        if (totalAssets >= MAX_BATCH_ASSETS || totalBytes >= MAX_BATCH_TOTAL_BYTES) break;
+        const imgDir = dirOf(img.safe);
+        if (!belongsToOwnSubfolder(imgDir, mdDir, otherDirs)) continue;
+        const rel = mdDir ? img.safe.slice(mdDir.length + 1) : img.safe;
+        const cleanRel = sanitizeRelPath(rel);
+        if (!cleanRel) continue;
+        if (img.file.size > MAX_ASSET_BYTES || totalBytes + img.file.size > MAX_BATCH_TOTAL_BYTES) continue;
+        totalBytes += img.file.size;
+        totalAssets += 1;
+        assets.push({ relPath: cleanRel, dataUrl: await readAsDataURL(img.file) });
+      }
+
+      const folderParts = mdDir ? mdDir.split('/') : [];
+      const folderName = folderParts.length > 1 ? folderParts[folderParts.length - 1] : undefined;
+      items.push({
+        fileName: md.file.name,
+        folderName,
+        markdown,
+        assets,
+      });
+    }
+
+    return { sourceName: rootName, items };
+  },
   async summaryExport({ summaryId, fileName, markdown }) {
     const assets = webLoadSummaryAssets(summaryId);
     if (Object.keys(assets).length > 0) {
@@ -515,6 +702,15 @@ export const bridge: Bridge = w.vertice
           return extractSummaryZip(res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes), res.fileName || 'resumo.zip');
         }
         return { markdown: res.markdown, fileName: res.fileName, assets: res.assets || [] };
+      },
+      async summaryPickImportBatch(kind: 'zip' | 'folder') {
+        const res = await w.vertice.summaryPickImportBatch(kind);
+        if (!res) return null;
+        if (res.error) return { error: res.error };
+        if (res.kind === 'zip' && res.bytes) {
+          return extractSummaryBatchZip(res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes), res.fileName || 'resumos.zip');
+        }
+        return { sourceName: res.sourceName || 'pasta', items: res.items || [] };
       },
       async summaryExport({ summaryId, fileName, markdown }: { summaryId: string; fileName: string; markdown: string }) {
         const assets: Record<string, string> = (await w.vertice.summaryLoadAssets(summaryId)) || {};

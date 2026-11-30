@@ -2,16 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, CheckCircle2,
   Copy, ExternalLink, Eye, FileText, Globe, HelpCircle, ListChecks,
-  Plus, RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, XCircle,
+  RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, XCircle,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { loadPdf } from '../lib/pdf';
 import { ask } from '../lib/confirm';
-import { dayKey, pct, shortDate, subjectPctColor, uid } from '../lib/util';
+import { dayKey, parseJsonFromAiResponse, pct, shortDate, subjectPctColor, uid } from '../lib/util';
 import type {
-  EssayBanca, QuestionAiSource, QuestionDifficulty, QuestionFormat,
+  EssayBanca, QuestionDifficulty, QuestionFormat,
   QuestionOption, StudyQuestion,
 } from '../lib/types';
 import { Empty, Mark, Modal, inkVar } from '../components/ui';
@@ -151,204 +151,6 @@ Responda APENAS com um bloco JSON válido (sem texto antes ou depois) seguindo e
   ]
 }
 \`\`\``;
-}
-
-function parseQuestionsFromAiResponse(raw: string): any[] | null {
-  const cleaned = raw.trim();
-  const tryExtract = (obj: any): any[] | null => {
-    if (!obj) return null;
-    if (Array.isArray(obj)) return obj;
-    if (Array.isArray(obj.questions)) return obj.questions;
-    return null;
-  };
-
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch) {
-    try {
-      const r = tryExtract(JSON.parse(fenceMatch[1].trim()));
-      if (r) return r;
-    } catch {}
-  }
-
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    try {
-      const r = tryExtract(JSON.parse(cleaned.slice(firstBrace, lastBrace + 1)));
-      if (r) return r;
-    } catch {}
-  }
-
-  const firstBracket = cleaned.indexOf('[');
-  const lastBracket = cleaned.lastIndexOf(']');
-  if (firstBracket !== -1 && lastBracket > firstBracket) {
-    try {
-      const r = tryExtract(JSON.parse(cleaned.slice(firstBracket, lastBracket + 1)));
-      if (r) return r;
-    } catch {}
-  }
-
-  return null;
-}
-
-/* Gerador local instantâneo baseado nas frases/artigos da fonte enviada */
-function mutateSentenceForTrap(sentence: string, seed: number): { text: string; trapReason: string } {
-  const swaps: [RegExp, string | ((_m: string, n: string, u: string) => string), string][] = [
-    [/\bsempre\b/i, 'nunca', 'trocou "sempre" por "nunca"'],
-    [/\bvedad[oa]s?\b/i, 'permitido', 'inverteu a proibição ("vedado") para permissão ("permitido")'],
-    [/\bproibid[oa]s?\b/i, 'facultado', 'inverteu "proibido" para "facultado"'],
-    [/\bobrigatóri[oa]s?\b/i, 'facultativo', 'transformou uma regra obrigatória em facultativa'],
-    [/\bexclusivamente\b/i, 'preferencialmente', 'trocou "exclusivamente" por "preferencialmente"'],
-    [/\bdeverá\b/i, 'poderá, a critério discricionário,', 'substituiu o dever legal ("deverá") por mera faculdade ("poderá")'],
-    [/\bcompete\b/i, 'é vedado', 'inverteu a competência ("compete") para vedação ("é vedado")'],
-    [/\bpúblic[oa]\b/i, 'exclusivamente privado', 'alterou a natureza pública para exclusivamente privada'],
-    [/\bpreventiv[oa]s?\b/i, 'exclusivamente repressivo', 'restringiu a atuação preventiva para exclusivamente repressiva'],
-    [/\b(\d+)\s*(dias|anos|meses|horas|metros)\b/i, (_m: string, n: string, u: string) => `${Number(n) * 2 + 5} ${u}`, 'alterou o prazo/valor numérico previsto na fonte'],
-  ];
-
-  for (let i = 0; i < swaps.length; i++) {
-    const [re, rep, reason] = swaps[(i + seed) % swaps.length];
-    if (re.test(sentence)) {
-      const mutated = sentence.replace(re, rep as any);
-      if (mutated !== sentence) {
-        return { text: mutated, trapReason: reason };
-      }
-    }
-  }
-
-  // Caso a frase não tenha uma das palavras-chave acima, adiciona uma restrição indevida típica de prova
-  const prefixes = [
-    {
-      fn: (s: string) => `Em nenhuma hipótese admite-se que ${s.charAt(0).toLowerCase() + s.slice(1)}`,
-      reason: 'inseriu uma vedação absoluta ("Em nenhuma hipótese") que contraria o texto da fonte',
-    },
-    {
-      fn: (s: string) => `Salvo nos casos de urgência operacional, fica dispensado o preceito segundo o qual ${s.charAt(0).toLowerCase() + s.slice(1)}`,
-      reason: 'criou uma exceção ("fica dispensado") inexistente no texto-base fornecido',
-    },
-    {
-      fn: (s: string) => `Depende de autorização judicial prévia a aplicação da norma que estabelece: ${s}`,
-      reason: 'exigiu condição ("autorização judicial prévia") que a fonte não prevê',
-    },
-    {
-      fn: (s: string) => `Aplica-se apenas em âmbito privado, não alcançando órgãos públicos, a diretriz: ${s}`,
-      reason: 'restringiu indevidamente o alcance da norma apenas ao âmbito privado',
-    },
-  ];
-  const pick = prefixes[seed % prefixes.length];
-  return { text: pick.fn(sentence), trapReason: pick.reason };
-}
-
-function generateLocalQuestionsFromSource(params: {
-  sourceText: string;
-  sourceTitle: string;
-  subjectId?: string;
-  topicId?: string;
-  customSubject?: string;
-  banca: EssayBanca;
-  format: QuestionFormat;
-  difficulty: QuestionDifficulty;
-  count: number;
-}): Omit<StudyQuestion, 'id' | 'createdAt' | 'attempts'>[] {
-  const rawSentences = params.sourceText
-    .split(/(?<=[.!?;])\s+|\n+/)
-    .map((s) => s.replace(/\s+/g, ' ').trim())
-    .filter((s) => s.length >= 45 && s.length <= 420);
-
-  const pool = rawSentences.length >= 2
-    ? rawSentences
-    : [
-        params.sourceText.trim().slice(0, 350) || 'A norma estabelece diretrizes obrigatórias de prevenção, segurança e atuação técnica.',
-      ];
-
-  const bancaSpec = getBanca(params.banca);
-  const deckId = uid();
-  const out: Omit<StudyQuestion, 'id' | 'createdAt' | 'attempts'>[] = [];
-
-  for (let i = 0; i < params.count; i++) {
-    const baseSentence = pool[i % pool.length];
-
-    if (params.format === 'tf') {
-      const isTrue = i % 2 === 0;
-      const mutated = isTrue ? null : mutateSentenceForTrap(baseSentence, i + 1);
-      const statement = isTrue ? baseSentence : mutated!.text;
-      const correctId = isTrue ? 'C' : 'E';
-
-      out.push({
-        deckId,
-        banca: params.banca,
-        format: 'tf',
-        difficulty: params.difficulty,
-        aiSource: 'local',
-        subjectId: params.subjectId || undefined,
-        topicId: params.topicId || undefined,
-        customSubject: params.customSubject || undefined,
-        sourceTitle: params.sourceTitle || 'Fonte fornecida',
-        sourceExcerpt: baseSentence,
-        stem: `Com base exclusivamente em ${params.sourceTitle || 'texto-base fornecido'}, julgue o item a seguir:\n\n"${statement}"`,
-        correctOptionId: correctId,
-        generalExplanation: isTrue
-          ? `O item está CERTO. Ele reproduz com fidelidade o conteúdo da fonte: "${baseSentence}".`
-          : `O item está ERRADO. A assertiva ${mutated!.trapReason}. O texto original da fonte dispõe: "${baseSentence}".`,
-        options: [
-          {
-            id: 'C',
-            text: 'Certo',
-            explanation: isTrue
-              ? `Correta! A afirmação corresponde exatamente ao que dispõe a fonte: "${baseSentence}".`
-              : `Incorreta. O item não pode ser considerado certo porque ${mutated!.trapReason}.`,
-          },
-          {
-            id: 'E',
-            text: 'Errado',
-            explanation: !isTrue
-              ? `Correta! O item está errado justamente porque ${mutated!.trapReason}. Confira na fonte: "${baseSentence}".`
-              : `Incorreta. Não há erro na assertiva; ela está em total conformidade com a fonte base.`,
-          },
-        ],
-      });
-    } else {
-      const letters = params.format === 'mc4' ? ['A', 'B', 'C', 'D'] : ['A', 'B', 'C', 'D', 'E'];
-      const correctIndex = i % letters.length;
-      const correctLetter = letters[correctIndex];
-
-      const options: QuestionOption[] = letters.map((letter, idx) => {
-        if (idx === correctIndex) {
-          return {
-            id: letter,
-            text: baseSentence,
-            explanation: `CORRETA. Esta alternativa está em perfeita consonância com a fonte fornecida: "${baseSentence}".`,
-          };
-        }
-        const otherBase = pool[(i + idx + 1) % pool.length];
-        const trap = mutateSentenceForTrap(otherBase, i + idx + 1);
-        return {
-          id: letter,
-          text: trap.text,
-          explanation: `INCORRETA. Esta alternativa ${trap.trapReason}. Segundo o texto original da fonte: "${otherBase}".`,
-        };
-      });
-
-      out.push({
-        deckId,
-        banca: params.banca,
-        format: params.format,
-        difficulty: params.difficulty,
-        aiSource: 'local',
-        subjectId: params.subjectId || undefined,
-        topicId: params.topicId || undefined,
-        customSubject: params.customSubject || undefined,
-        sourceTitle: params.sourceTitle || 'Fonte fornecida',
-        sourceExcerpt: baseSentence,
-        stem: `De acordo com ${params.sourceTitle || 'a fonte base fornecida'} (padrão ${bancaSpec.shortName}), assinale a alternativa CORRETA:`,
-        correctOptionId: correctLetter,
-        generalExplanation: `O gabarito é a alternativa ${correctLetter}, pois preserva integralmente o sentido e a literalidade da fonte base: "${baseSentence}". As demais opções apresentam distorções ou restrições indevidas.`,
-        options,
-      });
-    }
-  }
-
-  return out;
 }
 
 /* ================= componente principal: Questões ================= */
@@ -614,7 +416,6 @@ export default function Questions() {
                 <option value="all">Gemini + Claude</option>
                 <option value="gemini">Geradas pelo Gemini</option>
                 <option value="claude">Geradas pelo Claude</option>
-                <option value="local">Gerador local</option>
               </select>
 
               <div className="seg" role="group" aria-label="Modo de visualização">
@@ -1173,6 +974,10 @@ function GenerateQuestionsModal({
   };
 
   const openAiInApp = () => {
+    if (aiSource === 'gemini') {
+      openAiExternal();
+      return;
+    }
     if (!copyPrompt()) return;
     useWeb.getState().open(aiUrl, { title: aiName });
     go('web');
@@ -1189,7 +994,12 @@ function GenerateQuestionsModal({
       setError(`Cole a resposta gerada pelo ${aiName} no campo abaixo.`);
       return;
     }
-    const rawList = parseQuestionsFromAiResponse(aiReply);
+    const parsed = parseJsonFromAiResponse(aiReply);
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.questions)
+        ? parsed.questions
+        : null;
     if (!rawList || !rawList.length) {
       setError('Não foi possível identificar o bloco JSON das questões. Verifique se copiou a resposta completa da IA.');
       return;
@@ -1238,25 +1048,6 @@ function GenerateQuestionsModal({
     onCreated(valid);
   };
 
-  const handleInstantLocalGenerate = () => {
-    if (!sourceText.trim() || sourceText.trim().length < 40) {
-      setError('Forneça pelo menos um parágrafo ou artigo na fonte-base para gerar as questões.');
-      return;
-    }
-    const generated = generateLocalQuestionsFromSource({
-      sourceText,
-      sourceTitle: sourceTitle.trim() || subjectLabel,
-      subjectId: subjectId || undefined,
-      topicId: subjectId && topicId ? topicId : undefined,
-      customSubject: !subjectId && customSubject.trim() ? customSubject.trim() : undefined,
-      banca,
-      format,
-      difficulty,
-      count,
-    });
-    onCreated(generated);
-  };
-
   return (
     <Modal
       title="Gerar questões inéditas a partir da sua fonte"
@@ -1264,14 +1055,6 @@ function GenerateQuestionsModal({
       wide
       footer={
         <>
-          <button
-            className="btn left"
-            onClick={handleInstantLocalGenerate}
-            disabled={!sourceText.trim()}
-            title="Gera questões imediatamente no app a partir dos artigos/frases da fonte sem precisar abrir o navegador"
-          >
-            <Wand2 />Gerar instantaneamente no app
-          </button>
           <button className="btn ghost" onClick={onClose}>Cancelar</button>
           <button className="btn primary" disabled={!aiReply.trim()} onClick={handleImportAiResponse}>
             <Check />Importar e resolver questões ({aiName})
@@ -1464,9 +1247,11 @@ function GenerateQuestionsModal({
             <button className="btn primary" onClick={copyPrompt}>
               {copied ? <><Check />Prompt copiado!</> : <><Copy />1. Copiar prompt para o {aiName}</>}
             </button>
-            <button className="btn" onClick={openAiInApp}>
-              <Globe />Abrir {aiName} no Vértice
-            </button>
+            {aiSource === 'claude' && (
+              <button className="btn" onClick={openAiInApp}>
+                <Globe />Abrir Claude no Vértice
+              </button>
+            )}
             <button className="btn" onClick={openAiExternal}>
               <ExternalLink />Abrir {aiName} no navegador padrão
             </button>

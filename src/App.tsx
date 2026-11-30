@@ -78,7 +78,7 @@ export default function App() {
       else s.notify(`${d.name} salvo em Downloads.`);
     });
     // mantém a lista de notícias em dia para mostrar quantas são novas
-    const news = () => useNews.getState().fetchRegion('', false, true);
+    const news = () => useNews.getState().fetchRegion(useNews.getState().region, false, true);
     const first = setTimeout(news, 4000);
     const nid = setInterval(news, 30 * 60000);
     return () => { offDownload?.(); clearTimeout(first); clearInterval(nid); };

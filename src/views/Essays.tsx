@@ -7,7 +7,7 @@ import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
-import { dayKey, pct, shortDate, uid } from '../lib/util';
+import { dayKey, parseJsonFromAiResponse, pct, shortDate, uid } from '../lib/util';
 import type { Essay, EssayBanca, EssayCriterion, EssayReview, EssayThemeItem } from '../lib/types';
 import { Empty, Modal } from '../components/ui';
 
@@ -471,147 +471,39 @@ Responda EXCLUSIVAMENTE com um bloco JSON válido no formato abaixo para importa
 \`\`\``;
 }
 
-function parseJsonFromAiResponse(raw: string): any | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    return JSON.parse(trimmed);
-  } catch {}
-  const codeBlock = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (codeBlock && codeBlock[1]) {
-    try {
-      return JSON.parse(codeBlock[1].trim());
-    } catch {}
-  }
-  const firstBrace = trimmed.indexOf('{');
-  const lastBrace = trimmed.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    try {
-      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-    } catch {}
-  }
-  return null;
+interface EssayStructureCheck {
+  estimatedLines: number;
+  minLines: number;
+  maxLines: number;
+  lineStatus: 'under' | 'ok' | 'over';
+  paragraphs: number;
+  connectivesFound: string[];
+  longSentences: { text: string; words: number }[];
 }
 
-function evaluateLocally(essay: Essay): EssayReview {
-  const banca = getBanca(essay.banca);
+function checkEssayStructure(essay: Essay): EssayStructureCheck {
   const m = countEssayMetrics(essay.content);
-  const rawParagraphs = essay.content.trim().split(/\n\s*\n+|\n/).map((p) => p.trim()).filter(Boolean);
-
-  // 1. Proporção de linhas
-  let lineFactor = 1;
-  if (m.estimatedLines < essay.minLines) {
-    lineFactor = Math.max(0.45, m.estimatedLines / Math.max(1, essay.minLines));
-  } else if (m.estimatedLines > essay.maxLines) {
-    lineFactor = 0.88;
-  }
-
-  // 2. Estrutura de parágrafos (ideal: 3 a 5 parágrafos bem distribuídos)
-  let structFactor = 0.92;
-  if (m.paragraphs < 3) structFactor = 0.62;
-  else if (m.paragraphs > 6) structFactor = 0.78;
-  else if (m.paragraphs === 4 || m.paragraphs === 5) structFactor = 0.96;
-
-  // 3. Coesão e conectivos
-  const connFactor = Math.min(0.98, 0.65 + Math.min(6, m.connectivesFound.length) * 0.055);
-
-  // 4. Pertinência vocabular ao tema/comando
-  const themeWords = `${essay.theme} ${essay.command || ''}`
-    .toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter((w) => w.length >= 5);
-  const uniqueThemeWords = [...new Set(themeWords)];
-  const essayNorm = essay.content.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const matchedKeywords = uniqueThemeWords.filter((w) => essayNorm.includes(w));
-  const themeCoverage = uniqueThemeWords.length ? matchedKeywords.length / uniqueThemeWords.length : 0.8;
-  const contentFactor = Math.min(0.95, Math.max(0.55, 0.58 + themeCoverage * 0.42)) * lineFactor;
-
-  // 5. Checagens de microestrutura / superfície
-  const grammarIssues: { excerpt: string; correction: string; explanation: string }[] = [];
-  const sentences = essay.content.split(/(?<=[.!?])\s+/).filter(Boolean);
-  const longSentence = sentences.find((s) => s.split(/\s+/).length > 48);
-  if (longSentence) {
-    const snippet = longSentence.slice(0, 85) + (longSentence.length > 85 ? '…' : '');
-    grammarIssues.push({
-      excerpt: snippet,
-      correction: 'Divida períodos com mais de 45 palavras em duas frases articuladas por ponto e conectivo.',
-      explanation: 'Períodos excessivamente longos prejudicam a clareza sintática e aumentam o risco de falhas de paralelismo e pontuação.',
-    });
-  }
-  if (/\b(a nível de|através de|onde que|haja visto|fazem anos)\b/i.test(essay.content)) {
-    const match = essay.content.match(/\b(a nível de|através de|onde que|haja visto|fazem anos)\b/i)![0];
-    grammarIssues.push({
-      excerpt: match,
-      correction: match.toLowerCase() === 'através de' ? 'por meio de / mediante' : match.toLowerCase() === 'haja visto' ? 'haja vista' : 'em âmbito / há anos',
-      explanation: 'Expressão inadequada à norma-padrão cobrada em provas discursivas.',
-    });
-  }
-
-  const grammarFactor = Math.max(0.7, 0.94 - grammarIssues.length * 0.06);
-
-  const criteria: EssayCriterion[] = banca.criteria.map((c, idx) => {
-    const maxC = +(essay.maxScore * c.weight).toFixed(2);
-    const factor = idx === 0
-      ? (c.weight >= 0.3 ? contentFactor : structFactor * lineFactor)
-      : idx === 1
-        ? (banca.id === 'cebraspe' ? contentFactor : connFactor * structFactor)
-        : grammarFactor * connFactor;
-    const score = +Math.min(maxC, Math.max(0, maxC * factor)).toFixed(2);
-    return {
-      id: `c${idx + 1}`,
-      name: c.name,
-      score,
-      maxScore: maxC,
-      feedback: c.detail,
-    };
-  });
-
-  const totalScore = +criteria.reduce((a, b) => a + b.score, 0).toFixed(2);
-
-  const strengths: string[] = [];
-  const improvements: string[] = [];
-
-  if (m.estimatedLines >= essay.minLines && m.estimatedLines <= essay.maxLines) {
-    strengths.push(`Extensão adequada ao limite da banca (${m.estimatedLines} linhas estimadas, dentro da faixa de ${essay.minLines} a ${essay.maxLines} linhas).`);
-  } else if (m.estimatedLines < essay.minLines) {
-    improvements.push(`Texto abaixo do mínimo de ${essay.minLines} linhas (${m.estimatedLines} linhas estimadas). Desenvolva exemplos concretos ou dados normativos nos parágrafos de desenvolvimento.`);
-  } else {
-    improvements.push(`Texto ultrapassa o limite máximo de ${essay.maxLines} linhas (${m.estimatedLines} linhas estimadas). Sintetize períodos para evitar corte na folha definitiva.`);
-  }
-
-  if (m.paragraphs >= 3 && m.paragraphs <= 5) {
-    strengths.push(`Divisão equilibrada em ${m.paragraphs} parágrafos, favorecendo a distribuição entre introdução, desenvolvimento dos quesitos e conclusão.`);
-  } else {
-    improvements.push(`Estruture a dissertação em 4 ou 5 parágrafos (1 de introdução, 2 ou 3 para os quesitos do comando e 1 de conclusão). Atualmente há ${m.paragraphs}.`);
-  }
-
-  if (m.connectivesFound.length >= 4) {
-    strengths.push(`Bom repertório de articuladores coesivos (${m.connectivesFound.slice(0, 5).join(', ')}), garantindo fluidez entre os períodos.`);
-  } else {
-    improvements.push('Amplie o uso de conectivos inter e intraparágrafos (ex.: "Nesse contexto", "Ademais", "Por conseguinte", "Sob essa ótica") para explicitar a progressão lógica.');
-  }
-
-  if (themeCoverage >= 0.45) {
-    strengths.push('Abordagem alinhada aos conceitos-chave do tema e aos comandos da proposta.');
-  } else {
-    improvements.push('Retome explicitamente as palavras-chave de cada quesito do comando no tópico frasal dos parágrafos de desenvolvimento para facilitar a localização pelo examinador.');
-  }
-
-  const firstPara = rawParagraphs[0] || '';
+  const lineStatus: 'under' | 'ok' | 'over' =
+    m.estimatedLines < essay.minLines
+      ? 'under'
+      : m.estimatedLines > essay.maxLines
+        ? 'over'
+        : 'ok';
+  const sentences = essay.content
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const longSentences = sentences
+    .map((text) => ({ text, words: text.split(/\s+/).filter(Boolean).length }))
+    .filter((s) => s.words > 45);
   return {
-    reviewedAt: Date.now(),
-    source: 'local',
-    totalScore,
-    maxScore: essay.maxScore,
-    summary: `Diagnóstico estrutural preliminar (${banca.shortName}): texto com ${m.words} palavras, ${m.paragraphs} parágrafos e cerca de ${m.estimatedLines} linhas. Para receber a correção linha a linha, revisão gramatical exaustiva e parecer aprofundado pelo Claude, clique em "Avaliar no Claude".`,
-    criteria,
-    strengths,
-    improvements,
-    grammarCorrections: grammarIssues,
-    rewriteSuggestion: firstPara
-      ? `Dica para o 1º parágrafo: certifique-se de que a introdução contextualize o tema logo na primeira frase e antecipe os ${essay.command ? 'quesitos cobrados no comando' : 'eixos do desenvolvimento'} de forma direta.`
-      : undefined,
+    estimatedLines: m.estimatedLines,
+    minLines: essay.minLines,
+    maxLines: essay.maxLines,
+    lineStatus,
+    paragraphs: m.paragraphs,
+    connectivesFound: m.connectivesFound,
+    longSentences,
   };
 }
 
@@ -948,6 +840,7 @@ function EssayEditorAndReview({
   const [tab, setTab] = useState<'texto' | 'proposta' | 'parecer'>(() => (essay.status === 'reviewed' && essay.review ? 'parecer' : 'texto'));
   const [editingPrompt, setEditingPrompt] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [structureOpen, setStructureOpen] = useState(false);
 
   const banca = getBanca(essay.banca);
   const metrics = useMemo(() => countEssayMetrics(essay.content), [essay.content]);
@@ -971,15 +864,12 @@ function EssayEditorAndReview({
     });
   };
 
-  const runQuickDiagnostic = () => {
+  const openStructureCheck = () => {
     if (!essay.content.trim()) {
-      notify('Escreva a redação antes de gerar o diagnóstico.');
+      notify('Escreva a redação antes de fazer a checagem de estrutura.');
       return;
     }
-    const rev = evaluateLocally(essay);
-    onUpdate({ review: rev, status: 'reviewed' });
-    setTab('parecer');
-    notify('Diagnóstico estrutural gerado.');
+    setStructureOpen(true);
   };
 
   const lineStatus = metrics.estimatedLines === 0
@@ -1067,8 +957,8 @@ function EssayEditorAndReview({
           <button className="btn primary" onClick={onOpenClaude} title="Corrigir redação com o Claude">
             <Wand2 />Avaliar no Claude
           </button>
-          <button className="btn" onClick={runQuickDiagnostic} title="Gerar diagnóstico imediato de estrutura, linhas e coesão">
-            <FileCheck2 />Diagnóstico rápido
+          <button className="btn" onClick={openStructureCheck} title="Conferir linhas, parágrafos, conectivos e períodos longos">
+            <FileCheck2 />Checagem de estrutura
           </button>
           <button className="icon-btn" onClick={onDelete} aria-label="Excluir redação" title="Excluir redação">
             <Trash2 />
@@ -1243,10 +1133,10 @@ function EssayEditorAndReview({
           {!essay.review ? (
             <div className="essay-no-review">
               <h3>Esta redação ainda não foi corrigida</h3>
-              <p>Você pode enviar para correção aprofundada usando sua assinatura do Claude (com geração automática de prompt de banca e importação do parecer) ou rodar o diagnóstico estrutural imediato.</p>
+              <p>Você pode enviar para correção aprofundada usando sua assinatura do Claude, registrar sua nota manualmente ou conferir a estrutura do texto.</p>
               <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 12 }}>
                 <button className="btn primary" onClick={onOpenClaude}><Wand2 />Avaliar com o Claude</button>
-                <button className="btn" onClick={runQuickDiagnostic}><FileCheck2 />Diagnóstico rápido local</button>
+                <button className="btn" onClick={openStructureCheck}><FileCheck2 />Checagem de estrutura</button>
                 <button className="btn ghost" onClick={() => setManualOpen(true)}>Registrar nota manualmente</button>
               </div>
             </div>
@@ -1259,6 +1149,13 @@ function EssayEditorAndReview({
             />
           )}
         </div>
+      )}
+
+      {structureOpen && (
+        <StructureCheckModal
+          check={checkEssayStructure(essay)}
+          onClose={() => setStructureOpen(false)}
+        />
       )}
 
       {manualOpen && (
@@ -1274,6 +1171,83 @@ function EssayEditorAndReview({
         />
       )}
     </section>
+  );
+}
+
+function StructureCheckModal({
+  check,
+  onClose,
+}: {
+  check: EssayStructureCheck;
+  onClose: () => void;
+}) {
+  const lineMsg = check.lineStatus === 'under'
+    ? `Abaixo do mínimo de ${check.minLines} linhas.`
+    : check.lineStatus === 'over'
+      ? `Acima do máximo de ${check.maxLines} linhas.`
+      : `Dentro da faixa de ${check.minLines} a ${check.maxLines} linhas.`;
+
+  return (
+    <Modal
+      title="Checagem de estrutura"
+      onClose={onClose}
+      footer={<button className="btn primary" onClick={onClose}>Fechar</button>}
+    >
+      <div className="review-criteria-list">
+        <div className="review-crit-card">
+          <div className="review-crit-top">
+            <b>Linhas</b>
+            <span className="num">{check.estimatedLines} / {check.maxLines}</span>
+          </div>
+          <p>{lineMsg}</p>
+        </div>
+
+        <div className="review-crit-card">
+          <div className="review-crit-top">
+            <b>Parágrafos</b>
+            <span className="num">{check.paragraphs}</span>
+          </div>
+          <p>
+            {check.paragraphs >= 3 && check.paragraphs <= 5
+              ? 'Divisão equilibrada entre introdução, desenvolvimento e conclusão.'
+              : 'Prefira entre 3 e 5 parágrafos bem distribuídos.'}
+          </p>
+        </div>
+
+        <div className="review-crit-card">
+          <div className="review-crit-top">
+            <b>Conectivos</b>
+            <span className="num">{check.connectivesFound.length}</span>
+          </div>
+          <p>
+            {check.connectivesFound.length > 0
+              ? check.connectivesFound.join(', ')
+              : 'Nenhum conectivo da lista identificado no texto.'}
+          </p>
+        </div>
+
+        <div className="review-crit-card">
+          <div className="review-crit-top">
+            <b>Períodos longos (&gt; 45 palavras)</b>
+            <span className="num">{check.longSentences.length}</span>
+          </div>
+          {check.longSentences.length === 0 ? (
+            <p>Nenhum período acima de 45 palavras encontrado.</p>
+          ) : (
+            <ul className="review-ul" style={{ marginTop: 6 }}>
+              {check.longSentences.map((s, i) => (
+                <li key={i}>
+                  <AlertCircle size={14} className="ic-amber" />
+                  <span>
+                    <b className="num">{s.words} palavras:</b> “{s.text.slice(0, 120)}{s.text.length > 120 ? '…' : ''}”
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </Modal>
   );
 }
 

@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  FolderArchive,
   FolderOpen,
   ImagePlus,
   ListChecks,
@@ -71,12 +72,38 @@ function insertImageMarkdown(current: string, assets: SummaryAssetFile[]): strin
   return `${current.trimEnd()}\n\n${snippet}\n`;
 }
 
+const GENERIC_MD_NAMES = new Set(['resumo', 'index', 'readme', 'texto', 'conteudo', 'nota', 'notas']);
+
+function fallbackSummaryTitle(fileName: string, folderName?: string): string {
+  const base = fileName.replace(/\.(md|zip)$/i, '').trim();
+  if (folderName && (!base || GENERIC_MD_NAMES.has(base.toLowerCase()))) {
+    return folderName.replace(/[-_]+/g, ' ').trim();
+  }
+  return base || folderName || 'Resumo importado';
+}
+
+interface BatchImportEntry {
+  id: string;
+  title: string;
+  folderName?: string;
+  assetsCount: number;
+  subjectId?: string;
+  topicIds: string[];
+  unmatchedSubject?: string;
+  unmatchedTopics: string[];
+}
+
+interface BatchImportReport {
+  sourceName: string;
+  entries: BatchImportEntry[];
+}
+
 export default function Summaries() {
   const summaries = useStore((s) => s.data.summaries) || [];
   const subjects = useStore((s) => s.data.subjects);
   const summaryOpen = useStore((s) => s.summaryOpen);
   const summaryDraft = useStore((s) => s.summaryDraft);
-  const { openSummary, clearSummaryDraft, notify } = useStore.getState();
+  const { openSummary, clearSummaryDraft, addSummary, updateSummary, notify } = useStore.getState();
 
   const [query, setQuery] = useState('');
   const [filterSubject, setFilterSubject] = useState<string>('all');
@@ -87,7 +114,10 @@ export default function Summaries() {
     topicIds?: string[];
     imported?: SummaryImportResult;
   }>(null);
+  const [batchReport, setBatchReport] = useState<BatchImportReport | null>(null);
+  const [importingBatch, setImportingBatch] = useState(false);
   const importMenu = useMenu();
+  const batchMenu = useMenu();
 
   // Abre o modal automaticamente quando acionado pela tela Matérias ("Adicionar resumo")
   useEffect(() => {
@@ -176,10 +206,76 @@ export default function Summaries() {
     setCreateModal({ imported: res });
   };
 
+  const handleBatchImport = async (kind: 'zip' | 'folder') => {
+    if (importingBatch) return;
+    setImportingBatch(true);
+    try {
+      const res = await bridge.summaryPickImportBatch(kind);
+      if (!res) return;
+      if ('error' in res) {
+        notify(res.error);
+        return;
+      }
+      if (!res.items.length) {
+        notify('Nenhum resumo encontrado para importar.');
+        return;
+      }
+      const entries: BatchImportEntry[] = [];
+      for (const item of res.items) {
+        const parsed = parseSummaryFrontmatter(item.markdown);
+        const matched = matchFrontmatterToEdital(parsed, subjects);
+        const id = uid();
+        const title = parsed.title?.trim() || fallbackSummaryTitle(item.fileName, item.folderName);
+        const source: SummarySource = parsed.source || 'claude';
+
+        if (item.assets.length > 0) {
+          await bridge.summarySaveAssets(id, item.assets);
+        }
+
+        addSummary(
+          {
+            title,
+            subjectId: matched.subjectId,
+            topicIds: matched.subjectId ? matched.topicIds : [],
+            source,
+            sourceLabel: parsed.sourceLabel,
+            content: parsed.body.trim(),
+            status: defaultStatusForSource(source),
+            updatedLawAt: parsed.updatedLawAt,
+          },
+          id,
+        );
+
+        entries.push({
+          id,
+          title,
+          folderName: item.folderName,
+          assetsCount: item.assets.length,
+          subjectId: matched.subjectId,
+          topicIds: matched.subjectId ? matched.topicIds : [],
+          unmatchedSubject: matched.unmatchedSubject,
+          unmatchedTopics: matched.unmatchedTopics,
+        });
+      }
+
+      setBatchReport({ sourceName: res.sourceName, entries });
+      notify(`${entries.length} ${entries.length === 1 ? 'resumo importado' : 'resumos importados'}.`);
+    } finally {
+      setImportingBatch(false);
+    }
+  };
+
   const openImportMenu = (e: React.MouseEvent) => {
     importMenu.open(e, [
       { label: 'Importar .md ou .zip…', icon: <FileText />, onClick: () => handleImport('file') },
       { label: 'Importar pasta com imagens…', icon: <FolderOpen />, onClick: () => handleImport('folder') },
+    ]);
+  };
+
+  const openBatchMenu = (e: React.MouseEvent) => {
+    batchMenu.open(e, [
+      { label: 'De um arquivo .zip…', icon: <FolderArchive />, onClick: () => handleBatchImport('zip') },
+      { label: 'De uma pasta com subpastas…', icon: <FolderOpen />, onClick: () => handleBatchImport('folder') },
     ]);
   };
 
@@ -218,6 +314,9 @@ export default function Summaries() {
           </p>
         </div>
         <div className="actions">
+          <button className="btn" onClick={openBatchMenu} disabled={importingBatch}>
+            <FolderArchive />{importingBatch ? 'Importando…' : 'Importar vários…'}
+          </button>
           <button className="btn" onClick={openImportMenu}>
             <Upload />Importar arquivo
           </button>
@@ -237,8 +336,11 @@ export default function Summaries() {
             <button className="btn primary" onClick={() => setCreateModal({})}>
               <Plus />Colar resumo
             </button>
-            <button className="btn" onClick={() => handleImport('file')}>
+            <button className="btn" onClick={openImportMenu}>
               <Upload />Importar arquivo
+            </button>
+            <button className="btn" onClick={openBatchMenu} disabled={importingBatch}>
+              <FolderArchive />Importar vários…
             </button>
           </div>
         </Empty>
@@ -393,7 +495,53 @@ export default function Summaries() {
           onClose={() => setCreateModal(null)}
         />
       )}
+      {batchReport && (
+        <BatchImportReportModal
+          report={batchReport}
+          subjects={subjects}
+          onUpdateEntry={(id, patch) => {
+            updateSummary(id, {
+              ...(patch.subjectId !== undefined ? { subjectId: patch.subjectId } : {}),
+              ...(patch.topicIds !== undefined ? { topicIds: patch.topicIds } : {}),
+            });
+            setBatchReport((cur) => {
+              if (!cur) return cur;
+              return {
+                ...cur,
+                entries: cur.entries.map((entry) => {
+                  if (entry.id !== id) return entry;
+                  const nextSubjectId = patch.subjectId !== undefined ? patch.subjectId : entry.subjectId;
+                  const nextTopicIds = patch.topicIds !== undefined ? patch.topicIds : entry.topicIds;
+                  const nextUnmatchedTopics = patch.unmatchedTopics !== undefined ? patch.unmatchedTopics : entry.unmatchedTopics;
+                  return {
+                    ...entry,
+                    subjectId: nextSubjectId,
+                    topicIds: nextTopicIds,
+                    unmatchedSubject: nextSubjectId ? undefined : entry.unmatchedSubject,
+                    unmatchedTopics: nextUnmatchedTopics,
+                  };
+                }),
+              };
+            });
+          }}
+          onDismissUnmatched={(id) => {
+            setBatchReport((cur) => {
+              if (!cur) return cur;
+              return {
+                ...cur,
+                entries: cur.entries.map((e) => (e.id === id ? { ...e, unmatchedSubject: undefined, unmatchedTopics: [] } : e)),
+              };
+            });
+          }}
+          onOpenSummary={(id) => {
+            setBatchReport(null);
+            openSummary(id);
+          }}
+          onClose={() => setBatchReport(null)}
+        />
+      )}
       {importMenu.node}
+      {batchMenu.node}
     </div>
   );
 }
@@ -1319,3 +1467,207 @@ function TopicMultiSelect({
     </div>
   );
 }
+
+function BatchImportReportModal({
+  report,
+  subjects,
+  onUpdateEntry,
+  onDismissUnmatched,
+  onOpenSummary,
+  onClose,
+}: {
+  report: BatchImportReport;
+  subjects: Subject[];
+  onUpdateEntry: (id: string, patch: { subjectId?: string; topicIds?: string[]; unmatchedTopics?: string[] }) => void;
+  onDismissUnmatched: (id: string) => void;
+  onOpenSummary: (id: string) => void;
+  onClose: () => void;
+}) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => {
+    const init: Record<string, boolean> = {};
+    for (const e of report.entries) {
+      if (e.unmatchedSubject || e.unmatchedTopics.length > 0 || !e.subjectId) {
+        init[e.id] = true;
+      }
+    }
+    return init;
+  });
+
+  const totalImages = report.entries.reduce((sum, e) => sum + e.assetsCount, 0);
+  const needsAttentionCount = report.entries.filter(
+    (e) => Boolean(e.unmatchedSubject) || e.unmatchedTopics.length > 0,
+  ).length;
+
+  const subjectById = useMemo(() => {
+    const m = new Map<string, Subject>();
+    for (const s of subjects) m.set(s.id, s);
+    return m;
+  }, [subjects]);
+
+  const handleSubjectPick = (entry: BatchImportEntry, nextSubjectId: string) => {
+    const subj = nextSubjectId ? subjectById.get(nextSubjectId) : undefined;
+    if (subj && entry.unmatchedTopics.length > 0) {
+      const rematch = matchFrontmatterToEdital(
+        { subjectName: subj.name, topicNames: entry.unmatchedTopics },
+        [subj],
+      );
+      onUpdateEntry(entry.id, {
+        subjectId: subj.id,
+        topicIds: rematch.topicIds,
+        unmatchedTopics: rematch.unmatchedTopics,
+      });
+      return;
+    }
+    onUpdateEntry(entry.id, { subjectId: nextSubjectId || undefined, topicIds: [] });
+  };
+
+  const toggleTopic = (entry: BatchImportEntry, topicId: string) => {
+    const next = entry.topicIds.includes(topicId)
+      ? entry.topicIds.filter((x) => x !== topicId)
+      : [...entry.topicIds, topicId];
+    onUpdateEntry(entry.id, { topicIds: next });
+  };
+
+  return (
+    <Modal
+      wide
+      title={`Resumo da importação · ${report.sourceName}`}
+      onClose={onClose}
+      footer={
+        <>
+          <span className="left faint" style={{ fontSize: 12 }}>
+            As alterações de matéria e tópicos são salvas automaticamente.
+          </span>
+          <button className="btn primary" onClick={onClose}>Concluir</button>
+        </>
+      }
+    >
+      <div className={`sum-batch-banner${needsAttentionCount > 0 ? ' warn' : ' ok'}`}>
+        {needsAttentionCount > 0 ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}
+        <div>
+          <b>
+            {report.entries.length} {report.entries.length === 1 ? 'resumo importado' : 'resumos importados'}
+            {totalImages > 0 ? ` · ${totalImages} ${totalImages === 1 ? 'imagem' : 'imagens'}` : ''}
+          </b>
+          <p>
+            {needsAttentionCount > 0
+              ? `${needsAttentionCount} ${needsAttentionCount === 1 ? 'resumo teve matéria ou tópico não encontrado' : 'resumos tiveram matéria ou tópicos não encontrados'} no edital. Escolha abaixo para vincular.`
+              : 'Todas as matérias e tópicos do cabeçalho foram ligados ao seu edital.'}
+          </p>
+        </div>
+      </div>
+
+      <div className="sum-batch-list">
+        {report.entries.map((entry) => {
+          const subj = entry.subjectId ? subjectById.get(entry.subjectId) : undefined;
+          const hasUnmatched = Boolean(entry.unmatchedSubject) || entry.unmatchedTopics.length > 0;
+          const isOpen = Boolean(expanded[entry.id]);
+
+          return (
+            <div key={entry.id} className={`sum-batch-row${hasUnmatched ? ' has-warn' : ''}`}>
+              <div className="sum-batch-row-head">
+                <div className="sum-batch-row-info">
+                  <div className="sum-batch-row-title">
+                    <span>{entry.title}</span>
+                    {entry.folderName && <span className="sum-batch-folder">{entry.folderName}/</span>}
+                  </div>
+                  <div className="sum-batch-row-meta">
+                    {subj ? (
+                      <Mark ink={subj.ink} progress={1}>{subj.name}</Mark>
+                    ) : (
+                      <span className="faint">Sem matéria</span>
+                    )}
+                    <span className="num">
+                      {entry.topicIds.length} {entry.topicIds.length === 1 ? 'tópico ligado' : 'tópicos ligados'}
+                    </span>
+                    {entry.assetsCount > 0 && (
+                      <span className="num">
+                        {entry.assetsCount} {entry.assetsCount === 1 ? 'imagem' : 'imagens'}
+                      </span>
+                    )}
+                    {hasUnmatched && (
+                      <span className="sum-batch-warn-tag">
+                        {entry.unmatchedSubject && entry.unmatchedTopics.length > 0
+                          ? 'Matéria e tópicos pendentes'
+                          : entry.unmatchedSubject
+                            ? 'Matéria não encontrada'
+                            : `${entry.unmatchedTopics.length} ${entry.unmatchedTopics.length === 1 ? 'tópico não encontrado' : 'tópicos não encontrados'}`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="sum-batch-row-actions">
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => setExpanded((cur) => ({ ...cur, [entry.id]: !cur[entry.id] }))}
+                  >
+                    {isOpen ? 'Recolher' : 'Escolher tópicos'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => onOpenSummary(entry.id)}
+                  >
+                    Abrir
+                  </button>
+                </div>
+              </div>
+
+              {isOpen && (
+                <div className="sum-batch-row-body">
+                  {hasUnmatched && (
+                    <div className="sum-batch-missing">
+                      {entry.unmatchedSubject && (
+                        <div>Matéria do cabeçalho não encontrada: <strong>{entry.unmatchedSubject}</strong></div>
+                      )}
+                      {entry.unmatchedTopics.length > 0 && (
+                        <div>
+                          {entry.unmatchedTopics.length === 1 ? 'Tópico não encontrado' : 'Tópicos não encontrados'}:{' '}
+                          <strong>{entry.unmatchedTopics.join(', ')}</strong>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="sum-batch-subj-row">
+                    <label className="label" htmlFor={`bs-${entry.id}`} style={{ margin: 0 }}>Matéria</label>
+                    <select
+                      id={`bs-${entry.id}`}
+                      className="field"
+                      value={entry.subjectId || ''}
+                      onChange={(e) => handleSubjectPick(entry, e.target.value)}
+                    >
+                      <option value="">Sem matéria</option>
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                    {hasUnmatched && entry.subjectId && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        onClick={() => onDismissUnmatched(entry.id)}
+                      >
+                        Marcar resolvido
+                      </button>
+                    )}
+                  </div>
+
+                  {subj && subj.topics.length > 0 && (
+                    <TopicMultiSelect
+                      topics={subj.topics}
+                      selectedIds={entry.topicIds}
+                      onToggle={(tid) => toggleTopic(entry, tid)}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+

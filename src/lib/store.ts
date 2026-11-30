@@ -281,13 +281,50 @@ function restoreTimer(data: Data): { timer: Timer; sessions: Session[]; dirty: b
 }
 
 let saveTimer: any = null;
+let lastSaveErrorAt = 0;
+function notifySaveError() {
+  const now = Date.now();
+  if (now - lastSaveErrorAt < 60000) return;
+  lastSaveErrorAt = now;
+  useStore.getState().notify('Não consegui salvar seus dados. Verifique o espaço em disco.');
+}
+function runSave(data: Data) {
+  Promise.resolve(bridge.save(data))
+    .then((res) => {
+      if (!res || (typeof res === 'object' && !res.ok)) notifySaveError();
+    })
+    .catch(() => {
+      notifySaveError();
+    });
+}
 function persist(data: Data) {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => bridge.save(data), 350);
+  saveTimer = setTimeout(() => runSave(data), 350);
 }
 function persistNow(data: Data) {
   clearTimeout(saveTimer);
-  bridge.save(data);
+  runSave(data);
+}
+
+function mergeWithEmpty(d: Partial<Data>): Data {
+  const base = emptyData();
+  return {
+    ...base,
+    ...d,
+    subjects: Array.isArray(d.subjects) ? d.subjects : base.subjects,
+    tasks: Array.isArray(d.tasks) ? d.tasks : base.tasks,
+    shortcuts: Array.isArray(d.shortcuts) ? d.shortcuts : base.shortcuts,
+    sessions: Array.isArray(d.sessions) ? d.sessions : base.sessions,
+    stations: Array.isArray(d.stations) ? d.stations : base.stations,
+    pdfs: Array.isArray(d.pdfs) ? d.pdfs : base.pdfs,
+    openPdfIds: Array.isArray(d.openPdfIds) ? d.openPdfIds : base.openPdfIds,
+    playlists: Array.isArray(d.playlists) ? d.playlists : base.playlists,
+    essays: Array.isArray(d.essays) ? d.essays : base.essays,
+    essayThemes: Array.isArray(d.essayThemes) ? d.essayThemes : base.essayThemes,
+    questions: Array.isArray(d.questions) ? d.questions : base.questions,
+    summaries: Array.isArray(d.summaries) ? d.summaries : base.summaries,
+    settings: { ...defaultSettings, ...(d.settings && typeof d.settings === 'object' ? d.settings : {}) },
+  };
 }
 // Ao fechar: preserva o estado atual do pomodoro (sem zerar), garante o tempo já contado no histórico e grava de forma síncrona
 let lastUnloadFlush = 0;
@@ -421,7 +458,7 @@ export const useStore = create<State>((set, get) => {
     },
     startEmpty() { mut((d) => ({ ...d, welcomed: true })); },
     replaceData(d) {
-      const data = { ...emptyData(), ...d, timer: undefined, settings: { ...defaultSettings, ...(d.settings || {}) } };
+      const data = { ...mergeWithEmpty(d), timer: undefined };
       set({
         data,
         subjectId: data.subjects[0]?.id ?? null,
@@ -433,7 +470,7 @@ export const useStore = create<State>((set, get) => {
         summaryDraft: null,
         timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
-      persist(data);
+      persistNow(data);
     },
 
     /* edital */
@@ -567,8 +604,16 @@ export const useStore = create<State>((set, get) => {
     clearDone() { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => !t.done) })); },
 
     /* atalhos */
-    addShortcut(s) { mut((d) => ({ ...d, shortcuts: [...d.shortcuts, { id: uid(), ...s }] })); },
-    updateShortcut(id, patch) { mut((d) => ({ ...d, shortcuts: d.shortcuts.map((s) => (s.id === id ? { ...s, ...patch } : s)) })); },
+    addShortcut(s) {
+      const data = { ...get().data, shortcuts: [...get().data.shortcuts, { id: uid(), ...s }] };
+      set({ data });
+      persistNow(data);
+    },
+    updateShortcut(id, patch) {
+      const data = { ...get().data, shortcuts: get().data.shortcuts.map((s) => (s.id === id ? { ...s, ...patch } : s)) };
+      set({ data });
+      persistNow(data);
+    },
     removeShortcut(id) { mut((d) => ({ ...d, shortcuts: d.shortcuts.filter((s) => s.id !== id) })); },
     moveShortcut(from, to) {
       mut((d) => { const arr = [...d.shortcuts]; const [it] = arr.splice(from, 1); arr.splice(to, 0, it); return { ...d, shortcuts: arr }; });
@@ -755,6 +800,8 @@ export const useStore = create<State>((set, get) => {
       }));
     },
     removePdf(id) {
+      const curPdfs = get().data.pdfs || [];
+      const removed = curPdfs.find((x) => x.id === id);
       const list = [...(get().data.openPdfIds || [])];
       const idx = list.indexOf(id);
       const nextList = list.filter((x) => x !== id);
@@ -764,6 +811,10 @@ export const useStore = create<State>((set, get) => {
         openPdfIds: nextList,
         editalPdfId: d.editalPdfId === id ? undefined : d.editalPdfId,
       }));
+      if (removed?.path) {
+        const stillUsed = curPdfs.some((x) => x.id !== id && x.path.toLowerCase() === removed.path.toLowerCase());
+        if (!stillUsed) bridge.pdfNotesSet(removed.path, []).catch(() => {});
+      }
       if (get().pdfOpen === id) {
         const curSplit = get().pdfSplit;
         if (curSplit && curSplit !== id) set({ pdfOpen: curSplit, pdfSplit: null });

@@ -281,10 +281,27 @@ app.on('web-contents-created', (_e, contents) => {
     params.partition = WEB_PARTITION;
   });
   if (contents.getType() === 'webview') {
-    // Popups de autenticação (window.open) abrem como janela filha mantendo window.opener e a mesma sessão;
-    // demais links que abririam nova janela viram nova aba no Vértice.
+    // Popups de autenticação (window.open) abrem como janela filha apenas para o mesmo domínio ou logins conhecidos;
+    // os demais links abrem como nova aba no Vértice.
+    const ALLOWED_POPUP_DOMAINS = ['accounts.google.com', 'login.microsoftonline.com', 'tecconcursos.com.br'];
+    const matchDomain = (host, domain) => host === domain || host.endsWith('.' + domain);
+    const isAllowedPopup = (popupUrl, currentUrl) => {
+      try {
+        const popupHost = new URL(popupUrl).hostname.toLowerCase().replace(/\.$/, '');
+        if (ALLOWED_POPUP_DOMAINS.some((d) => matchDomain(popupHost, d))) return true;
+        if (currentUrl && /^https?:/i.test(currentUrl)) {
+          const curHost = new URL(currentUrl).hostname.toLowerCase().replace(/\.$/, '');
+          const normPopup = popupHost.replace(/^www\./, '');
+          const normCur = curHost.replace(/^www\./, '');
+          if (normPopup === normCur || normPopup.endsWith('.' + normCur) || normCur.endsWith('.' + normPopup)) {
+            return true;
+          }
+        }
+      } catch {}
+      return false;
+    };
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (disposition === 'new-window' && /^https?:/i.test(url)) {
+      if (disposition === 'new-window' && /^https?:/i.test(url) && isAllowedPopup(url, contents.getURL())) {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
@@ -369,24 +386,36 @@ ipcMain.handle('data:load', async () => {
   }
 });
 
-function writeDataFile(data) {
-  const dir = dataDir();
-  const target = dataFile();
-  const json = JSON.stringify(data);
+function atomicWrite(target, data) {
+  const dir = path.dirname(target);
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(tmp, json);
   try {
-    fs.renameSync(tmp, target);
-  } catch {
-    fs.writeFileSync(target, json);
+    fs.writeFileSync(tmp, data);
+    try {
+      fs.renameSync(tmp, target);
+    } catch (err) {
+      if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) throw err;
+      fs.writeFileSync(target, data);
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+  } catch (err) {
     try { fs.unlinkSync(tmp); } catch {}
+    throw err;
   }
 }
 
+function writeDataFile(data) {
+  atomicWrite(dataFile(), JSON.stringify(data));
+}
+
 ipcMain.handle('data:save', async (_e, data) => {
-  writeDataFile(data);
-  return true;
+  try {
+    writeDataFile(data);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e) };
+  }
 });
 
 ipcMain.on('data:saveSync', (e, data) => {
@@ -654,6 +683,108 @@ ipcMain.handle('summary:pickImport', async (_e, kind) => {
   };
 });
 
+const MAX_SUMMARY_BATCH_COUNT = 200;
+const MAX_SUMMARY_BATCH_BYTES = 150 * 1024 * 1024;
+const MAX_SUMMARY_BATCH_FILES = 600;
+
+function findAllMarkdownInDir(dir, rootDir, out, depth = 0) {
+  if (depth > 6 || out.length >= MAX_SUMMARY_BATCH_COUNT) return;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const e of entries) {
+    if (out.length >= MAX_SUMMARY_BATCH_COUNT) break;
+    if (e.name.startsWith('.') || e.name === '__MACOSX') continue;
+    const full = path.resolve(dir, e.name);
+    if (!full.startsWith(rootDir + path.sep)) continue;
+    if (e.isDirectory()) {
+      findAllMarkdownInDir(full, rootDir, out, depth + 1);
+    } else if (e.isFile() && /\.md$/i.test(e.name)) {
+      out.push(full);
+    }
+  }
+}
+
+function collectScopedSummaryImages(dir, baseDir, excludedDirs, out, stats, depth = 0) {
+  if (depth > 4 || stats.count >= MAX_SUMMARY_BATCH_FILES || stats.bytes >= MAX_SUMMARY_BATCH_BYTES) return;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (stats.count >= MAX_SUMMARY_BATCH_FILES || stats.bytes >= MAX_SUMMARY_BATCH_BYTES) break;
+    if (e.name.startsWith('.') || e.name === '__MACOSX') continue;
+    const full = path.resolve(dir, e.name);
+    if (!full.startsWith(baseDir + path.sep)) continue;
+    if (e.isDirectory()) {
+      // Não invade subpastas que pertencem a (ou contêm) outro resumo
+      if (excludedDirs.has(full) || [...excludedDirs].some((ex) => ex.startsWith(full + path.sep))) continue;
+      collectScopedSummaryImages(full, baseDir, excludedDirs, out, stats, depth + 1);
+    } else if (e.isFile()) {
+      const ext = path.extname(e.name).toLowerCase();
+      const mime = SUMMARY_IMG_MIME[ext];
+      if (!mime) continue;
+      const stat = fs.statSync(full);
+      if (stat.size > MAX_SUMMARY_ASSET_BYTES || stats.bytes + stat.size > MAX_SUMMARY_BATCH_BYTES) continue;
+      const rel = path.relative(baseDir, full).replace(/\\/g, '/');
+      if (!rel || rel.startsWith('..')) continue;
+      const buf = fs.readFileSync(full);
+      stats.bytes += buf.length;
+      stats.count += 1;
+      out[rel] = `data:${mime};base64,${buf.toString('base64')}`;
+    }
+  }
+}
+
+ipcMain.handle('summary:pickImportBatch', async (_e, kind) => {
+  if (kind === 'folder') {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Importar vários resumos (pasta com subpastas)',
+      properties: ['openDirectory'],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const folder = path.resolve(r.filePaths[0]);
+    const found = [];
+    findAllMarkdownInDir(folder, folder, found);
+    if (!found.length) return { error: 'Nenhum arquivo .md encontrado nessa pasta ou nas subpastas.' };
+
+    // Ignora um README.md solto na raiz se houver outros .md nas subpastas
+    const hasSubfolderMd = found.some((p) => path.dirname(p) !== folder);
+    const mdFiles = hasSubfolderMd
+      ? found.filter((p) => !(path.dirname(p) === folder && /^readme\.md$/i.test(path.basename(p))))
+      : found;
+
+    const mdDirs = new Set(mdFiles.map((p) => path.dirname(p)));
+    const items = [];
+    const stats = { count: 0, bytes: 0 };
+
+    for (const mdPath of mdFiles) {
+      const mdDir = path.dirname(mdPath);
+      const excludedDirs = new Set([...mdDirs].filter((d) => d !== mdDir));
+      const map = {};
+      collectScopedSummaryImages(mdDir, mdDir, excludedDirs, map, stats);
+      const markdown = fs.readFileSync(mdPath, 'utf8');
+      const folderName = mdDir !== folder ? path.basename(mdDir) : undefined;
+      items.push({
+        fileName: path.basename(mdPath),
+        folderName,
+        markdown,
+        assets: Object.entries(map).map(([relPath, dataUrl]) => ({ relPath, dataUrl })),
+      });
+    }
+    return { kind: 'parsed', sourceName: path.basename(folder), items };
+  }
+
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Importar vários resumos (.zip com subpastas)',
+    properties: ['openFile'],
+    filters: [{ name: 'Arquivo compactado (.zip)', extensions: ['zip'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const p = path.resolve(r.filePaths[0]);
+  const stat = fs.statSync(p);
+  if (stat.size > MAX_SUMMARY_BATCH_BYTES) return { error: 'Arquivo .zip muito grande (limite de 150 MB).' };
+  return { kind: 'zip', fileName: path.basename(p), bytes: new Uint8Array(fs.readFileSync(p)) };
+});
+
 ipcMain.handle('summary:writeExport', async (_e, { defaultName, ext, bytes, text }) => {
   const isZip = ext === 'zip' && bytes;
   const r = await dialog.showSaveDialog(win, {
@@ -670,6 +801,24 @@ ipcMain.handle('summary:writeExport', async (_e, { defaultName, ext, bytes, text
 });
 
 /* ---------- Atalhos ---------- */
+function isSavedShortcutTarget(target) {
+  if (typeof target !== 'string' || !target.trim()) return false;
+  try {
+    if (!fs.existsSync(dataFile())) return false;
+    const saved = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
+    const list = Array.isArray(saved?.shortcuts) ? saved.shortcuts : [];
+    const norm = (v) => {
+      const s = String(v || '').trim();
+      if (!s) return '';
+      try { return path.resolve(s).toLowerCase(); } catch { return s.toLowerCase(); }
+    };
+    const want = norm(target);
+    return list.some((s) => s && s.kind !== 'site' && typeof s.target === 'string' && (s.target === target || norm(s.target) === want));
+  } catch {
+    return false;
+  }
+}
+
 ipcMain.handle('shortcut:open', async (_e, { kind, target }) => {
   try {
     if (kind === 'site') {
@@ -677,6 +826,9 @@ ipcMain.handle('shortcut:open', async (_e, { kind, target }) => {
       if (!/^https?:/i.test(u)) return { ok: false, error: 'Endereço inválido.' };
       await shell.openExternal(u);
       return { ok: true };
+    }
+    if (!isSavedShortcutTarget(target)) {
+      return { ok: false, error: 'Atalho não encontrado nos atalhos salvos.' };
     }
     const err = await shell.openPath(target);
     return err ? { ok: false, error: err } : { ok: true };
@@ -776,12 +928,15 @@ const notesDir = () => path.join(dataDir(), 'pdf-anotacoes');
 const backupDir = () => path.join(dataDir(), 'pdf-backups');
 const keyFor = (p) => crypto.createHash('sha1').update(path.resolve(p).toLowerCase()).digest('hex');
 
+const isPdfPath = (p) => typeof p === 'string' && /\.pdf$/i.test(p.trim());
+
 ipcMain.handle('pdf:pick', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Abrir PDF', properties: ['openFile', 'multiSelections'], filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (r.canceled) return [];
   return r.filePaths.map((p) => ({ path: p, name: path.basename(p).replace(/\.pdf$/i, '') }));
 });
 ipcMain.handle('pdf:read', async (_e, p) => {
+  if (!isPdfPath(p)) return { ok: false, error: 'Apenas arquivos .pdf são permitidos.' };
   try {
     const stat = fs.statSync(p);
     if (!stat.isFile()) return { ok: false, error: 'O caminho selecionado não é um arquivo PDF válido.' };
@@ -791,7 +946,7 @@ ipcMain.handle('pdf:read', async (_e, p) => {
     return { ok: false, error: e.code === 'ENOENT' ? 'Arquivo não encontrado. Ele pode ter sido movido ou apagado.' : String(e.message || e) };
   }
 });
-ipcMain.handle('pdf:exists', async (_e, p) => fs.existsSync(p));
+ipcMain.handle('pdf:exists', async (_e, p) => (isPdfPath(p) ? fs.existsSync(p) : false));
 ipcMain.handle('pdf:notes:get', async (_e, p) => {
   try { return JSON.parse(fs.readFileSync(path.join(notesDir(), keyFor(p) + '.json'), 'utf8')); } catch { return null; }
 });
@@ -799,41 +954,43 @@ ipcMain.handle('pdf:notes:set', async (_e, p, notes) => {
   fs.mkdirSync(notesDir(), { recursive: true });
   const f = path.join(notesDir(), keyFor(p) + '.json');
   if (!notes || !notes.length) { try { fs.unlinkSync(f); } catch {} return true; }
-  fs.writeFileSync(f + '.tmp', JSON.stringify(notes)); fs.renameSync(f + '.tmp', f);
+  atomicWrite(f, JSON.stringify(notes));
   return true;
 });
 ipcMain.on('pdf:notes:setSync', (e, p, notes) => {
   try {
     fs.mkdirSync(notesDir(), { recursive: true });
     const f = path.join(notesDir(), keyFor(p) + '.json');
-    if (!notes || !notes.length) { try { fs.unlinkSync(f); } catch {} } else fs.writeFileSync(f, JSON.stringify(notes));
+    if (!notes || !notes.length) { try { fs.unlinkSync(f); } catch {} } else atomicWrite(f, JSON.stringify(notes));
     e.returnValue = true;
   } catch { e.returnValue = false; }
 });
 // Grava o PDF anotado. mode 'overwrite' guarda antes uma cópia do original (mantém até 5 por arquivo).
 ipcMain.handle('pdf:save', async (_e, { path: p, data, mode }) => {
+  if (!isPdfPath(p)) return { ok: false, error: 'Apenas arquivos .pdf são permitidos.' };
   try {
     let target = p;
     if (mode === 'copy') {
       const r = await dialog.showSaveDialog(win, { title: 'Salvar cópia anotada', defaultPath: p.replace(/\.pdf$/i, '') + ' (anotado).pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
       target = r.filePath;
+      if (!isPdfPath(target)) return { ok: false, error: 'Apenas arquivos .pdf são permitidos.' };
     } else if (fs.existsSync(p)) {
-      const bdir = backupDir();
+      const bdir = path.join(backupDir(), keyFor(p));
       fs.mkdirSync(bdir, { recursive: true });
       const base = path.basename(p, path.extname(p));
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       fs.copyFileSync(p, path.join(bdir, `${base} ${stamp}.pdf`));
       try {
-        const prefix = base + ' ';
-        const old = fs.readdirSync(bdir).filter((f) => f.startsWith(prefix) && f.endsWith('.pdf')).sort();
+        const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const backupRe = new RegExp(`^${escapedBase} \\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}\\.pdf$`);
+        const old = fs.readdirSync(bdir).filter((f) => backupRe.test(f)).sort();
         for (const extra of old.slice(0, Math.max(0, old.length - 5))) {
           try { fs.unlinkSync(path.join(bdir, extra)); } catch {}
         }
       } catch {}
     }
-    fs.writeFileSync(target + '.tmp', Buffer.from(data));
-    fs.renameSync(target + '.tmp', target);
+    atomicWrite(target, Buffer.from(data));
     return { ok: true, path: target };
   } catch (e) {
     return { ok: false, error: e.code === 'EBUSY' || e.code === 'EPERM' ? 'O arquivo está aberto em outro programa. Feche-o e tente de novo.' : String(e.message || e) };

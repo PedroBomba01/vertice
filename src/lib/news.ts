@@ -159,8 +159,7 @@ export const useNews = create<NewsState>((set, get) => ({
     const { feeds } = get();
     const cur = feeds[region];
     const hasMeta = cur?.items?.some((i) => i.date || i.image);
-    const hasImages = cur?.items?.some((i) => !!i.image);
-    if (!force && cur && hasMeta && hasImages && Date.now() - cur.fetchedAt < 15 * 60000) {
+    if (!force && cur && hasMeta && Date.now() - cur.fetchedAt < 15 * 60000) {
       if (!quiet) set({ status: 'ok' });
       return;
     }
@@ -232,4 +231,4 @@ export const isNew = (s: NewsState, item: NewsItem) => {
   const keys = itemKeys(item);
   return !keys.some((k) => s.seen.has(k) || s.baseline.has(k));
 };
-export const unseenCount = (s: NewsState) => (s.feeds['']?.items || []).filter((i) => isNew(s, i)).length;
+export const unseenCount = (s: NewsState) => (s.feeds[s.region]?.items || []).filter((i) => isNew(s, i)).length;

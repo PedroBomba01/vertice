@@ -138,3 +138,33 @@ export const siteName = (url: string) => {
   const core = h.length > 2 && h[0].length <= 3 ? h[1] : h[0];
   return core.charAt(0).toUpperCase() + core.slice(1);
 };
+
+export function parseJsonFromAiResponse(raw: string): any | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {}
+  const codeBlock = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (codeBlock && codeBlock[1]) {
+    try {
+      return JSON.parse(codeBlock[1].trim());
+    } catch {}
+  }
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    } catch {}
+  }
+  const firstBracket = trimmed.indexOf('[');
+  const lastBracket = trimmed.lastIndexOf(']');
+  if (firstBracket >= 0 && lastBracket > firstBracket) {
+    try {
+      return JSON.parse(trimmed.slice(firstBracket, lastBracket + 1));
+    } catch {}
+  }
+  return null;
+}
+

@@ -49,5 +49,6 @@ contextBridge.exposeInMainWorld('vertice', {
   summaryDeleteAssets: (summaryId) => ipcRenderer.invoke('summary:deleteAssets', summaryId),
   summaryPickImages: () => ipcRenderer.invoke('summary:pickImages'),
   summaryPickImport: (kind) => ipcRenderer.invoke('summary:pickImport', kind),
+  summaryPickImportBatch: (kind) => ipcRenderer.invoke('summary:pickImportBatch', kind),
   summaryWriteExport: (payload) => ipcRenderer.invoke('summary:writeExport', payload),
 });
