@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, ExternalLink, FileText, Globe, Plus, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, ExternalLink, FileText, Globe, Maximize2, NotebookText, Plus, RotateCw, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { hostOf } from '../lib/util';
 import { AppIcon, useMenu } from '../components/ui';
 import { PdfReader } from './Pdfs';
+import { SummaryReader } from './Summaries';
 
 const NEW = 'vertice:new';
 const frames = new Map<string, any>();
@@ -19,10 +20,22 @@ export function openNewTab() {
 export default function Browser({ visible }: { visible: boolean }) {
   const { tabs, active, activate, close, patch } = useWeb();
   const webPdfId = useStore((s) => s.webPdfId);
+  const webSummaryId = useStore((s) => s.webSummaryId);
   const pdfsRaw = useStore((s) => s.data.pdfs);
-  const { openWebPdf, addPdfs } = useStore.getState();
+  const summariesRaw = useStore((s) => s.data.summaries);
+  const subjects = useStore((s) => s.data.subjects);
+  const { openWebPdf, openWebSummary, openSummary, addPdfs, go: goView } = useStore.getState();
+
   const pdfs = useMemo(() => [...(pdfsRaw || [])].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), [pdfsRaw]);
+  const summaries = useMemo(
+    () => [...(summariesRaw || [])].sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true })),
+    [summariesRaw],
+  );
   const webPdfDoc = pdfs.find((p) => p.id === webPdfId) || null;
+  const webSummary = !webPdfDoc ? (summaries.find((s) => s.id === webSummaryId) || null) : null;
+  const webSummarySubject = webSummary?.subjectId ? subjects.find((s) => s.id === webSummary.subjectId) : undefined;
+  const hasSide = Boolean(webPdfDoc || webSummary);
+
   const tab = tabs.find((t) => t.id === active && !t.closing) ?? null;
   const [address, setAddress] = useState('');
   const [paneFocus, setPaneFocus] = useState<'web' | 'pdf'>('web');
@@ -40,6 +53,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   const addrRef = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
   const pdfMenu = useMenu();
+  const sumMenu = useMenu();
 
   useEffect(() => { if (!editing.current) setAddress(tab && tab.current !== NEW ? tab.current : ''); }, [tab?.id, tab?.current]);
 
@@ -111,6 +125,26 @@ export default function Browser({ visible }: { visible: boolean }) {
     ]);
   };
 
+  const openSummaryMenu = (e: React.MouseEvent) => {
+    sumMenu.open(e, [
+      ...(webSummary ? [
+        { label: `Mover resumo para a ${pdfSide === 'right' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
+        { label: 'Abrir em tela cheia', icon: <Maximize2 />, onClick: () => { openSummary(webSummary.id); goView('resumos'); } },
+        { label: 'Fechar resumo lateral', icon: <X />, danger: true, onClick: () => openWebSummary(null) },
+        'sep' as const,
+      ] : []),
+      ...(summaries.length
+        ? summaries.slice(0, 18).map((s, idx) => ({
+            label: webSummary?.id === s.id ? `✓ ${idx + 1}. ${s.title}` : `${idx + 1}. ${s.title}`,
+            icon: <NotebookText />,
+            onClick: () => openWebSummary(s.id),
+          }))
+        : [
+            { label: 'Ir para Resumos', icon: <NotebookText />, onClick: () => goView('resumos') },
+          ]),
+    ]);
+  };
+
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const body = bodyRef.current;
@@ -163,6 +197,15 @@ export default function Browser({ visible }: { visible: boolean }) {
             spellCheck={false} aria-label="Endereço" />
         </form>
         <button
+          className={`web-pdf-btn${webSummary ? ' on' : ''}`}
+          onClick={openSummaryMenu}
+          title={webSummary ? `Resumo ao lado: ${webSummary.title}` : 'Abrir um resumo ao lado do navegador'}
+          aria-label="Resumo ao lado"
+        >
+          <NotebookText size={14} />
+          <span>{webSummary ? webSummary.title : 'Resumo ao lado'}</span>
+        </button>
+        <button
           className={`web-pdf-btn${webPdfDoc ? ' on' : ''}`}
           onClick={openPdfMenu}
           title={webPdfDoc ? `PDF ao lado: ${webPdfDoc.name}` : 'Abrir um PDF ao lado do navegador'}
@@ -176,8 +219,8 @@ export default function Browser({ visible }: { visible: boolean }) {
 
       <div
         ref={bodyRef}
-        className={`web-body${webPdfDoc ? ' with-pdf' : ''}${dragging ? ' dragging' : ''}${pdfSide === 'left' ? ' pdf-left' : ''}`}
-        style={webPdfDoc ? { gridTemplateColumns: `calc(${(splitRatio * 100).toFixed(2)}% - 3px) 6px minmax(0, 1fr)` } : undefined}
+        className={`web-body${hasSide ? ' with-pdf' : ''}${dragging ? ' dragging' : ''}${pdfSide === 'left' ? ' pdf-left' : ''}`}
+        style={hasSide ? { gridTemplateColumns: `calc(${(splitRatio * 100).toFixed(2)}% - 3px) 6px minmax(0, 1fr)` } : undefined}
       >
         <div className="web-stage" onMouseDown={() => setPaneFocus('web')}>
           {tabs.filter((t) => !t.closing).map((t) => (t.current === NEW && t.url === NEW
@@ -185,31 +228,44 @@ export default function Browser({ visible }: { visible: boolean }) {
             : <Frame key={t.id + t.url} tab={t} active={t.id === active} />))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
         </div>
-        {webPdfDoc && (
+        {hasSide && (
           <>
             <div
               className="split-resizer"
               role="separator"
               aria-orientation="vertical"
-              aria-label="Ajustar largura entre navegador e PDF"
+              aria-label="Ajustar largura entre navegador e documento lateral"
               onMouseDown={startResize}
             />
             <div className="web-pdf-pane" onMouseDown={() => setPaneFocus('pdf')}>
-              <PdfReader
-                key={webPdfDoc.id}
-                doc={webPdfDoc}
-                side={pdfSide}
-                isSplit
-                inBrowser
-                isFocused={visible && paneFocus === 'pdf'}
-                onFocus={() => setPaneFocus('pdf')}
-                onCloseSplit={() => openWebPdf(null)}
-              />
+              {webPdfDoc ? (
+                <PdfReader
+                  key={webPdfDoc.id}
+                  doc={webPdfDoc}
+                  side={pdfSide}
+                  isSplit
+                  inBrowser
+                  isFocused={visible && paneFocus === 'pdf'}
+                  onFocus={() => setPaneFocus('pdf')}
+                  onCloseSplit={() => openWebPdf(null)}
+                />
+              ) : webSummary ? (
+                <SummaryReader
+                  key={webSummary.id}
+                  summary={webSummary}
+                  subject={webSummarySubject}
+                  subjects={subjects}
+                  inBrowser
+                  isFocused={visible && paneFocus === 'pdf'}
+                  onCloseSplit={() => openWebSummary(null)}
+                />
+              ) : null}
             </div>
           </>
         )}
       </div>
       {pdfMenu.node}
+      {sumMenu.node}
     </div>
   );
 }

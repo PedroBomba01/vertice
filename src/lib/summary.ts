@@ -1,6 +1,7 @@
-import { Marked, type Tokens } from 'marked';
+import { Marked, type Token, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
-import type { Subject, Summary, SummarySource, SummaryStatus, Topic } from './types';
+import type { Subject, Summary, SummaryHighlight, SummarySource, SummaryStatus, Topic } from './types';
+import { uid } from './util';
 
 export const SUMMARY_SOURCES: { id: SummarySource; label: string }[] = [
   { id: 'claude', label: 'Claude' },
@@ -306,7 +307,7 @@ const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif|svg\+
 const SAFE_HTTP_RE = /^https?:\/\//i;
 const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:|#)/i;
 
-function resolveAssetUrl(href: string, assets: Record<string, string>): string | null {
+export function resolveAssetUrl(href: string, assets: Record<string, string>): string | null {
   const clean = (href || '').trim();
   if (!clean) return null;
   if (SAFE_DATA_IMAGE_RE.test(clean) || clean.startsWith('blob:') || SAFE_HTTP_RE.test(clean)) {
@@ -441,7 +442,650 @@ export function buildSummaryExportMarkdown(
     lines.push(`topicos: [${names.join(', ')}]`);
   }
   lines.push(`fonte: ${summarySourceLabel(summary.source, summary.sourceLabel)}`);
-  if (summary.updatedLawAt) lines.push(`atualizado_em: ${summary.updatedLawAt}`);
   lines.push('---', '');
   return lines.join('\n') + summary.content;
 }
+
+/* ==================== Notion-like Blocks & Inline Markdown ==================== */
+
+export interface SummaryListItem {
+  id: string;
+  text: string;
+  indent: number;
+  ordered: boolean;
+}
+
+export type SummaryBlock =
+  | { id: string; type: 'heading'; depth: 1 | 2 | 3 | 4; text: string }
+  | { id: string; type: 'paragraph'; text: string }
+  | { id: string; type: 'list'; items: SummaryListItem[] }
+  | { id: string; type: 'blockquote'; text: string }
+  | { id: string; type: 'table'; headers: string[]; align: ('left' | 'center' | 'right' | null)[]; rows: string[][] }
+  | { id: string; type: 'code'; lang: string; code: string }
+  | { id: string; type: 'image'; alt: string; src: string; title?: string }
+  | { id: string; type: 'hr' }
+  | { id: string; type: 'raw'; raw: string };
+
+const inlineMd = new Marked({ gfm: true, breaks: true });
+inlineMd.use({
+  renderer: {
+    link(this: any, token: Tokens.Link) {
+      const href = (token.href || '').trim();
+      const inner = this.parser.parseInline(token.tokens);
+      if (!SAFE_HREF_RE.test(href)) return inner;
+      const title = token.title ? ` title="${escapeAttr(token.title)}"` : '';
+      const isHash = href.startsWith('#');
+      return isHash
+        ? `<a href="${escapeAttr(href)}"${title}>${inner}</a>`
+        : `<a href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer"${title}>${inner}</a>`;
+    },
+  },
+});
+
+export function renderInlineMarkdown(text: string): string {
+  if (!text) return '';
+  const raw = inlineMd.parseInline(text) as string;
+  return DOMPurify.sanitize(raw, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['svg', 'math', 'script', 'iframe', 'object', 'embed', 'style', 'form', 'input', 'textarea', 'button', 'select', 'meta', 'link', 'base'],
+    FORBID_ATTR: ['style', 'onerror', 'onload', 'onclick', 'onmouseover', 'srcdoc'],
+    ADD_ATTR: ['target', 'rel'],
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|#|blob:|data:image\/(?:png|jpeg|jpg|webp|gif|bmp|avif|svg\+xml);base64,)/i,
+  });
+}
+
+function flattenListTokens(list: Tokens.List, indent: number, out: SummaryListItem[]) {
+  for (const item of list.items) {
+    const textParts: string[] = [];
+    const nestedLists: Tokens.List[] = [];
+    for (const child of item.tokens || []) {
+      if (child.type === 'list') {
+        nestedLists.push(child as Tokens.List);
+      } else if (child.type === 'text' || child.type === 'paragraph') {
+        textParts.push((child as any).text || '');
+      } else if (child.type !== 'space') {
+        textParts.push((child as any).raw?.trim() || '');
+      }
+    }
+    const text = textParts.join('\n').trim() || item.text.split(/\r?\n/)[0]?.trim() || '';
+    out.push({ id: uid(), text, indent, ordered: Boolean(list.ordered) });
+    for (const nl of nestedLists) {
+      flattenListTokens(nl, indent + 1, out);
+    }
+  }
+}
+
+export function parseMarkdownBlocks(markdown: string): SummaryBlock[] {
+  const src = (markdown || '').replace(/\r\n/g, '\n');
+  if (!src.trim()) return [];
+  const lexer = new Marked({ gfm: true, breaks: false });
+  const tokens = lexer.lexer(src);
+  const blocks: SummaryBlock[] = [];
+
+  for (const tok of tokens as Token[]) {
+    if (tok.type === 'space') continue;
+    if (tok.type === 'heading') {
+      const h = tok as Tokens.Heading;
+      const depth = Math.max(1, Math.min(4, h.depth)) as 1 | 2 | 3 | 4;
+      blocks.push({ id: uid(), type: 'heading', depth, text: h.text.trim() });
+      continue;
+    }
+    if (tok.type === 'paragraph') {
+      const p = tok as Tokens.Paragraph;
+      if (p.tokens?.length === 1 && p.tokens[0].type === 'image') {
+        const img = p.tokens[0] as Tokens.Image;
+        blocks.push({
+          id: uid(),
+          type: 'image',
+          alt: img.text || '',
+          src: img.href || '',
+          title: img.title || undefined,
+        });
+      } else {
+        blocks.push({ id: uid(), type: 'paragraph', text: p.text });
+      }
+      continue;
+    }
+    if (tok.type === 'list') {
+      const items: SummaryListItem[] = [];
+      flattenListTokens(tok as Tokens.List, 0, items);
+      if (items.length) blocks.push({ id: uid(), type: 'list', items });
+      continue;
+    }
+    if (tok.type === 'blockquote') {
+      const bq = tok as Tokens.Blockquote;
+      const clean = bq.raw
+        .split('\n')
+        .map((line) => line.replace(/^\s*>\s?/, ''))
+        .join('\n')
+        .trim();
+      blocks.push({ id: uid(), type: 'blockquote', text: clean || bq.text.trim() });
+      continue;
+    }
+    if (tok.type === 'table') {
+      const tb = tok as Tokens.Table;
+      blocks.push({
+        id: uid(),
+        type: 'table',
+        headers: tb.header.map((c) => c.text.trim()),
+        align: tb.align.map((a) => (a === 'left' || a === 'center' || a === 'right' ? a : null)),
+        rows: tb.rows.map((r) => r.map((c) => c.text.trim())),
+      });
+      continue;
+    }
+    if (tok.type === 'code') {
+      const c = tok as Tokens.Code;
+      blocks.push({ id: uid(), type: 'code', lang: c.lang || '', code: c.text });
+      continue;
+    }
+    if (tok.type === 'hr') {
+      blocks.push({ id: uid(), type: 'hr' });
+      continue;
+    }
+    if (tok.raw?.trim()) {
+      blocks.push({ id: uid(), type: 'raw', raw: tok.raw.trim() });
+    }
+  }
+  return blocks;
+}
+
+function escapeTableCell(s: string): string {
+  return (s || '').replace(/\r?\n/g, ' ').replace(/(?<!\\)\|/g, '\\|').trim();
+}
+
+export function blocksToMarkdown(blocks: SummaryBlock[]): string {
+  const parts: string[] = [];
+  for (const b of blocks) {
+    switch (b.type) {
+      case 'heading':
+        parts.push(`${'#'.repeat(b.depth)} ${b.text.trim()}`);
+        break;
+      case 'paragraph':
+        if (b.text.trim()) parts.push(b.text.trim());
+        break;
+      case 'blockquote': {
+        const lines = b.text.split('\n').map((l) => (l.trim() ? `> ${l}` : '>'));
+        parts.push(lines.join('\n'));
+        break;
+      }
+      case 'list': {
+        const counters = new Map<number, number>();
+        const lines: string[] = [];
+        for (const it of b.items) {
+          for (const k of [...counters.keys()]) {
+            if (k > it.indent) counters.delete(k);
+          }
+          const pad = '   '.repeat(it.indent);
+          if (it.ordered) {
+            const n = (counters.get(it.indent) || 0) + 1;
+            counters.set(it.indent, n);
+            lines.push(`${pad}${n}. ${it.text}`);
+          } else {
+            counters.delete(it.indent);
+            lines.push(`${pad}- ${it.text}`);
+          }
+        }
+        if (lines.length) parts.push(lines.join('\n'));
+        break;
+      }
+      case 'table': {
+        const cols = Math.max(1, b.headers.length);
+        const hdr = Array.from({ length: cols }, (_, i) => escapeTableCell(b.headers[i] || '')).join(' | ');
+        const sep = Array.from({ length: cols }, (_, i) => {
+          const a = b.align[i];
+          if (a === 'center') return ':---:';
+          if (a === 'right') return '---:';
+          if (a === 'left') return ':---';
+          return '---';
+        }).join(' | ');
+        const rows = b.rows.map(
+          (r) => `| ${Array.from({ length: cols }, (_, i) => escapeTableCell(r[i] || '')).join(' | ')} |`,
+        );
+        parts.push([`| ${hdr} |`, `| ${sep} |`, ...rows].join('\n'));
+        break;
+      }
+      case 'code':
+        parts.push(`\`\`\`${b.lang || ''}\n${b.code}\n\`\`\``);
+        break;
+      case 'image':
+        parts.push(`![${b.alt}](${b.src}${b.title ? ` "${b.title}"` : ''})`);
+        break;
+      case 'hr':
+        parts.push('---');
+        break;
+      case 'raw':
+        if (b.raw.trim()) parts.push(b.raw.trim());
+        break;
+    }
+  }
+  return parts.join('\n\n') + (parts.length ? '\n' : '');
+}
+
+export function buildTocFromBlocks(blocks: SummaryBlock[]): { toc: TocHeading[]; headingIds: Record<string, string> } {
+  const toc: TocHeading[] = [];
+  const headingIds: Record<string, string> = {};
+  const usedIds = new Map<string, number>();
+
+  const makeId = (text: string) => {
+    const base =
+      'sec-' +
+      (text
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'secao');
+    const n = usedIds.get(base) ?? 0;
+    usedIds.set(base, n + 1);
+    return n === 0 ? base : `${base}-${n + 1}`;
+  };
+
+  for (const b of blocks) {
+    if (b.type !== 'heading') continue;
+    const plain = b.text.replace(/[*_`~[\]()]/g, '').trim();
+    const id = makeId(plain);
+    headingIds[b.id] = id;
+    if (b.depth <= 3 && plain) {
+      toc.push({ id, level: b.depth, text: plain });
+    }
+  }
+  return { toc, headingIds };
+}
+
+export function htmlToInlineMarkdown(root: HTMLElement): string {
+  const walk = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.textContent || '').replace(/\u00A0/g, ' ');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'BR') return '\n';
+    const inner = [...el.childNodes].map(walk).join('');
+    if (tag === 'STRONG' || tag === 'B') {
+      if (!inner.trim()) return inner;
+      const lead = inner.match(/^\s*/)?.[0] || '';
+      const trail = inner.match(/\s*$/)?.[0] || '';
+      return `${lead}**${inner.trim()}**${trail}`;
+    }
+    if (tag === 'EM' || tag === 'I') {
+      if (!inner.trim()) return inner;
+      const lead = inner.match(/^\s*/)?.[0] || '';
+      const trail = inner.match(/\s*$/)?.[0] || '';
+      return `${lead}*${inner.trim()}*${trail}`;
+    }
+    if (tag === 'CODE') {
+      if (!inner) return '';
+      return `\`${inner.replace(/`/g, '')}\``;
+    }
+    if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') {
+      if (!inner.trim()) return inner;
+      return `~~${inner.trim()}~~`;
+    }
+    if (tag === 'A') {
+      const href = el.getAttribute('href') || '';
+      return href && inner.trim() ? `[${inner.trim()}](${href})` : inner;
+    }
+    if (tag === 'DIV' || tag === 'P') {
+      return `\n${inner}`;
+    }
+    return inner;
+  };
+  return [...root.childNodes]
+    .map(walk)
+    .join('')
+    .replace(/^\n+/, '')
+    .replace(/\n+$/, '');
+}
+
+/* ==================== Summary Highlights Anchoring & Rendering ==================== */
+
+function stripHtmlPlainText(html: string): string {
+  if (!html) return '';
+  if (typeof document === 'undefined') return html.replace(/<[^>]+>/g, '');
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  return d.textContent || '';
+}
+
+function commonSuffixLen(a: string, b: string): number {
+  let i = a.length - 1;
+  let j = b.length - 1;
+  let n = 0;
+  while (i >= 0 && j >= 0 && a[i] === b[j]) {
+    n++;
+    i--;
+    j--;
+  }
+  return n;
+}
+
+function commonPrefixLen(a: string, b: string): number {
+  let i = 0;
+  const max = Math.min(a.length, b.length);
+  while (i < max && a[i] === b[i]) i++;
+  return i;
+}
+
+function findHighlightSpan(docText: string, hl: SummaryHighlight): { start: number; end: number } | null {
+  const needle = hl.text;
+  if (!needle) return null;
+
+  // 1. Posição exata gravada
+  if (
+    typeof hl.startOffset === 'number' &&
+    hl.startOffset >= 0 &&
+    docText.slice(hl.startOffset, hl.startOffset + needle.length) === needle
+  ) {
+    return { start: hl.startOffset, end: hl.startOffset + needle.length };
+  }
+
+  // 2. Todas as ocorrências exatas, desempate por prefixo/sufixo e proximidade
+  const hits: number[] = [];
+  let pos = 0;
+  while (pos <= docText.length - needle.length) {
+    const idx = docText.indexOf(needle, pos);
+    if (idx < 0) break;
+    hits.push(idx);
+    pos = idx + 1;
+  }
+  if (hits.length === 1) {
+    return { start: hits[0], end: hits[0] + needle.length };
+  }
+  if (hits.length > 1) {
+    let best = hits[0];
+    let bestScore = -Infinity;
+    for (const idx of hits) {
+      const before = docText.slice(Math.max(0, idx - 40), idx);
+      const after = docText.slice(idx + needle.length, Math.min(docText.length, idx + needle.length + 40));
+      let score = 0;
+      if (hl.prefix) score += commonSuffixLen(before, hl.prefix) * 3;
+      if (hl.suffix) score += commonPrefixLen(after, hl.suffix) * 3;
+      if (typeof hl.startOffset === 'number') {
+        score -= Math.min(100, Math.abs(idx - hl.startOffset) / 20);
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = idx;
+      }
+    }
+    return { start: best, end: best + needle.length };
+  }
+
+  // 3. Fallback tolerante a espaços/quebras de linha (útil quando seleção cruza blocos)
+  const normChars: string[] = [];
+  const normToOrig: number[] = [];
+  let inWs = false;
+  for (let i = 0; i < docText.length; i++) {
+    const ch = docText[i];
+    if (/\s/.test(ch)) {
+      if (!inWs) {
+        normChars.push(' ');
+        normToOrig.push(i);
+        inWs = true;
+      }
+    } else {
+      normChars.push(ch);
+      normToOrig.push(i);
+      inWs = false;
+    }
+  }
+  const normDoc = normChars.join('');
+  const normNeedle = needle.replace(/\s+/g, ' ').trim();
+  if (!normNeedle) return null;
+  const nIdx = normDoc.indexOf(normNeedle);
+  if (nIdx >= 0) {
+    const start = normToOrig[nIdx];
+    const lastCharIdx = nIdx + normNeedle.length - 1;
+    const end = (normToOrig[lastCharIdx] ?? start) + 1;
+    return { start, end };
+  }
+
+  return null;
+}
+
+interface LocalSpan {
+  start: number;
+  end: number;
+  id: string;
+  color: string;
+}
+
+function wrapHtmlRanges(html: string, spans: LocalSpan[]): string {
+  if (!spans.length || !html || typeof document === 'undefined') return html;
+  const container = document.createElement('div');
+  container.innerHTML = html;
+
+  // Coleta text nodes em ordem de leitura
+  const textNodes: { node: Text; start: number; end: number }[] = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let offset = 0;
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    const t = cur as Text;
+    const len = t.data.length;
+    if (len > 0) {
+      textNodes.push({ node: t, start: offset, end: offset + len });
+      offset += len;
+    }
+  }
+  if (!textNodes.length) return html;
+
+  // Resolve sobreposições mantendo marcações mais recentes por cima sem aninhar <mark>
+  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const nonOverlapping: LocalSpan[] = [];
+  for (const sp of sorted) {
+    const prev = nonOverlapping[nonOverlapping.length - 1];
+    if (!prev || sp.start >= prev.end) {
+      nonOverlapping.push({ ...sp });
+    } else if (sp.end > prev.end) {
+      nonOverlapping.push({ ...sp, start: prev.end });
+    }
+  }
+
+  // Aplica de trás para frente para não invalidar offsets dos text nodes
+  for (let i = textNodes.length - 1; i >= 0; i--) {
+    const tn = textNodes[i];
+    const overlapping = nonOverlapping.filter((s) => s.start < tn.end && s.end > tn.start);
+    if (!overlapping.length) continue;
+
+    const raw = tn.node.data;
+    const frag = document.createDocumentFragment();
+    let cursor = 0;
+    for (const sp of overlapping) {
+      const s = Math.max(0, sp.start - tn.start);
+      const e = Math.min(raw.length, sp.end - tn.start);
+      if (s > cursor) {
+        frag.appendChild(document.createTextNode(raw.slice(cursor, s)));
+      }
+      if (e > s) {
+        const mark = document.createElement('mark');
+        mark.className = 'sum-hl';
+        mark.dataset.hlId = sp.id;
+        mark.dataset.hlColor = sp.color;
+        mark.style.setProperty('--hl', sp.color);
+        mark.textContent = raw.slice(s, e);
+        frag.appendChild(mark);
+      }
+      cursor = Math.max(cursor, e);
+    }
+    if (cursor < raw.length) {
+      frag.appendChild(document.createTextNode(raw.slice(cursor)));
+    }
+    tn.node.parentNode?.replaceChild(frag, tn.node);
+  }
+
+  return container.innerHTML;
+}
+
+export interface HighlightSegmentInput {
+  key: string;
+  html: string;
+}
+
+/**
+ * Aplica todas as marcações salvas sobre os segmentos HTML renderizados dos blocos do resumo,
+ * inclusive marcações que atravessam tags inline (negrito/itálico) ou múltiplos blocos.
+ */
+export function applyHighlightsToSegments(
+  segments: HighlightSegmentInput[],
+  highlights: SummaryHighlight[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!highlights.length) {
+    for (const s of segments) out[s.key] = s.html;
+    return out;
+  }
+
+  const meta: { key: string; html: string; start: number; end: number }[] = [];
+  const textParts: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const plain = stripHtmlPlainText(seg.html);
+    const start = cursor;
+    const end = start + plain.length;
+    meta.push({ key: seg.key, html: seg.html, start, end });
+    textParts.push(plain);
+    cursor = end + 1; // separador '\n'
+  }
+  const docText = textParts.join('\n');
+
+  const spansByKey = new Map<string, LocalSpan[]>();
+  for (const hl of highlights) {
+    const span = findHighlightSpan(docText, hl);
+    if (!span || span.end <= span.start) continue;
+    for (const seg of meta) {
+      if (span.end <= seg.start || span.start >= seg.end) continue;
+      const localStart = Math.max(0, span.start - seg.start);
+      const localEnd = Math.min(seg.end - seg.start, span.end - seg.start);
+      if (localEnd <= localStart) continue;
+      const list = spansByKey.get(seg.key) || [];
+      list.push({ start: localStart, end: localEnd, id: hl.id, color: hl.color });
+      spansByKey.set(seg.key, list);
+    }
+  }
+
+  for (const seg of meta) {
+    const spans = spansByKey.get(seg.key);
+    out[seg.key] = spans?.length ? wrapHtmlRanges(seg.html, spans) : seg.html;
+  }
+  return out;
+}
+
+/**
+ * Extrai uma SummaryHighlight ancorada a partir de uma seleção (Range) dentro do container de blocos (.sum-blocks).
+ */
+export function extractSelectionHighlight(
+  container: HTMLElement,
+  range: Range,
+  color: string,
+): SummaryHighlight | null {
+  const segEls = [...container.querySelectorAll<HTMLElement>('[data-hl-seg]')];
+  if (!segEls.length) return null;
+
+  let docText = '';
+  let selStart = -1;
+  let selEnd = -1;
+  let firstMatchedEl: HTMLElement | null = null;
+
+  const getOffsetInEl = (el: HTMLElement, targetNode: Node, targetOffset: number): number | null => {
+    if (!el.contains(targetNode)) return null;
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      r.setEnd(targetNode, targetOffset);
+      return r.toString().length;
+    } catch {
+      return null;
+    }
+  };
+
+  for (let i = 0; i < segEls.length; i++) {
+    const el = segEls[i];
+    const segStart = docText.length;
+    const segText = el.textContent || '';
+    const segEnd = segStart + segText.length;
+
+    if (selStart === -1) {
+      const sOff = getOffsetInEl(el, range.startContainer, range.startOffset);
+      if (sOff !== null) {
+        selStart = segStart + sOff;
+        firstMatchedEl = el;
+      } else {
+        try {
+          if (range.intersectsNode(el)) {
+            selStart = segStart;
+            firstMatchedEl = el;
+          }
+        } catch {}
+      }
+    }
+
+    if (selStart !== -1) {
+      const eOff = getOffsetInEl(el, range.endContainer, range.endOffset);
+      if (eOff !== null) {
+        selEnd = segStart + eOff;
+      } else {
+        try {
+          if (range.intersectsNode(el)) {
+            selEnd = segEnd;
+          }
+        } catch {}
+      }
+    }
+
+    docText += segText + (i < segEls.length - 1 ? '\n' : '');
+  }
+
+  if (selStart < 0 || selEnd <= selStart) {
+    const fallback = range.toString().trim();
+    if (!fallback) return null;
+    const idx = docText.indexOf(fallback);
+    if (idx < 0) {
+      return { id: uid(), text: fallback, color, createdAt: Date.now() };
+    }
+    selStart = idx;
+    selEnd = idx + fallback.length;
+  }
+
+  // Ajusta espaços nas bordas
+  let raw = docText.slice(selStart, selEnd);
+  const leadTrim = raw.length - raw.trimStart().length;
+  const trailTrim = raw.length - raw.trimEnd().length;
+  selStart += leadTrim;
+  selEnd -= trailTrim;
+  raw = docText.slice(selStart, selEnd);
+  if (!raw.trim()) return null;
+
+  const prefix = docText.slice(Math.max(0, selStart - 36), selStart);
+  const suffix = docText.slice(selEnd, Math.min(docText.length, selEnd + 36));
+
+  // Encontra o título (h1/h2/h3) mais próximo acima da seleção
+  let headingId: string | undefined;
+  let headingText: string | undefined;
+  const headings = [...container.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id]')];
+  const refNode = firstMatchedEl || (range.startContainer.nodeType === 1 ? (range.startContainer as Element) : range.startContainer.parentElement);
+  if (refNode && headings.length) {
+    for (const h of headings) {
+      if (h === refNode || h.contains(refNode) || (h.compareDocumentPosition(refNode) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        headingId = h.id;
+        headingText = (h.textContent || '').trim();
+      }
+    }
+  }
+
+  return {
+    id: uid(),
+    text: raw,
+    color,
+    prefix: prefix || undefined,
+    suffix: suffix || undefined,
+    startOffset: selStart,
+    headingId,
+    headingText,
+    createdAt: Date.now(),
+  };
+}
+

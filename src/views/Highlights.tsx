@@ -1,38 +1,64 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, NotebookText, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, extractHighlightText, loadPdf, type Note } from '../lib/pdf';
 import { useWeb, normalizeUrl } from '../lib/web';
 import { ask } from '../lib/confirm';
-import type { PdfDoc, Subject, Topic } from '../lib/types';
+import type { PdfDoc, Subject, Summary, SummaryHighlight, Topic } from '../lib/types';
 import { Empty, Mark, inkVar } from '../components/ui';
 
 type HlNote = Extract<Note, { type: 'hl' }>;
 
-interface HighlightEntry {
-  key: string;
-  pdf: PdfDoc;
-  note: HlNote;
-  subjectId: string | null;
-  topicId: string | null;
-  excerptLabel?: string;
-}
+type HighlightEntry =
+  | {
+      kind: 'pdf';
+      key: string;
+      pdf: PdfDoc;
+      note: HlNote;
+      subjectId: string | null;
+      topicId: string | null;
+      excerptLabel?: string;
+      text: string;
+      color: string;
+      docKey: string;
+      docTitle: string;
+      sortOrder: number;
+    }
+  | {
+      kind: 'summary';
+      key: string;
+      summary: Summary;
+      hl: SummaryHighlight;
+      subjectId: string | null;
+      topicId: string | null;
+      text: string;
+      color: string;
+      docKey: string;
+      docTitle: string;
+      sortOrder: number;
+    };
 
 const UNLINKED_SUBJ = '__none__';
 const GENERAL_TOPIC = '__general__';
 
+function googleSearchUrl(text: string): string {
+  return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
+}
+
 export default function Highlights() {
   const subjects = useStore((s) => s.data.subjects);
   const pdfs = useStore((s) => s.data.pdfs) || [];
-  const { openPdf, openWebPdf, updatePdf, go, notify } = useStore.getState();
+  const summaries = useStore((s) => s.data.summaries) || [];
+  const { openPdf, openWebPdf, updatePdf, openSummary, openWebSummary, updateSummary, go, notify } = useStore.getState();
 
   const [notesByPdf, setNotesByPdf] = useState<Record<string, Note[]>>({});
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
   const [q, setQ] = useState('');
+  const [sourceKind, setSourceKind] = useState<'all' | 'pdf' | 'summary'>('all');
   const [subjectFilter, setSubjectFilter] = useState('all');
-  const [pdfFilter, setPdfFilter] = useState('all');
+  const [docFilter, setDocFilter] = useState('all');
   const [colorFilter, setColorFilter] = useState('all');
   const [reloadSeq, setReloadSeq] = useState(0);
 
@@ -55,7 +81,6 @@ export default function Highlights() {
       setNotesByPdf(map);
       setLoading(false);
 
-      // Identifica PDFs com highlights sem texto salvo e extrai o trecho direto do arquivo
       const needingExtract = pdfs.filter((p) =>
         (map[p.id] || []).some((n) => n.type === 'hl' && !n.text),
       );
@@ -103,63 +128,113 @@ export default function Highlights() {
 
   const entries = useMemo<HighlightEntry[]>(() => {
     const out: HighlightEntry[] = [];
+
     for (const pdf of pdfs) {
       const list = notesByPdf[pdf.id] || [];
       for (const n of list) {
         if (n.type !== 'hl') continue;
-        // Se a página estiver dentro de algum trecho vinculado a assunto, usa a disciplina/assunto desse trecho
         const matchExcerpt = (pdf.excerpts || []).find(
           (ex) => n.page >= ex.startPage && n.page <= (ex.endPage ?? ex.startPage),
         );
         const subjectId = matchExcerpt?.subjectId || pdf.subjectId || null;
         const topicId = matchExcerpt?.topicId || (subjectId === pdf.subjectId ? pdf.topicId || null : null);
         out.push({
-          key: `${pdf.id}:${n.id}`,
+          kind: 'pdf',
+          key: `pdf:${pdf.id}:${n.id}`,
           pdf,
           note: n,
           subjectId,
           topicId,
           excerptLabel: matchExcerpt?.label,
+          text: n.text?.trim() || '',
+          color: n.color,
+          docKey: `pdf:${pdf.id}`,
+          docTitle: pdf.name,
+          sortOrder: n.page,
         });
       }
     }
-    out.sort((a, b) => a.pdf.name.localeCompare(b.pdf.name, 'pt-BR') || a.note.page - b.note.page);
+
+    for (const sum of summaries) {
+      const list = sum.highlights || [];
+      for (const hl of list) {
+        const subjectId = sum.subjectId || null;
+        const topicId = sum.topicIds[0] || null;
+        out.push({
+          kind: 'summary',
+          key: `sum:${sum.id}:${hl.id}`,
+          summary: sum,
+          hl,
+          subjectId,
+          topicId,
+          text: hl.text.trim(),
+          color: hl.color,
+          docKey: `sum:${sum.id}`,
+          docTitle: sum.title,
+          sortOrder: hl.startOffset ?? hl.createdAt,
+        });
+      }
+    }
+
+    out.sort((a, b) => a.docTitle.localeCompare(b.docTitle, 'pt-BR', { sensitivity: 'base', numeric: true }) || a.sortOrder - b.sortOrder);
     return out;
-  }, [pdfs, notesByPdf]);
+  }, [pdfs, notesByPdf, summaries]);
 
   const subjectIdSet = useMemo(() => new Set(subjects.map((s) => s.id)), [subjects]);
 
-  const pdfsWithHighlights = useMemo(() => {
-    const ids = new Set(
-      entries
-        .filter((e) => {
-          if (subjectFilter === 'all') return true;
-          const sid = e.subjectId && subjectIdSet.has(e.subjectId) ? e.subjectId : UNLINKED_SUBJ;
-          return sid === subjectFilter;
-        })
-        .map((e) => e.pdf.id),
-    );
-    return pdfs.filter((p) => ids.has(p.id));
-  }, [entries, pdfs, subjectFilter, subjectIdSet]);
+  const kindCounts = useMemo(() => {
+    let pdf = 0;
+    let summary = 0;
+    for (const e of entries) {
+      if (e.kind === 'pdf') pdf++;
+      else summary++;
+    }
+    return { all: entries.length, pdf, summary };
+  }, [entries]);
+
+  const docsWithHighlights = useMemo(() => {
+    const filteredForDocs = entries.filter((e) => {
+      if (sourceKind !== 'all' && e.kind !== sourceKind) return false;
+      if (subjectFilter === 'all') return true;
+      const sid = e.subjectId && subjectIdSet.has(e.subjectId) ? e.subjectId : UNLINKED_SUBJ;
+      return sid === subjectFilter;
+    });
+    const pdfIds = new Set<string>();
+    const sumIds = new Set<string>();
+    for (const e of filteredForDocs) {
+      if (e.kind === 'pdf') pdfIds.add(e.pdf.id);
+      else sumIds.add(e.summary.id);
+    }
+    return {
+      pdfs: pdfs
+        .filter((p) => pdfIds.has(p.id))
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base', numeric: true })),
+      summaries: summaries
+        .filter((s) => sumIds.has(s.id))
+        .sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true })),
+    };
+  }, [entries, pdfs, summaries, sourceKind, subjectFilter, subjectIdSet]);
 
   const filtered = useMemo(() => {
     const nq = q.trim().toLowerCase();
     return entries.filter((e) => {
+      if (sourceKind !== 'all' && e.kind !== sourceKind) return false;
       if (subjectFilter !== 'all') {
         const sid = e.subjectId && subjectIdSet.has(e.subjectId) ? e.subjectId : UNLINKED_SUBJ;
         if (sid !== subjectFilter) return false;
       }
-      if (pdfFilter !== 'all' && e.pdf.id !== pdfFilter) return false;
-      if (colorFilter !== 'all' && e.note.color.toLowerCase() !== colorFilter.toLowerCase()) return false;
+      if (docFilter !== 'all' && e.docKey !== docFilter) return false;
+      if (colorFilter !== 'all' && e.color.toLowerCase() !== colorFilter.toLowerCase()) return false;
       if (nq) {
         const subj = subjects.find((s) => s.id === e.subjectId);
         const topic = subj?.topics.find((t) => t.id === e.topicId);
-        const hay = `${e.note.text || ''} ${e.pdf.name} ${subj?.name || ''} ${topic?.title || ''} ${e.excerptLabel || ''}`.toLowerCase();
+        const extra = e.kind === 'pdf' ? (e.excerptLabel || '') : (e.hl.headingText || '');
+        const hay = `${e.text} ${e.docTitle} ${subj?.name || ''} ${topic?.title || ''} ${extra}`.toLowerCase();
         if (!hay.includes(nq)) return false;
       }
       return true;
     });
-  }, [entries, subjectFilter, pdfFilter, colorFilter, q, subjects, subjectIdSet]);
+  }, [entries, sourceKind, subjectFilter, docFilter, colorFilter, q, subjects, subjectIdSet]);
 
   const grouped = useMemo(() => {
     const bySubj = new Map<string, { subject: Subject | null; topics: Map<string, { topic: Topic | null; items: HighlightEntry[] }> }>();
@@ -194,7 +269,9 @@ export default function Highlights() {
         .map(([tid, tGroup]) => ({
           id: tid,
           topic: tGroup.topic,
-          items: [...tGroup.items].sort((a, b) => a.note.page - b.note.page),
+          items: [...tGroup.items].sort(
+            (a, b) => a.docTitle.localeCompare(b.docTitle, 'pt-BR', { sensitivity: 'base', numeric: true }) || a.sortOrder - b.sortOrder,
+          ),
         }));
       const total = topicList.reduce((acc, tg) => acc + tg.items.length, 0);
       return { id: sid, subject: sGroup.subject, topics: topicList, total };
@@ -202,17 +279,27 @@ export default function Highlights() {
   }, [filtered, subjects]);
 
   const handleDelete = async (entry: HighlightEntry) => {
-    const ok = await ask('Apagar esta marcação do PDF?', {
-      text: entry.note.text ? `“${entry.note.text.slice(0, 110)}${entry.note.text.length > 110 ? '…' : ''}”` : `Marcação na página ${entry.note.page} de ${entry.pdf.name}.`,
+    const label = entry.kind === 'pdf' ? 'Apagar esta marcação do PDF?' : 'Apagar esta marcação do resumo?';
+    const fallbackDesc = entry.kind === 'pdf'
+      ? `Marcação na página ${entry.note.page} de ${entry.pdf.name}.`
+      : `Marcação em ${entry.summary.title}.`;
+    const ok = await ask(label, {
+      text: entry.text ? `“${entry.text.slice(0, 110)}${entry.text.length > 110 ? '…' : ''}”` : fallbackDesc,
       action: 'Apagar marcação',
       danger: true,
     });
     if (!ok) return;
-    const prev = notesByPdf[entry.pdf.id] || [];
-    const next = prev.filter((n) => n.id !== entry.note.id);
-    setNotesByPdf((cur) => ({ ...cur, [entry.pdf.id]: next }));
-    await bridge.pdfNotesSet(entry.pdf.path, next);
-    updatePdf(entry.pdf.id, { notes: next.length });
+
+    if (entry.kind === 'pdf') {
+      const prev = notesByPdf[entry.pdf.id] || [];
+      const next = prev.filter((n) => n.id !== entry.note.id);
+      setNotesByPdf((cur) => ({ ...cur, [entry.pdf.id]: next }));
+      await bridge.pdfNotesSet(entry.pdf.path, next);
+      updatePdf(entry.pdf.id, { notes: next.length });
+    } else {
+      const next = (entry.summary.highlights || []).filter((h) => h.id !== entry.hl.id);
+      updateSummary(entry.summary.id, { highlights: next });
+    }
     notify('Marcação apagada.');
   };
 
@@ -224,8 +311,13 @@ export default function Highlights() {
       for (const tg of sg.topics) {
         if (tg.topic) lines.push(`## ${tg.topic.title}`);
         for (const it of tg.items) {
-          const text = it.note.text?.trim() || `(marcação na p. ${it.note.page})`;
-          lines.push(`- ${text} [${it.pdf.name}, p. ${it.note.page}]`);
+          if (it.kind === 'pdf') {
+            const text = it.text || `(marcação na p. ${it.note.page})`;
+            lines.push(`- ${text} [${it.pdf.name}, p. ${it.note.page}]`);
+          } else {
+            const loc = it.hl.headingText ? `, ${it.hl.headingText}` : '';
+            lines.push(`- ${it.text} [Resumo: ${it.summary.title}${loc}]`);
+          }
         }
         lines.push('');
       }
@@ -234,8 +326,10 @@ export default function Highlights() {
     notify(`${filtered.length} ${filtered.length === 1 ? 'marcação copiada' : 'marcações copiadas'}.`);
   };
 
-  const openInBrowser = (text: string) => {
-    useWeb.getState().open(text);
+  const searchInGoogle = (text: string) => {
+    useWeb.getState().open(googleSearchUrl(text), {
+      title: `Google · ${text.length > 36 ? `${text.slice(0, 36)}…` : text}`,
+    });
     go('web');
   };
 
@@ -249,28 +343,41 @@ export default function Highlights() {
     go('web');
   };
 
-  const totalPdfsWithHl = useMemo(() => new Set(entries.map((e) => e.pdf.id)).size, [entries]);
+  const totalPdfsWithHl = useMemo(
+    () => new Set(entries.filter((e) => e.kind === 'pdf').map((e) => e.docKey)).size,
+    [entries],
+  );
+  const totalSumsWithHl = useMemo(
+    () => new Set(entries.filter((e) => e.kind === 'summary').map((e) => e.docKey)).size,
+    [entries],
+  );
+
+  const summarySubtitle = useMemo(() => {
+    if (loading && entries.length === 0) return 'Carregando marcações dos seus PDFs e resumos…';
+    if (!entries.length) return 'Seus marca-textos em PDFs e resumos aparecem aqui, separados por disciplina e assunto.';
+    const parts: string[] = [];
+    if (totalPdfsWithHl > 0) parts.push(`${totalPdfsWithHl} ${totalPdfsWithHl === 1 ? 'PDF' : 'PDFs'}`);
+    if (totalSumsWithHl > 0) parts.push(`${totalSumsWithHl} ${totalSumsWithHl === 1 ? 'resumo' : 'resumos'}`);
+    return `${entries.length} ${entries.length === 1 ? 'marcação' : 'marcações'} em ${parts.join(' e ')}, organizadas por disciplina e assunto.`;
+  }, [loading, entries.length, totalPdfsWithHl, totalSumsWithHl]);
 
   return (
     <div className="page">
       <div className="page-head">
         <div>
           <h1>Marcações</h1>
-          <p>
-            {loading
-              ? 'Carregando marcações dos seus PDFs…'
-              : entries.length
-                ? `${entries.length} ${entries.length === 1 ? 'highlight' : 'highlights'} em ${totalPdfsWithHl} ${totalPdfsWithHl === 1 ? 'PDF' : 'PDFs'}, organizados por disciplina e assunto.`
-                : 'Seus marca-textos em PDFs aparecem aqui, separados por disciplina e assunto.'}
-          </p>
+          <p>{summarySubtitle}</p>
         </div>
         <div className="actions">
           <button className="btn" onClick={() => { openPdf(null); go('pdf'); }}>
-            <ArrowLeft />Voltar para Arquivos
+            <ArrowLeft />Arquivos
+          </button>
+          <button className="btn" onClick={() => go('resumos')}>
+            <NotebookText />Resumos
           </button>
           {extracting && <span className="faint" style={{ fontSize: 12.5, alignSelf: 'center', marginRight: 6 }}>Lendo textos dos PDFs…</span>}
           {filtered.length > 0 && (
-            <button className="btn" onClick={handleCopyAll} title="Copiar todos os highlights filtrados">
+            <button className="btn" onClick={handleCopyAll} title="Copiar todas as marcações filtradas">
               <Copy />Copiar visíveis
             </button>
           )}
@@ -283,10 +390,13 @@ export default function Highlights() {
       {!loading && entries.length === 0 ? (
         <Empty
           icon={<Highlighter size={20} />}
-          title="Nenhum highlight ainda"
-          text="Abra um PDF, use a ferramenta Marca-texto (H) para destacar trechos importantes e eles aparecerão organizados aqui."
+          title="Nenhuma marcação ainda"
+          text="Abra um PDF ou resumo, use a ferramenta Marca-texto (H) para destacar trechos importantes e eles aparecerão organizados aqui."
         >
-          <button className="btn primary" onClick={() => go('pdf')}><FileText />Ir para Arquivos</button>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button className="btn primary" onClick={() => go('resumos')}><NotebookText />Ir para Resumos</button>
+            <button className="btn" onClick={() => go('pdf')}><FileText />Ir para Arquivos</button>
+          </div>
         </Empty>
       ) : (
         <>
@@ -297,14 +407,26 @@ export default function Highlights() {
                 className="field"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="Buscar nos highlights…"
+                placeholder="Buscar nas marcações…"
               />
+            </div>
+
+            <div className="seg" role="group" aria-label="Filtrar por origem">
+              <button aria-pressed={sourceKind === 'all'} onClick={() => { setSourceKind('all'); setDocFilter('all'); }}>
+                Tudo<span className="count">{kindCounts.all}</span>
+              </button>
+              <button aria-pressed={sourceKind === 'summary'} onClick={() => { setSourceKind('summary'); setDocFilter('all'); }}>
+                Resumos<span className="count">{kindCounts.summary}</span>
+              </button>
+              <button aria-pressed={sourceKind === 'pdf'} onClick={() => { setSourceKind('pdf'); setDocFilter('all'); }}>
+                PDFs<span className="count">{kindCounts.pdf}</span>
+              </button>
             </div>
 
             <select
               className="field hl-select"
               value={subjectFilter}
-              onChange={(e) => { setSubjectFilter(e.target.value); setPdfFilter('all'); }}
+              onChange={(e) => { setSubjectFilter(e.target.value); setDocFilter('all'); }}
               aria-label="Filtrar por disciplina"
             >
               <option value="all">Todas as disciplinas</option>
@@ -318,14 +440,25 @@ export default function Highlights() {
 
             <select
               className="field hl-select"
-              value={pdfFilter}
-              onChange={(e) => setPdfFilter(e.target.value)}
-              aria-label="Filtrar por PDF"
+              value={docFilter}
+              onChange={(e) => setDocFilter(e.target.value)}
+              aria-label="Filtrar por documento"
             >
-              <option value="all">Todos os PDFs</option>
-              {pdfsWithHighlights.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
+              <option value="all">Todos os documentos</option>
+              {docsWithHighlights.summaries.length > 0 && (
+                <optgroup label="Resumos">
+                  {docsWithHighlights.summaries.map((s) => (
+                    <option key={s.id} value={`sum:${s.id}`}>{s.title}</option>
+                  ))}
+                </optgroup>
+              )}
+              {docsWithHighlights.pdfs.length > 0 && (
+                <optgroup label="PDFs">
+                  {docsWithHighlights.pdfs.map((p) => (
+                    <option key={p.id} value={`pdf:${p.id}`}>{p.name}</option>
+                  ))}
+                </optgroup>
+              )}
             </select>
 
             <div className="hl-colors" role="group" aria-label="Filtrar por cor">
@@ -351,8 +484,11 @@ export default function Highlights() {
           {filtered.length === 0 ? (
             <div className="empty" style={{ paddingTop: 48 }}>
               <h3>Nenhuma marcação encontrada</h3>
-              <p>Tente limpar a busca ou mudar o filtro de disciplina, PDF ou cor.</p>
-              <button className="btn" onClick={() => { setQ(''); setSubjectFilter('all'); setPdfFilter('all'); setColorFilter('all'); }}>
+              <p>Tente limpar a busca ou mudar os filtros de origem, disciplina, documento ou cor.</p>
+              <button
+                className="btn"
+                onClick={() => { setQ(''); setSourceKind('all'); setSubjectFilter('all'); setDocFilter('all'); setColorFilter('all'); }}
+              >
                 Limpar filtros
               </button>
             </div>
@@ -386,25 +522,37 @@ export default function Highlights() {
 
                       <div className="hl-cards">
                         {tg.items.map((entry) => {
-                          const text = entry.note.text?.trim() || '';
+                          const text = entry.text;
                           return (
-                            <article key={entry.key} className="hl-card" style={{ '--hl': entry.note.color } as any}>
+                            <article key={entry.key} className="hl-card" style={{ '--hl': entry.color } as any}>
                               <div className="hl-bar" />
                               <div className="hl-body">
                                 <p className={text ? 'hl-text' : 'hl-text empty-txt'}>
                                   {text || (extracting ? 'Lendo texto da marcação…' : 'Trecho destacado (sem camada de texto selecionável neste PDF).')}
                                 </p>
                                 <div className="hl-meta">
-                                  <button
-                                    className="hl-source"
-                                    onClick={() => openPdf(entry.pdf.id, entry.note.page)}
-                                    title={`Abrir ${entry.pdf.name} na página ${entry.note.page}`}
-                                  >
-                                    <FileText size={13} />
-                                    <span>{entry.pdf.name}</span>
-                                    <em className="num">p. {entry.note.page}</em>
-                                    {entry.excerptLabel && <em className="ex-lbl">· {entry.excerptLabel}</em>}
-                                  </button>
+                                  {entry.kind === 'pdf' ? (
+                                    <button
+                                      className="hl-source"
+                                      onClick={() => openPdf(entry.pdf.id, entry.note.page)}
+                                      title={`Abrir ${entry.pdf.name} na página ${entry.note.page}`}
+                                    >
+                                      <FileText size={13} />
+                                      <span>{entry.pdf.name}</span>
+                                      <em className="num">p. {entry.note.page}</em>
+                                      {entry.excerptLabel && <em className="ex-lbl">· {entry.excerptLabel}</em>}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      className="hl-source"
+                                      onClick={() => openSummary(entry.summary.id, entry.hl.id)}
+                                      title={`Abrir resumo ${entry.summary.title}`}
+                                    >
+                                      <NotebookText size={13} />
+                                      <span>{entry.summary.title}</span>
+                                      {entry.hl.headingText && <em className="ex-lbl">· {entry.hl.headingText}</em>}
+                                    </button>
+                                  )}
                                   <div className="hl-actions">
                                     {text && (
                                       <>
@@ -418,9 +566,9 @@ export default function Highlights() {
                                         </button>
                                         <button
                                           className="icon-btn sm"
-                                          onClick={() => openInBrowser(text)}
-                                          aria-label="Abrir no Navegador"
-                                          title="Abrir no Navegador"
+                                          onClick={() => searchInGoogle(text)}
+                                          aria-label="Pesquisar no Google"
+                                          title="Pesquisar no Google"
                                         >
                                           <Globe />
                                         </button>
@@ -428,9 +576,16 @@ export default function Highlights() {
                                     )}
                                     <button
                                       className="icon-btn sm"
-                                      onClick={() => { openWebPdf(entry.pdf.id, entry.note.page); go('web'); }}
-                                      aria-label="Abrir PDF ao lado do navegador"
-                                      title={`Abrir PDF ao lado do navegador na página ${entry.note.page}`}
+                                      onClick={() => {
+                                        if (entry.kind === 'pdf') {
+                                          openWebPdf(entry.pdf.id, entry.note.page);
+                                        } else {
+                                          openWebSummary(entry.summary.id, entry.hl.id);
+                                        }
+                                        go('web');
+                                      }}
+                                      aria-label={entry.kind === 'pdf' ? 'Abrir PDF ao lado do navegador' : 'Abrir resumo ao lado do navegador'}
+                                      title={entry.kind === 'pdf' ? `Abrir PDF ao lado do navegador na página ${entry.note.page}` : 'Abrir resumo ao lado do navegador'}
                                     >
                                       <Columns2 />
                                     </button>

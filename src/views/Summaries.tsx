@@ -1,45 +1,58 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  CalendarClock,
   CheckCircle2,
   CheckSquare,
+  Columns2,
+  Copy,
   Download,
+  Eraser,
   ExternalLink,
-  Eye,
   FileText,
   FolderArchive,
   FolderOpen,
+  Globe,
+  Highlighter,
   ImagePlus,
   ListChecks,
+  Maximize2,
   Minus,
+  MousePointer2,
   NotebookText,
   Pencil,
   Plus,
+  Redo2,
   RotateCcw,
   Search,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge, type SummaryAssetFile, type SummaryImportResult } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
-import type { Subject, Summary, SummarySource, SummaryStatus, Topic } from '../lib/types';
+import { HL_COLORS } from '../lib/pdf';
+import type { Subject, Summary, SummaryHighlight, SummarySource, SummaryStatus, Topic } from '../lib/types';
 import {
   SUMMARY_SOURCES,
+  blocksToMarkdown,
   buildSummaryExportMarkdown,
+  buildTocFromBlocks,
   defaultStatusForSource,
-  formatLawDate,
+  extractSelectionHighlight,
   matchFrontmatterToEdital,
+  parseMarkdownBlocks,
   parseSummaryFrontmatter,
   renderSummaryMarkdown,
   slugifyFileName,
   summarySourceLabel,
+  type SummaryBlock,
   type TocHeading,
 } from '../lib/summary';
-import { Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
+import SummaryBlockEditor, { type SummaryTool } from '../components/SummaryBlocks';
+import { Empty, Mark, Modal, inkVar, useMenu, type MenuItem } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { uid } from '../lib/util';
 
@@ -56,9 +69,8 @@ function readSavedFont(): number {
   return DEFAULT_FONT;
 }
 
-function fmtReads(count: number): string {
-  if (!count) return 'Nunca revisado';
-  return count === 1 ? '1 revisão' : `${count} revisões`;
+function googleSearchUrl(text: string): string {
+  return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
 }
 
 function insertImageMarkdown(current: string, assets: SummaryAssetFile[]): string {
@@ -103,7 +115,7 @@ export default function Summaries() {
   const subjects = useStore((s) => s.data.subjects);
   const summaryOpen = useStore((s) => s.summaryOpen);
   const summaryDraft = useStore((s) => s.summaryDraft);
-  const { openSummary, clearSummaryDraft, addSummary, updateSummary, notify } = useStore.getState();
+  const { openSummary, openWebSummary, clearSummaryDraft, addSummary, updateSummary, removeSummary, go, notify } = useStore.getState();
 
   const [query, setQuery] = useState('');
   const [filterSubject, setFilterSubject] = useState<string>('all');
@@ -117,7 +129,7 @@ export default function Summaries() {
   const [batchReport, setBatchReport] = useState<BatchImportReport | null>(null);
   const [importingBatch, setImportingBatch] = useState(false);
   const importMenu = useMenu();
-  const batchMenu = useMenu();
+  const rowMenu = useMenu();
 
   // Abre o modal automaticamente quando acionado pela tela Matérias ("Adicionar resumo")
   useEffect(() => {
@@ -155,6 +167,7 @@ export default function Summaries() {
     return { total: summaries.length, pending, verified };
   }, [summaries]);
 
+  // Ordenação alfabética
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return summaries
@@ -175,7 +188,7 @@ export default function Summaries() {
         }
         return false;
       })
-      .sort((a, b) => (b.lastReadAt || b.updatedAt) - (a.lastReadAt || a.updatedAt));
+      .sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true }));
   }, [summaries, query, filterSubject, filterSource, filterStatus, subjectMap]);
 
   const groups = useMemo(() => {
@@ -241,7 +254,6 @@ export default function Summaries() {
             sourceLabel: parsed.sourceLabel,
             content: parsed.body.trim(),
             status: defaultStatusForSource(source),
-            updatedLawAt: parsed.updatedLawAt,
           },
           id,
         );
@@ -267,15 +279,35 @@ export default function Summaries() {
 
   const openImportMenu = (e: React.MouseEvent) => {
     importMenu.open(e, [
-      { label: 'Importar .md ou .zip…', icon: <FileText />, onClick: () => handleImport('file') },
-      { label: 'Importar pasta com imagens…', icon: <FolderOpen />, onClick: () => handleImport('folder') },
+      { label: 'Um resumo (.md ou .zip)…', icon: <FileText />, onClick: () => handleImport('file') },
+      { label: 'Uma pasta com imagens…', icon: <FolderOpen />, onClick: () => handleImport('folder') },
+      'sep',
+      { label: 'Vários de um arquivo .zip…', icon: <FolderArchive />, onClick: () => handleBatchImport('zip') },
+      { label: 'Vários de uma pasta com subpastas…', icon: <FolderOpen />, onClick: () => handleBatchImport('folder') },
     ]);
   };
 
-  const openBatchMenu = (e: React.MouseEvent) => {
-    batchMenu.open(e, [
-      { label: 'De um arquivo .zip…', icon: <FolderArchive />, onClick: () => handleBatchImport('zip') },
-      { label: 'De uma pasta com subpastas…', icon: <FolderOpen />, onClick: () => handleBatchImport('folder') },
+  const handleRowContextMenu = (e: React.MouseEvent, item: Summary) => {
+    e.preventDefault();
+    rowMenu.open(e, [
+      { label: 'Abrir resumo', icon: <NotebookText />, onClick: () => openSummary(item.id) },
+      { label: 'Abrir ao lado do navegador', icon: <Columns2 />, onClick: () => { openWebSummary(item.id); go('web'); } },
+      'sep',
+      {
+        label: 'Excluir resumo',
+        icon: <Trash2 />,
+        danger: true,
+        onClick: async () => {
+          const confirmed = await ask(`Excluir “${item.title}”?`, {
+            text: 'O resumo e as imagens vinculadas a ele serão removidos deste computador.',
+            action: 'Excluir resumo',
+            danger: true,
+          });
+          if (!confirmed) return;
+          removeSummary(item.id);
+          notify('Resumo excluído.');
+        },
+      },
     ]);
   };
 
@@ -314,11 +346,11 @@ export default function Summaries() {
           </p>
         </div>
         <div className="actions">
-          <button className="btn" onClick={openBatchMenu} disabled={importingBatch}>
-            <FolderArchive />{importingBatch ? 'Importando…' : 'Importar vários…'}
+          <button className="btn" onClick={() => go('marcacoes')}>
+            <Highlighter />Marcações
           </button>
-          <button className="btn" onClick={openImportMenu}>
-            <Upload />Importar arquivo
+          <button className="btn" onClick={openImportMenu} disabled={importingBatch}>
+            <Upload />{importingBatch ? 'Importando…' : 'Importar arquivos'}
           </button>
           <button className="btn primary" onClick={() => setCreateModal({})}>
             <Plus />Colar resumo
@@ -336,11 +368,8 @@ export default function Summaries() {
             <button className="btn primary" onClick={() => setCreateModal({})}>
               <Plus />Colar resumo
             </button>
-            <button className="btn" onClick={openImportMenu}>
-              <Upload />Importar arquivo
-            </button>
-            <button className="btn" onClick={openBatchMenu} disabled={importingBatch}>
-              <FolderArchive />Importar vários…
+            <button className="btn" onClick={openImportMenu} disabled={importingBatch}>
+              <Upload />{importingBatch ? 'Importando…' : 'Importar arquivos'}
             </button>
           </div>
         </Empty>
@@ -432,50 +461,65 @@ export default function Summaries() {
                       {items.length} {items.length === 1 ? 'resumo' : 'resumos'}
                     </span>
                   </div>
-                  <div className="sum-cards">
-                    {items.map((item) => {
+                  <div className="sum-list">
+                    {items.map((item, idx) => {
                       const topics = subject
                         ? item.topicIds
                             .map((tid) => subject.topics.find((t) => t.id === tid))
                             .filter((t): t is Topic => Boolean(t))
                         : [];
-                      const lawDate = formatLawDate(item.updatedLawAt);
+                      const hlCount = item.highlights?.length || 0;
                       return (
-                        <button
+                        <div
                           key={item.id}
-                          className="sum-card"
+                          role="button"
+                          tabIndex={0}
+                          className="sum-row"
                           onClick={() => openSummary(item.id)}
+                          onContextMenu={(e) => handleRowContextMenu(e, item)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openSummary(item.id);
+                            }
+                          }}
                         >
-                          <div className="sum-card-top">
-                            <span className="sum-card-title">{item.title}</span>
+                          <span className="sum-row-num num">{idx + 1}.</span>
+                          <div className="sum-row-main">
+                            <span className="sum-row-title">{item.title}</span>
+                            {topics.length > 0 && (
+                              <span className="sum-row-topics">
+                                {topics.slice(0, 3).map((t) => t.title).join(' · ')}
+                                {topics.length > 3 ? ` · +${topics.length - 3}` : ''}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="sum-row-meta">
+                            {hlCount > 0 && (
+                              <span className="sum-meta-item num" title={`${hlCount} ${hlCount === 1 ? 'marcação' : 'marcações'}`}>
+                                <Highlighter size={12} />{hlCount}
+                              </span>
+                            )}
+                            <span className="sum-source-pill">{summarySourceLabel(item.source, item.sourceLabel)}</span>
                             <span className={`sum-status ${item.status}`}>
                               {item.status === 'conferido' ? 'Conferido' : 'A conferir'}
                             </span>
+                            <button
+                              type="button"
+                              className="icon-btn sm sum-row-split-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openWebSummary(item.id);
+                                go('web');
+                              }}
+                              title="Abrir ao lado do navegador"
+                              aria-label="Abrir ao lado do navegador"
+                            >
+                              <Columns2 />
+                            </button>
                           </div>
-
-                          {topics.length > 0 && (
-                            <div className="sum-card-topics">
-                              {topics.slice(0, 4).map((t) => (
-                                <span key={t.id} className="sum-topic-chip">{t.title}</span>
-                              ))}
-                              {topics.length > 4 && (
-                                <span className="sum-topic-chip more">+{topics.length - 4}</span>
-                              )}
-                            </div>
-                          )}
-
-                          <div className="sum-card-meta">
-                            <span className="sum-source-pill">{summarySourceLabel(item.source, item.sourceLabel)}</span>
-                            {lawDate && (
-                              <span className="sum-meta-item num">
-                                <CalendarClock size={12} />Atualizado até {lawDate}
-                              </span>
-                            )}
-                            <span className="sum-meta-item num">
-                              <Eye size={12} />{fmtReads(item.readCount)}
-                            </span>
-                          </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -541,32 +585,70 @@ export default function Summaries() {
         />
       )}
       {importMenu.node}
-      {batchMenu.node}
+      {rowMenu.node}
     </div>
   );
 }
 
-function SummaryReader({
+interface ReaderSnapshot {
+  blocks: SummaryBlock[];
+  highlights: SummaryHighlight[];
+}
+
+export function SummaryReader({
   summary,
   subject,
   subjects,
   onBack,
+  inBrowser = false,
+  isFocused = true,
+  onCloseSplit,
 }: {
   summary: Summary;
   subject?: Subject;
   subjects: Subject[];
-  onBack: () => void;
+  onBack?: () => void;
+  inBrowser?: boolean;
+  isFocused?: boolean;
+  onCloseSplit?: () => void;
 }) {
-  const { updateSummary, removeSummary, addTask, go, notify } = useStore.getState();
+  const summaryJump = useStore((s) => s.summaryJump);
+  const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, notify } = useStore.getState();
+
   const [assets, setAssets] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
   const [fontSize, setFontSize] = useState<number>(readSavedFont);
   const [activeHeading, setActiveHeading] = useState<string>('');
   const [editingCheckNotes, setEditingCheckNotes] = useState(false);
   const [checkNotesDraft, setCheckNotesDraft] = useState(summary.checkNotes || '');
-  const articleRef = useRef<HTMLDivElement>(null);
-  const tecMenu = useMenu();
+  const [titleDraft, setTitleDraft] = useState(summary.title);
 
+  // Ferramentas de marcação (iguais ao PDF)
+  const [tool, setTool] = useState<SummaryTool>('select');
+  const [hlColor, setHlColor] = useState<string>(HL_COLORS[0]);
+  const [showHlDrawer, setShowHlDrawer] = useState(false);
+
+  // Blocos editáveis (Notion)
+  const [blocks, setBlocks] = useState<SummaryBlock[]>(() => parseMarkdownBlocks(summary.content));
+  const lastSerializedRef = useRef<string>(summary.content);
+
+  // Histórico desfazer/refazer (blocos + marcações)
+  const undoRef = useRef<ReaderSnapshot[]>([]);
+  const redoRef = useRef<ReaderSnapshot[]>([]);
+  const [, setHistTick] = useState(0);
+
+  const articleRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const latestScrollRef = useRef<number>(0);
+  const lastHandledJumpSeq = useRef<number>(0);
+  const tecMenu = useMenu();
+  const ctxMenu = useMenu();
+
+  const highlights = summary.highlights || [];
+  const scrollKey = inBrowser ? `web:${summary.id}` : summary.id;
+
+  // Carrega imagens vinculadas
   useEffect(() => {
     let alive = true;
     bridge.summaryLoadAssets(summary.id).then((map) => {
@@ -577,9 +659,29 @@ function SummaryReader({
     };
   }, [summary.id]);
 
+  // Sincroniza blocos caso summary.content mude por fora (ex.: modal Markdown ou outro painel)
+  useEffect(() => {
+    if (summary.content !== lastSerializedRef.current) {
+      lastSerializedRef.current = summary.content;
+      setBlocks(parseMarkdownBlocks(summary.content));
+    }
+  }, [summary.content]);
+
+  useEffect(() => {
+    setTitleDraft(summary.title);
+  }, [summary.title]);
+
   useEffect(() => {
     setCheckNotesDraft(summary.checkNotes || '');
   }, [summary.checkNotes]);
+
+  // Auto-ajuste de altura do título editável
+  useLayoutEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [titleDraft, editing, inBrowser]);
 
   const linkedTopics = useMemo(() => {
     if (!subject) return [];
@@ -593,10 +695,7 @@ function SummaryReader({
     [linkedTopics],
   );
 
-  const rendered = useMemo(
-    () => renderSummaryMarkdown(summary.content, assets),
-    [summary.content, assets],
-  );
+  const { toc, headingIds } = useMemo(() => buildTocFromBlocks(blocks), [blocks]);
 
   const changeFont = (delta: number) => {
     setFontSize((cur) => {
@@ -606,28 +705,225 @@ function SummaryReader({
     });
   };
 
-  // Acompanha a seção visível no sumário lateral
+  // Salva e restaura posição de rolagem ao trocar de aba e voltar
+  const getScrollContainer = (): HTMLElement | null => {
+    if (inBrowser) return scrollRef.current;
+    return document.querySelector<HTMLElement>('.main');
+  };
+
+  useLayoutEffect(() => {
+    if (editing) return;
+    const targetJump = summaryJump && summaryJump.id === summary.id && (summaryJump.target === 'web') === inBrowser && summaryJump.highlightId;
+    if (targetJump) return;
+
+    const saved = useStore.getState().summaryScrolls[scrollKey];
+    if (typeof saved !== 'number' || saved <= 0) return;
+
+    const apply = () => {
+      const container = getScrollContainer();
+      if (container) container.scrollTop = saved;
+    };
+    apply();
+    const raf = requestAnimationFrame(apply);
+    const t = window.setTimeout(apply, 90);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(t);
+    };
+  }, [summary.id, scrollKey, inBrowser, editing]);
+
   useEffect(() => {
-    if (editing || !rendered.toc.length) return;
-    const container = document.querySelector('.main');
+    if (editing) return;
+    const container = getScrollContainer();
     if (!container) return;
+
+    let saveTimer: number | null = null;
     const onScroll = () => {
+      const top = container.scrollTop;
+      latestScrollRef.current = top;
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => {
+        setSummaryScroll(scrollKey, top);
+      }, 120);
+
+      if (!inBrowser && toc.length) {
+        const topOffset = 120;
+        let current = toc[0]?.id || '';
+        for (const h of toc) {
+          const el = document.getElementById(h.id);
+          if (!el) continue;
+          if (el.getBoundingClientRect().top <= topOffset) current = h.id;
+        }
+        setActiveHeading(current);
+      }
+    };
+
+    latestScrollRef.current = container.scrollTop;
+    if (!inBrowser && toc.length) {
       const topOffset = 120;
-      let current = rendered.toc[0]?.id || '';
-      for (const h of rendered.toc) {
+      let current = toc[0]?.id || '';
+      for (const h of toc) {
         const el = document.getElementById(h.id);
         if (!el) continue;
         if (el.getBoundingClientRect().top <= topOffset) current = h.id;
       }
       setActiveHeading(current);
-    };
-    onScroll();
+    }
+
     container.addEventListener('scroll', onScroll, { passive: true });
-    return () => container.removeEventListener('scroll', onScroll);
-  }, [editing, rendered.toc]);
+    return () => {
+      if (saveTimer !== null) window.clearTimeout(saveTimer);
+      container.removeEventListener('scroll', onScroll);
+      setSummaryScroll(scrollKey, latestScrollRef.current);
+    };
+  }, [editing, toc, scrollKey, inBrowser, setSummaryScroll]);
+
+  // Pula para uma marcação específica (vindo da tela Marcações ou do painel interno)
+  const scrollToHighlight = (hlId: string) => {
+    const root = articleRef.current;
+    if (!root) return;
+    const marks = [...root.querySelectorAll<HTMLElement>(`mark.sum-hl[data-hl-id="${CSS.escape(hlId)}"]`)];
+    if (!marks.length) return;
+    marks[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    marks.forEach((m) => m.classList.add('hl-flash'));
+    window.setTimeout(() => {
+      marks.forEach((m) => m.classList.remove('hl-flash'));
+    }, 1600);
+  };
+
+  useEffect(() => {
+    if (!summaryJump || summaryJump.id !== summary.id) return;
+    if ((summaryJump.target === 'web') !== inBrowser) return;
+    if (summaryJump.seq === lastHandledJumpSeq.current) return;
+    lastHandledJumpSeq.current = summaryJump.seq;
+    if (!summaryJump.highlightId) return;
+    const hlId = summaryJump.highlightId;
+    const t = window.setTimeout(() => scrollToHighlight(hlId), 80);
+    return () => window.clearTimeout(t);
+  }, [summaryJump, summary.id, inBrowser]);
+
+  // Gerenciamento de blocos, marcações e histórico
+  const pushUndo = () => {
+    undoRef.current = [...undoRef.current.slice(-49), { blocks, highlights }];
+    redoRef.current = [];
+    setHistTick((n) => n + 1);
+  };
+
+  const handleBlocksChange = (nextBlocks: SummaryBlock[], recordHistory = true) => {
+    if (recordHistory) pushUndo();
+    setBlocks(nextBlocks);
+    const md = blocksToMarkdown(nextBlocks);
+    lastSerializedRef.current = md;
+    updateSummary(summary.id, { content: md });
+  };
+
+  const commitHighlights = (nextHighlights: SummaryHighlight[]) => {
+    pushUndo();
+    updateSummary(summary.id, { highlights: nextHighlights });
+  };
+
+  const handleHighlightSelection = (range: Range, colorOverride?: string) => {
+    const container = articleRef.current;
+    if (!container) return;
+    const created = extractSelectionHighlight(container, range, colorOverride || hlColor);
+    if (!created) return;
+    commitHighlights([...highlights, created]);
+  };
+
+  const handleEraseHighlight = (hlId: string) => {
+    const next = highlights.filter((h) => h.id !== hlId);
+    if (next.length === highlights.length) return;
+    commitHighlights(next);
+  };
+
+  const handleRecolorHighlight = (hlId: string, color: string) => {
+    const next = highlights.map((h) => (h.id === hlId ? { ...h, color } : h));
+    commitHighlights(next);
+  };
+
+  const undo = () => {
+    const prev = undoRef.current.pop();
+    if (!prev) return;
+    redoRef.current.push({ blocks, highlights });
+    setBlocks(prev.blocks);
+    const md = blocksToMarkdown(prev.blocks);
+    lastSerializedRef.current = md;
+    updateSummary(summary.id, { content: md, highlights: prev.highlights });
+    setHistTick((n) => n + 1);
+  };
+
+  const redo = () => {
+    const next = redoRef.current.pop();
+    if (!next) return;
+    undoRef.current.push({ blocks, highlights });
+    setBlocks(next.blocks);
+    const md = blocksToMarkdown(next.blocks);
+    lastSerializedRef.current = md;
+    updateSummary(summary.id, { content: md, highlights: next.highlights });
+    setHistTick((n) => n + 1);
+  };
+
+  // Atalhos de teclado (V, H, E, Ctrl+Z, Ctrl+Y, Esc) quando focado fora de campos de texto
+  useEffect(() => {
+    if (!isFocused || editing) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === 'z' && !e.shiftKey) {
+        if (undoRef.current.length) {
+          e.preventDefault();
+          undo();
+        }
+        return;
+      }
+      if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) {
+        if (redoRef.current.length) {
+          e.preventDefault();
+          redo();
+        }
+        return;
+      }
+      if (mod || e.altKey) return;
+      if (k === 'v') setTool('select');
+      else if (k === 'h') setTool('hl');
+      else if (k === 'e') setTool('eraser');
+      else if (k === 'escape') setTool('select');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFocused, editing, blocks, highlights]);
+
+  const handlePickImagesInline = async (): Promise<SummaryAssetFile[]> => {
+    const picked = await bridge.summaryPickImages();
+    if (!picked.length) return [];
+    await bridge.summarySaveAssets(summary.id, picked);
+    setAssets((cur) => {
+      const next = { ...cur };
+      for (const a of picked) next[a.relPath] = a.dataUrl;
+      return next;
+    });
+    notify(`${picked.length} ${picked.length === 1 ? 'imagem adicionada' : 'imagens adicionadas'}.`);
+    return picked;
+  };
+
+  const commitTitle = () => {
+    const clean = titleDraft.trim();
+    if (!clean) {
+      setTitleDraft(summary.title);
+      return;
+    }
+    if (clean !== summary.title) {
+      updateSummary(summary.id, { title: clean });
+    }
+  };
 
   const scrollToHeading = (id: string) => {
-    const el = document.getElementById(id);
+    const root = inBrowser ? scrollRef.current : document;
+    const el = root?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     setActiveHeading(id);
@@ -699,11 +995,7 @@ function SummaryReader({
     notify(next === 'conferido' ? 'Resumo marcado como conferido.' : 'Resumo voltou para a conferir.');
   };
 
-  const onMarkdownClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const anchor = (e.target as HTMLElement | null)?.closest('a');
-    if (!anchor) return;
-    const href = anchor.getAttribute('href') || '';
-    if (!href) return;
+  const handleLinkClick = (e: React.MouseEvent, href: string, text: string) => {
     e.preventDefault();
     if (href.startsWith('#')) {
       scrollToHeading(href.slice(1));
@@ -718,56 +1010,494 @@ function SummaryReader({
         bridge.external(href);
       } else {
         const w = useWeb.getState();
-        w.open(href, { title: anchor.textContent?.trim() || href });
-        go('web');
+        w.open(href, { title: text || href });
+        if (!inBrowser) go('web');
       }
     }
   };
 
+  // Menu de contexto (botão direito) no conteúdo do resumo: Pesquisar no Google, Copiar, Destacar, Marcação
+  const handleContentContextMenu = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    const sel = window.getSelection();
+    const selectedText = sel && !sel.isCollapsed ? sel.toString().trim() : '';
+    const savedRange = sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
+    const markEl = target?.closest<HTMLElement>('mark.sum-hl') || null;
+    const markId = markEl?.dataset.hlId;
+
+    if (!selectedText && !markId) return;
+
+    e.preventDefault();
+    const items: MenuItem[] = [];
+
+    if (selectedText) {
+      const searchTitle = `Google · ${selectedText.length > 36 ? `${selectedText.slice(0, 36)}…` : selectedText}`;
+      items.push({
+        label: 'Pesquisar no Google',
+        icon: <Search />,
+        onClick: () => {
+          useWeb.getState().open(googleSearchUrl(selectedText), { title: searchTitle });
+          if (!inBrowser) go('web');
+        },
+      });
+      if (!inBrowser) {
+        items.push({
+          label: 'Pesquisar no Google ao lado',
+          icon: <Columns2 />,
+          onClick: () => {
+            useWeb.getState().open(googleSearchUrl(selectedText), { title: searchTitle });
+            openWebSummary(summary.id);
+            go('web');
+          },
+        });
+      }
+      if (/^https?:\/\/\S+$/i.test(selectedText)) {
+        items.push({
+          label: 'Abrir link no Navegador',
+          icon: <Globe />,
+          onClick: () => {
+            useWeb.getState().open(selectedText);
+            if (!inBrowser) go('web');
+          },
+        });
+      }
+      items.push({
+        label: 'Copiar texto',
+        icon: <Copy />,
+        onClick: () => {
+          navigator.clipboard?.writeText(selectedText).catch(() => {});
+          notify('Trecho copiado.');
+        },
+      });
+      if (savedRange) {
+        items.push({
+          label: 'Destacar com marca-texto',
+          icon: <Highlighter />,
+          onClick: () => {
+            handleHighlightSelection(savedRange);
+            window.getSelection()?.removeAllRanges();
+          },
+        });
+      }
+    }
+
+    if (markId) {
+      if (items.length) items.push('sep');
+      if (!selectedText) {
+        const hl = highlights.find((h) => h.id === markId);
+        if (hl?.text) {
+          items.push({
+            label: 'Pesquisar marcação no Google',
+            icon: <Search />,
+            onClick: () => {
+              useWeb.getState().open(googleSearchUrl(hl.text), { title: `Google · ${hl.text.slice(0, 36)}` });
+              if (!inBrowser) go('web');
+            },
+          });
+          items.push({
+            label: 'Copiar marcação',
+            icon: <Copy />,
+            onClick: () => {
+              navigator.clipboard?.writeText(hl.text).catch(() => {});
+              notify('Marcação copiada.');
+            },
+          });
+          items.push('sep');
+        }
+        HL_COLORS.forEach((c, idx) => {
+          const names = ['Amarelo', 'Laranja', 'Vermelho', 'Verde', 'Azul'];
+          items.push({
+            label: `Cor: ${names[idx] || c}`,
+            icon: <span className="sum-ctx-dot" style={{ background: c }} />,
+            onClick: () => handleRecolorHighlight(markId, c),
+          });
+        });
+        items.push('sep');
+      }
+      items.push({
+        label: 'Apagar marcação',
+        icon: <Trash2 />,
+        danger: true,
+        onClick: () => handleEraseHighlight(markId),
+      });
+    }
+
+    ctxMenu.open(e, items);
+  };
+
   if (editing) {
     return (
-      <SummaryEditor
-        summary={summary}
-        subjects={subjects}
-        assets={assets}
-        onAssetsChange={setAssets}
-        onCancel={() => setEditing(false)}
-        onSaved={() => setEditing(false)}
-      />
+      <div className={inBrowser ? 'sum-browser-pane' : undefined}>
+        <div className={inBrowser ? 'sum-browser-scroll' : undefined}>
+          <SummaryEditor
+            summary={summary}
+            subjects={subjects}
+            assets={assets}
+            onAssetsChange={setAssets}
+            onCancel={() => setEditing(false)}
+            onSaved={() => setEditing(false)}
+          />
+        </div>
+      </div>
     );
   }
 
-  const lawDate = formatLawDate(summary.updatedLawAt);
+  const toolsBar = (
+    <div className="sum-tools-bar">
+      <div className="tools" role="toolbar" aria-label="Ferramentas do resumo">
+        <button
+          className={`tool${tool === 'select' ? ' on' : ''}`}
+          onClick={() => setTool('select')}
+          title="Selecionar e editar (V)"
+          aria-label="Selecionar e editar"
+        >
+          <MousePointer2 />
+        </button>
+        <button
+          className={`tool${tool === 'hl' ? ' on' : ''}`}
+          onClick={() => setTool(tool === 'hl' ? 'select' : 'hl')}
+          title="Marca-texto (H)"
+          aria-label="Marca-texto"
+        >
+          <Highlighter />
+        </button>
+        {tool === 'hl' && (
+          <div className="colors" role="group" aria-label="Cor do marca-texto">
+            {HL_COLORS.map((c) => (
+              <button
+                key={c}
+                className={`cdot${hlColor === c ? ' on' : ''}`}
+                style={{ background: c }}
+                onClick={() => setHlColor(c)}
+                aria-label={`Cor ${c}`}
+              />
+            ))}
+          </div>
+        )}
+        <button
+          className={`tool${tool === 'eraser' ? ' on' : ''}`}
+          onClick={() => setTool(tool === 'eraser' ? 'select' : 'eraser')}
+          title="Apagar marcação (E)"
+          aria-label="Apagar marcação"
+        >
+          <Eraser />
+        </button>
+        <span className="sep" />
+        <button
+          className="tool"
+          disabled={undoRef.current.length === 0}
+          onClick={undo}
+          title="Desfazer (Ctrl+Z)"
+          aria-label="Desfazer"
+        >
+          <Undo2 />
+        </button>
+        <button
+          className="tool"
+          disabled={redoRef.current.length === 0}
+          onClick={redo}
+          title="Refazer (Ctrl+Y)"
+          aria-label="Refazer"
+        >
+          <Redo2 />
+        </button>
+      </div>
+
+      <button
+        className={`btn sm${showHlDrawer ? ' primary' : ''}`}
+        onClick={() => setShowHlDrawer((v) => !v)}
+        title="Ver marcações deste resumo"
+      >
+        <Highlighter size={13} />
+        <span className="num">{highlights.length}</span>
+      </button>
+
+      <div className="sum-font-ctl" role="group" aria-label="Tamanho da fonte">
+        <button
+          className="icon-btn sm"
+          onClick={() => changeFont(-1)}
+          disabled={fontSize <= MIN_FONT}
+          aria-label="Diminuir fonte"
+          title="Diminuir fonte"
+        >
+          <Minus />
+        </button>
+        <span className="num" title="Tamanho da fonte">{fontSize}px</span>
+        <button
+          className="icon-btn sm"
+          onClick={() => changeFont(1)}
+          disabled={fontSize >= MAX_FONT}
+          aria-label="Aumentar fonte"
+          title="Aumentar fonte"
+        >
+          <Plus />
+        </button>
+      </div>
+    </div>
+  );
+
+  const highlightsDrawer = showHlDrawer && (
+    <div className="sum-hl-drawer">
+      <div className="sum-hl-drawer-head">
+        <span>
+          <Highlighter size={13} />
+          Marcações neste resumo ({highlights.length})
+        </span>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <button
+            className="btn ghost sm"
+            onClick={() => go('marcacoes')}
+          >
+            Ver todas em Marcações
+          </button>
+          <button className="icon-btn sm" onClick={() => setShowHlDrawer(false)} aria-label="Fechar painel de marcações">
+            <X />
+          </button>
+        </div>
+      </div>
+      {highlights.length === 0 ? (
+        <p className="sum-hl-empty">
+          Ative o Marca-texto (H) e arraste sobre um trecho, ou selecione um texto e clique com o botão direito.
+        </p>
+      ) : (
+        <div className="sum-hl-list">
+          {highlights.map((hl) => (
+            <div key={hl.id} className="sum-hl-item" style={{ '--hl': hl.color } as any}>
+              <button
+                type="button"
+                className="sum-hl-item-btn"
+                onClick={() => scrollToHighlight(hl.id)}
+                title="Ir para esta marcação"
+              >
+                <span className="sum-hl-item-bar" />
+                <span className="sum-hl-item-body">
+                  <span className="sum-hl-item-text">{hl.text}</span>
+                  {hl.headingText && <span className="sum-hl-item-sec">{hl.headingText}</span>}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => { navigator.clipboard?.writeText(hl.text).catch(() => {}); notify('Trecho copiado.'); }}
+                title="Copiar trecho"
+                aria-label="Copiar trecho"
+              >
+                <Copy />
+              </button>
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => handleEraseHighlight(hl.id)}
+                title="Apagar marcação"
+                aria-label="Apagar marcação"
+              >
+                <Trash2 />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  const contentBody = (
+    <div className={inBrowser ? 'sum-reader-grid compact' : 'sum-reader-grid'}>
+      <article className="sum-reader-col">
+        <header className="sum-reader-head">
+          <div className="sum-reader-meta-top">
+            {subject && <Mark ink={subject.ink} progress={1}>{subject.name}</Mark>}
+            <span className={`sum-status ${summary.status}`}>
+              {summary.status === 'conferido' ? 'Conferido' : 'A conferir'}
+            </span>
+            <span className="sum-source-pill">{summarySourceLabel(summary.source, summary.sourceLabel)}</span>
+            {highlights.length > 0 && (
+              <span className="sum-meta-item num">
+                <Highlighter size={13} />{highlights.length} {highlights.length === 1 ? 'marcação' : 'marcações'}
+              </span>
+            )}
+          </div>
+
+          <textarea
+            ref={titleRef}
+            rows={1}
+            className="sum-reader-title sum-title-input"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setTitleDraft(summary.title);
+                e.currentTarget.blur();
+              }
+            }}
+            placeholder="Título do resumo"
+            aria-label="Título do resumo"
+          />
+
+          {linkedTopics.length > 0 && (
+            <div className="sum-card-topics">
+              {linkedTopics.map((t) => (
+                <span key={t.id} className="sum-topic-chip">{t.title}</span>
+              ))}
+            </div>
+          )}
+
+          {(summary.checkNotes || editingCheckNotes) && (
+            <div className="sum-check-box">
+              <div className="sum-check-head">
+                <span><AlertTriangle size={14} />Pontos a conferir</span>
+                {!editingCheckNotes && (
+                  <button className="btn ghost sm" onClick={() => setEditingCheckNotes(true)}>
+                    Editar
+                  </button>
+                )}
+              </div>
+              {editingCheckNotes ? (
+                <div className="sum-check-edit">
+                  <textarea
+                    className="field"
+                    rows={3}
+                    value={checkNotesDraft}
+                    onChange={(e) => setCheckNotesDraft(e.target.value)}
+                    placeholder="Artigos, súmulas ou prazos para conferir na lei seca…"
+                  />
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                    <button className="btn ghost sm" onClick={() => { setCheckNotesDraft(summary.checkNotes || ''); setEditingCheckNotes(false); }}>
+                      Cancelar
+                    </button>
+                    <button
+                      className="btn primary sm"
+                      onClick={() => {
+                        updateSummary(summary.id, { checkNotes: checkNotesDraft.trim() || undefined });
+                        setEditingCheckNotes(false);
+                        notify('Pontos a conferir salvos.');
+                      }}
+                    >
+                      Salvar pontos
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p>{summary.checkNotes}</p>
+              )}
+            </div>
+          )}
+        </header>
+
+        {highlightsDrawer}
+
+        <SummaryBlockEditor
+          blocks={blocks}
+          headingIds={headingIds}
+          assets={assets}
+          highlights={highlights}
+          tool={tool}
+          fontSize={fontSize}
+          onChangeBlocks={handleBlocksChange}
+          onPickImages={handlePickImagesInline}
+          onLinkClick={handleLinkClick}
+          onHighlightSelection={(range) => handleHighlightSelection(range)}
+          onEraseHighlight={handleEraseHighlight}
+          onContextMenu={handleContentContextMenu}
+          containerRef={articleRef}
+        />
+      </article>
+
+      {!inBrowser && toc.length > 0 && (
+        <aside className="sum-toc" aria-label="Sumário">
+          <div className="sum-toc-inner">
+            <div className="sum-toc-title">Neste resumo</div>
+            <nav>
+              {toc.map((h: TocHeading) => (
+                <button
+                  key={h.id}
+                  className={`sum-toc-item l${h.level}${activeHeading === h.id ? ' active' : ''}`}
+                  onClick={() => scrollToHeading(h.id)}
+                >
+                  {h.text}
+                </button>
+              ))}
+            </nav>
+          </div>
+        </aside>
+      )}
+    </div>
+  );
+
+  if (inBrowser) {
+    return (
+      <div className="sum-browser-pane">
+        <div className="sum-browser-bar">
+          {toolsBar}
+          <div className="sum-browser-right">
+            <button
+              className="icon-btn sm"
+              onClick={toggleStatus}
+              title={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
+              aria-label={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
+            >
+              {summary.status === 'conferido' ? <RotateCcw /> : <CheckCircle2 />}
+            </button>
+            <button
+              className="icon-btn sm"
+              onClick={() => setEditing(true)}
+              title="Detalhes e Markdown"
+              aria-label="Detalhes e Markdown"
+            >
+              <Pencil />
+            </button>
+            <button
+              className="icon-btn sm"
+              onClick={() => { openSummary(summary.id); go('resumos'); }}
+              title="Abrir resumo em tela cheia"
+              aria-label="Abrir resumo em tela cheia"
+            >
+              <Maximize2 />
+            </button>
+            {onCloseSplit && (
+              <button
+                className="icon-btn sm"
+                onClick={onCloseSplit}
+                title="Fechar resumo lateral"
+                aria-label="Fechar resumo lateral"
+              >
+                <X />
+              </button>
+            )}
+          </div>
+        </div>
+        <div ref={scrollRef} className="sum-browser-scroll">
+          {contentBody}
+        </div>
+        {tecMenu.node}
+        {ctxMenu.node}
+      </div>
+    );
+  }
 
   return (
     <div className="sum-reader-shell">
       <div className="sum-reader-bar">
-        <button className="btn ghost" onClick={onBack}>
-          <ArrowLeft />Resumos
-        </button>
+        <div className="sum-reader-bar-left">
+          {onBack && (
+            <button className="btn ghost" onClick={onBack}>
+              <ArrowLeft />Resumos
+            </button>
+          )}
+          {toolsBar}
+        </div>
 
         <div className="sum-reader-actions">
-          <div className="sum-font-ctl" role="group" aria-label="Tamanho da fonte">
-            <button
-              className="icon-btn sm"
-              onClick={() => changeFont(-1)}
-              disabled={fontSize <= MIN_FONT}
-              aria-label="Diminuir fonte"
-              title="Diminuir fonte"
-            >
-              <Minus />
-            </button>
-            <span className="num" title="Tamanho da fonte">{fontSize}px</span>
-            <button
-              className="icon-btn sm"
-              onClick={() => changeFont(1)}
-              disabled={fontSize >= MAX_FONT}
-              aria-label="Aumentar fonte"
-              title="Aumentar fonte"
-            >
-              <Plus />
-            </button>
-          </div>
+          <button
+            className="btn"
+            onClick={() => { openWebSummary(summary.id); go('web'); }}
+            title="Abrir este resumo ao lado do navegador"
+          >
+            <Columns2 />Abrir ao lado
+          </button>
 
           <button className="btn" onClick={toggleStatus}>
             {summary.status === 'conferido' ? (
@@ -777,8 +1507,8 @@ function SummaryReader({
             )}
           </button>
 
-          <button className="btn" onClick={() => setEditing(true)}>
-            <Pencil />Editar
+          <button className="btn" onClick={() => setEditing(true)} title="Editar detalhes, matéria, tópicos ou Markdown puro">
+            <Pencil />Detalhes / Markdown
           </button>
 
           <button className="btn primary" onClick={handleSolveQuestions}>
@@ -799,106 +1529,9 @@ function SummaryReader({
         </div>
       </div>
 
-      <div className="sum-reader-grid">
-        <article className="sum-reader-col">
-          <header className="sum-reader-head">
-            <div className="sum-reader-meta-top">
-              {subject && <Mark ink={subject.ink} progress={1}>{subject.name}</Mark>}
-              <span className={`sum-status ${summary.status}`}>
-                {summary.status === 'conferido' ? 'Conferido' : 'A conferir'}
-              </span>
-              <span className="sum-source-pill">{summarySourceLabel(summary.source, summary.sourceLabel)}</span>
-              {lawDate && (
-                <span className="sum-meta-item num">
-                  <CalendarClock size={13} />Atualizado até {lawDate}
-                </span>
-              )}
-              <span className="sum-meta-item num">
-                <Eye size={13} />{fmtReads(summary.readCount)}
-              </span>
-            </div>
-
-            <h1 className="sum-reader-title">{summary.title}</h1>
-
-            {linkedTopics.length > 0 && (
-              <div className="sum-card-topics">
-                {linkedTopics.map((t) => (
-                  <span key={t.id} className="sum-topic-chip">{t.title}</span>
-                ))}
-              </div>
-            )}
-
-            {(summary.checkNotes || editingCheckNotes) && (
-              <div className="sum-check-box">
-                <div className="sum-check-head">
-                  <span><AlertTriangle size={14} />Pontos a conferir</span>
-                  {!editingCheckNotes && (
-                    <button className="btn ghost sm" onClick={() => setEditingCheckNotes(true)}>
-                      Editar
-                    </button>
-                  )}
-                </div>
-                {editingCheckNotes ? (
-                  <div className="sum-check-edit">
-                    <textarea
-                      className="field"
-                      rows={3}
-                      value={checkNotesDraft}
-                      onChange={(e) => setCheckNotesDraft(e.target.value)}
-                      placeholder="Artigos, súmulas ou prazos para conferir na lei seca…"
-                    />
-                    <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                      <button className="btn ghost sm" onClick={() => { setCheckNotesDraft(summary.checkNotes || ''); setEditingCheckNotes(false); }}>
-                        Cancelar
-                      </button>
-                      <button
-                        className="btn primary sm"
-                        onClick={() => {
-                          updateSummary(summary.id, { checkNotes: checkNotesDraft.trim() || undefined });
-                          setEditingCheckNotes(false);
-                          notify('Pontos a conferir salvos.');
-                        }}
-                      >
-                        Salvar pontos
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <p>{summary.checkNotes}</p>
-                )}
-              </div>
-            )}
-          </header>
-
-          <div
-            ref={articleRef}
-            className="sum-md"
-            style={{ fontSize }}
-            onClick={onMarkdownClick}
-            dangerouslySetInnerHTML={{ __html: rendered.html }}
-          />
-        </article>
-
-        {rendered.toc.length > 0 && (
-          <aside className="sum-toc" aria-label="Sumário">
-            <div className="sum-toc-inner">
-              <div className="sum-toc-title">Neste resumo</div>
-              <nav>
-                {rendered.toc.map((h: TocHeading) => (
-                  <button
-                    key={h.id}
-                    className={`sum-toc-item l${h.level}${activeHeading === h.id ? ' active' : ''}`}
-                    onClick={() => scrollToHeading(h.id)}
-                  >
-                    {h.text}
-                  </button>
-                ))}
-              </nav>
-            </div>
-          </aside>
-        )}
-      </div>
+      {contentBody}
       {tecMenu.node}
+      {ctxMenu.node}
     </div>
   );
 }
@@ -925,7 +1558,6 @@ function SummaryEditor({
   const [source, setSource] = useState<SummarySource>(summary.source);
   const [sourceLabel, setSourceLabel] = useState(summary.sourceLabel || '');
   const [status, setStatus] = useState<SummaryStatus>(summary.status);
-  const [updatedLawAt, setUpdatedLawAt] = useState(summary.updatedLawAt || '');
   const [checkNotes, setCheckNotes] = useState(summary.checkNotes || '');
   const [content, setContent] = useState(summary.content);
   const [pendingAssets, setPendingAssets] = useState<SummaryAssetFile[]>([]);
@@ -969,7 +1601,6 @@ function SummaryEditor({
       source,
       sourceLabel: sourceLabel.trim() || undefined,
       status,
-      updatedLawAt: updatedLawAt || undefined,
       checkNotes: checkNotes.trim() || undefined,
       content,
     });
@@ -1043,16 +1674,6 @@ function SummaryEditor({
               value={sourceLabel}
               onChange={(e) => setSourceLabel(e.target.value)}
               placeholder="Ex.: Claude Opus"
-            />
-          </div>
-          <div>
-            <label className="label" htmlFor="se-law">Atualizado até</label>
-            <input
-              id="se-law"
-              type="date"
-              className="field"
-              value={updatedLawAt}
-              onChange={(e) => setUpdatedLawAt(e.target.value)}
             />
           </div>
           <div>
@@ -1142,7 +1763,6 @@ function CreateSummaryModal({
   const [topicIds, setTopicIds] = useState<string[]>(() => initialParsed?.matched.topicIds.length ? initialParsed.matched.topicIds : (initialTopicIds || []));
   const [source, setSource] = useState<SummarySource>(() => initialParsed?.parsed.source || 'claude');
   const [sourceLabel, setSourceLabel] = useState(() => initialParsed?.parsed.sourceLabel || '');
-  const [updatedLawAt, setUpdatedLawAt] = useState(() => initialParsed?.parsed.updatedLawAt || '');
   const [checkNotes, setCheckNotes] = useState('');
   const [content, setContent] = useState(() => initialParsed ? initialParsed.parsed.body : '');
   const [assets, setAssets] = useState<SummaryAssetFile[]>(() => imported?.assets || []);
@@ -1181,7 +1801,6 @@ function CreateSummaryModal({
       setSource(parsed.source);
       setSourceLabel(parsed.sourceLabel || '');
     }
-    if (parsed.updatedLawAt) setUpdatedLawAt(parsed.updatedLawAt);
     setContent(parsed.body);
     setUnmatchedSubject(matched.unmatchedSubject);
     setUnmatchedTopics(matched.unmatchedTopics);
@@ -1189,7 +1808,6 @@ function CreateSummaryModal({
     return true;
   };
 
-  // Quando o usuário escolhe uma matéria manualmente após uma matéria não bater, tenta casar os tópicos pendentes
   const handleSubjectChange = (nextSubjectId: string) => {
     setSubjectId(nextSubjectId);
     if (unmatchedSubject && nextSubjectId) setUnmatchedSubject(undefined);
@@ -1235,7 +1853,6 @@ function CreateSummaryModal({
         sourceLabel: sourceLabel.trim() || undefined,
         content: content.trim(),
         status: defaultStatusForSource(source),
-        updatedLawAt: updatedLawAt || undefined,
         checkNotes: checkNotes.trim() || undefined,
       },
       id,
@@ -1342,17 +1959,7 @@ function CreateSummaryModal({
             placeholder="Ex.: Claude Opus"
           />
         </div>
-        <div>
-          <label className="label" htmlFor="cm-law">Atualizado até (opcional)</label>
-          <input
-            id="cm-law"
-            type="date"
-            className="field"
-            value={updatedLawAt}
-            onChange={(e) => setUpdatedLawAt(e.target.value)}
-          />
-        </div>
-        <div className="sum-span-2">
+        <div className="sum-span-3">
           <label className="label" htmlFor="cm-notes">Pontos a conferir (opcional)</label>
           <input
             id="cm-notes"
@@ -1398,7 +2005,7 @@ function CreateSummaryModal({
                 applyFrontmatterFromRaw(pasted);
               }
             }}
-            placeholder={'Cole o resumo em Markdown aqui.\n\nSe começar com cabeçalho --- (titulo, materia, topicos, fonte, atualizado_em), os campos são preenchidos sozinhos.'}
+            placeholder={'Cole o resumo em Markdown aqui.\n\nSe começar com cabeçalho --- (titulo, materia, topicos, fonte), os campos são preenchidos sozinhos.'}
           />
         </div>
         <div className="sum-split-pane">
@@ -1670,4 +2277,3 @@ function BatchImportReportModal({
     </Modal>
   );
 }
-

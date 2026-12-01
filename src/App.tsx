@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, ListChecks, Moon, NotebookText, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, ListChecks, Moon, NotebookText, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
@@ -29,8 +29,8 @@ const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
   { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
   { id: 'pdf', label: 'Arquivos', icon: FileText, key: '3' },
-  { id: 'questoes', label: 'Questões', icon: ListChecks, key: '4' },
   { id: 'resumos', label: 'Resumos', icon: NotebookText, key: '9' },
+  { id: 'questoes', label: 'Questões', icon: ListChecks, key: '4' },
   { id: 'redacoes', label: 'Redações', icon: PenTool, key: '5' },
   { id: 'web', label: 'Navegador', icon: Globe, key: '6' },
 ];
@@ -205,7 +205,7 @@ function Sidebar() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
   const playlists = useStore((s) => s.data.playlists) || [];
-  const { start, pause, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, openSummary, setTimerSubject, updateSettings } = useStore.getState();
+  const { start, pause, commitAndReset, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, openSummary, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
   const total = durationOf(settings, timer.mode);
@@ -263,8 +263,8 @@ function Sidebar() {
                   openPdf(null);
                   go('pdf');
                 } else if (n.id === 'resumos') {
-                  openSummary(null);
-                  go('resumos');
+                  if (view === 'resumos') openSummary(null);
+                  else go('resumos');
                 } else {
                   go(n.id);
                 }
@@ -346,7 +346,12 @@ function Sidebar() {
             <span className="t num">{fmtClock(timer.remaining)}</span>
             <span className="l">{active ? MODE_LABEL[timer.mode] : 'Pomodoro'}</span>
           </button>
-          <span className="ctl">
+          <span className="ctl" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            {active && timer.mode === 'focus' && (
+              <button className="icon-btn sm" onClick={commitAndReset} aria-label="Computar e reiniciar" title="Computar tempo corrido e reiniciar">
+                <TimerReset />
+              </button>
+            )}
             <button className="icon-btn" onClick={() => (timer.running ? pause() : start())} aria-label={timer.running ? 'Pausar' : 'Iniciar'}>
               {timer.running ? <Pause /> : <Play />}
             </button>

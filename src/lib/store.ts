@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, SavedTimer, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
-import { dayKey, newTopic, nextInk, todayKey, uid } from './util';
+import { dayKey, fmtMinutes, newTopic, nextInk, todayKey, uid } from './util';
 import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
@@ -116,8 +116,13 @@ interface State {
 
   // resumos
   summaryOpen: string | null;
+  webSummaryId: string | null;
+  summaryJump: { id: string; highlightId?: string; seq: number; target?: 'summary' | 'web' } | null;
+  summaryScrolls: Record<string, number>;
   summaryDraft: { subjectId?: string; topicIds?: string[] } | null;
-  openSummary(id: string | null): void;
+  openSummary(id: string | null, highlightId?: string): void;
+  openWebSummary(id: string | null, highlightId?: string): void;
+  setSummaryScroll(id: string, top: number): void;
   startNewSummary(draft?: { subjectId?: string; topicIds?: string[] }): void;
   clearSummaryDraft(): void;
   addSummary(s: Omit<Summary, 'id' | 'createdAt' | 'updatedAt' | 'readCount'>, fixedId?: string): string;
@@ -132,6 +137,7 @@ interface State {
   start(): void;
   pause(): void;
   reset(): void;
+  commitAndReset(): void;
   skip(): void;
   setTimerSubject(id?: string): void;
   flushTimer(): void;
@@ -163,6 +169,7 @@ interface State {
 
 const durationOf = (s: Settings, m: TimerMode) => (m === 'focus' ? s.focus : m === 'short' ? s.short : s.long) * 60000;
 let pdfJumpSeq = 0;
+let summaryJumpSeq = 0;
 
 function toSavedTimer(t: Timer, now = Date.now()): SavedTimer {
   return {
@@ -451,6 +458,9 @@ export const useStore = create<State>((set, get) => {
         webPdfId: null,
         pdfJump: null,
         summaryOpen: null,
+        webSummaryId: null,
+        summaryJump: null,
+        summaryScrolls: {},
         summaryDraft: null,
         timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(d.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
@@ -467,6 +477,9 @@ export const useStore = create<State>((set, get) => {
         webPdfId: null,
         pdfJump: null,
         summaryOpen: null,
+        webSummaryId: null,
+        summaryJump: null,
+        summaryScrolls: {},
         summaryDraft: null,
         timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
       });
@@ -707,6 +720,7 @@ export const useStore = create<State>((set, get) => {
       }
       set((s) => ({
         webPdfId: id,
+        webSummaryId: id ? null : s.webSummaryId,
         pdfJump: id && targetPage ? { id, page: targetPage, seq: ++pdfJumpSeq, target: 'web' as const } : s.pdfJump,
       }));
     },
@@ -907,8 +921,11 @@ export const useStore = create<State>((set, get) => {
 
     /* resumos */
     summaryOpen: null,
+    webSummaryId: null,
+    summaryJump: null,
+    summaryScrolls: {},
     summaryDraft: null,
-    openSummary(id) {
+    openSummary(id, highlightId) {
       if (!id) {
         set({ summaryOpen: null });
         return;
@@ -918,14 +935,34 @@ export const useStore = create<State>((set, get) => {
         set({ summaryOpen: null, view: 'resumos' });
         return;
       }
-      const now = Date.now();
-      mut((d) => ({
-        ...d,
-        summaries: (d.summaries || []).map((s) =>
-          s.id === id ? { ...s, readCount: (s.readCount || 0) + 1, lastReadAt: now } : s,
-        ),
+      set((s) => ({
+        summaryOpen: id,
+        summaryDraft: null,
+        summaryJump: highlightId ? { id, highlightId, seq: ++summaryJumpSeq, target: 'summary' as const } : s.summaryJump,
+        view: 'resumos',
       }));
-      set({ summaryOpen: id, summaryDraft: null, view: 'resumos' });
+    },
+    openWebSummary(id, highlightId) {
+      if (!id) {
+        set({ webSummaryId: null });
+        return;
+      }
+      const exists = (get().data.summaries || []).some((s) => s.id === id);
+      if (!exists) {
+        set({ webSummaryId: null });
+        return;
+      }
+      set((s) => ({
+        webSummaryId: id,
+        webPdfId: null,
+        summaryJump: highlightId ? { id, highlightId, seq: ++summaryJumpSeq, target: 'web' as const } : s.summaryJump,
+      }));
+    },
+    setSummaryScroll(id, top) {
+      set((s) => {
+        if (s.summaryScrolls[id] === top) return s;
+        return { summaryScrolls: { ...s.summaryScrolls, [id]: Math.max(0, Math.round(top)) } };
+      });
     },
     startNewSummary(draft) {
       set({ summaryOpen: null, summaryDraft: draft ?? {}, view: 'resumos' });
@@ -956,7 +993,15 @@ export const useStore = create<State>((set, get) => {
     },
     removeSummary(id) {
       mut((d) => ({ ...d, summaries: (d.summaries || []).filter((s) => s.id !== id) }));
-      if (get().summaryOpen === id) set({ summaryOpen: null });
+      set((s) => {
+        const nextScrolls = { ...s.summaryScrolls };
+        delete nextScrolls[id];
+        return {
+          summaryOpen: s.summaryOpen === id ? null : s.summaryOpen,
+          webSummaryId: s.webSummaryId === id ? null : s.webSummaryId,
+          summaryScrolls: nextScrolls,
+        };
+      });
       bridge.summaryDeleteAssets(id);
     },
 
@@ -1027,8 +1072,10 @@ export const useStore = create<State>((set, get) => {
     reset() {
       const { timer, data } = get();
       const now = Date.now();
-      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
-      const synced = upsertFocusSession(data.sessions, { ...timer, accrued: timer.accrued + activeRun });
+      // Reiniciar sem computar: descarta a sessão parcial em andamento (se houver)
+      const nextSessions = timer.sessionId
+        ? data.sessions.filter((s) => s.id !== timer.sessionId)
+        : data.sessions;
       const nextTimer: Timer = {
         ...timer,
         running: false,
@@ -1038,9 +1085,51 @@ export const useStore = create<State>((set, get) => {
         sessionId: null,
         remaining: durationOf(data.settings, timer.mode),
       };
-      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+      const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
       persistNow(nextData);
+    },
+    commitAndReset() {
+      const { timer, data } = get();
+      const now = Date.now();
+      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
+      const elapsed = timer.accrued + activeRun;
+      let nextSessions = data.sessions;
+      let countedMinutes = 0;
+
+      if (timer.mode === 'focus' && elapsed >= 5000) {
+        countedMinutes = Math.max(1, Math.round(elapsed / 60000));
+        const startAt = timer.startedAt ?? (now - elapsed);
+        if (timer.sessionId) {
+          const idx = data.sessions.findIndex((s) => s.id === timer.sessionId);
+          if (idx >= 0) {
+            nextSessions = [...data.sessions];
+            nextSessions[idx] = { ...nextSessions[idx], minutes: countedMinutes, subjectId: timer.subjectId };
+          } else {
+            nextSessions = [...data.sessions, { id: timer.sessionId, subjectId: timer.subjectId, start: startAt, minutes: countedMinutes }];
+          }
+        } else {
+          nextSessions = [...data.sessions, { id: uid(), subjectId: timer.subjectId, start: startAt, minutes: countedMinutes }];
+        }
+      }
+
+      const nextTimer: Timer = {
+        ...timer,
+        running: false,
+        endsAt: null,
+        startedAt: null,
+        accrued: 0,
+        sessionId: null,
+        remaining: durationOf(data.settings, timer.mode),
+      };
+      const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
+      set({ data: nextData, timer: nextTimer });
+      persistNow(nextData);
+      if (countedMinutes > 0) {
+        get().notify(`${fmtMinutes(countedMinutes)} computados e cronômetro reiniciado.`);
+      } else {
+        get().notify('Cronômetro reiniciado.');
+      }
     },
     skip() {
       const { timer, data } = get();

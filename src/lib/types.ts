@@ -194,6 +194,18 @@ export interface SavedTimer {
 export type SummarySource = 'claude' | 'chatgpt' | 'gemini' | 'outra' | 'eu';
 export type SummaryStatus = 'a-conferir' | 'conferido';
 
+export interface SummaryHighlight {
+  id: string;
+  text: string;
+  color: string;
+  prefix?: string;
+  suffix?: string;
+  startOffset?: number;
+  headingId?: string;
+  headingText?: string;
+  createdAt: number;
+}
+
 export interface Summary {
   id: string;
   title: string;
@@ -203,12 +215,13 @@ export interface Summary {
   sourceLabel?: string;
   content: string;
   status: SummaryStatus;
-  updatedLawAt?: string; // AAAA-MM-DD
+  updatedLawAt?: string; // AAAA-MM-DD (legado)
   checkNotes?: string;
+  highlights?: SummaryHighlight[];
   createdAt: number;
   updatedAt: number;
   lastReadAt?: number;
-  readCount: number;
+  readCount?: number;
 }
 
 export interface Data {

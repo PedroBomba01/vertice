@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ChevronDown, ChevronUp, FolderOpen, ListMusic, Music, Pause, Pencil, Play, Plus,
-  Repeat, Repeat1, RotateCcw, Shuffle, SkipBack, SkipForward, Trash2, Video, VideoOff, Volume1, Volume2,
+  Repeat, Repeat1, RotateCcw, Shuffle, SkipBack, SkipForward, TimerReset, Trash2, Video, VideoOff, Volume1, Volume2,
 } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore, durationOf } from '../lib/store';
 import { AMBIENTS, STATIONS } from '../lib/audio';
@@ -22,7 +22,7 @@ export default function Focus() {
   const settings = useStore((s) => s.data.settings);
   const subjects = useStore((s) => s.data.subjects);
   const sessions = useStore((s) => s.data.sessions);
-  const { setMode, start, pause, reset, skip, setTimerSubject } = useStore.getState();
+  const { setMode, start, pause, reset, commitAndReset, skip, setTimerSubject } = useStore.getState();
 
   const total = durationOf(settings, timer.mode);
   const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
@@ -66,7 +66,15 @@ export default function Focus() {
               <button className="btn primary lg" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 128 }}>
                 {timer.running ? <><Pause />Pausar</> : <><Play />{timer.startedAt ? 'Continuar' : 'Iniciar'}</>}
               </button>
-              <button className="btn lg" onClick={reset} aria-label="Reiniciar" title="Reiniciar"><RotateCcw /></button>
+              <button className="btn lg" onClick={reset} aria-label="Reiniciar sem computar" title="Reiniciar sem computar o tempo"><RotateCcw /></button>
+              <button
+                className="btn lg"
+                onClick={commitAndReset}
+                disabled={timer.mode !== 'focus' || (!timer.running && !timer.startedAt && timer.accrued <= 0)}
+                title="Computar o tempo corrido e reiniciar o cronômetro"
+              >
+                <TimerReset />Computar e reiniciar
+              </button>
               <button className="btn lg" onClick={skip} aria-label="Pular etapa" title="Pular para a próxima etapa"><SkipForward /></button>
             </div>
             <div className="cycle" title="Focos até a pausa longa">
