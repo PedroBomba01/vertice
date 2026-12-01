@@ -1,18 +1,26 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, ExternalLink, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
-  NotebookText, PenLine, Pencil, Plus, Redo2, Save, Search, Trash2, Type, Undo2, X, Brush,
+  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
+  NotebookText, PenLine, PenTool, Pencil, Plus, Redo2, RotateCcw, Save, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
-import { useWeb, normalizeUrl } from '../lib/web';
+import { useWeb } from '../lib/web';
 import { uid } from '../lib/util';
-import type { PdfDoc, PdfExcerpt } from '../lib/types';
+import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 import Summaries from './Summaries';
+
+function googleSearchUrl(text: string): string {
+  return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
+}
+
+function googleAiModeUrl(text: string): string {
+  return 'https://www.google.com/search?udm=50&q=' + encodeURIComponent(text.trim());
+}
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
 const GAP = 18;
@@ -250,6 +258,7 @@ function MaterialsTabs() {
   const materialsTab = useStore((s) => s.materialsTab);
   const pdfsCount = useStore((s) => (s.data.pdfs || []).length);
   const summariesCount = useStore((s) => (s.data.summaries || []).length);
+  const trashCount = useStore((s) => (s.data.trash || []).length);
   const { setMaterialsTab } = useStore.getState();
 
   return (
@@ -276,6 +285,155 @@ function MaterialsTabs() {
         <span>Resumos</span>
         <span className="count num">{summariesCount}</span>
       </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={materialsTab === 'lixeira'}
+        className={`mat-tab${materialsTab === 'lixeira' ? ' on' : ''}`}
+        onClick={() => setMaterialsTab('lixeira')}
+      >
+        <Trash2 size={15} />
+        <span>Lixeira</span>
+        {trashCount > 0 && <span className="count num">{trashCount}</span>}
+      </button>
+    </div>
+  );
+}
+
+function fmtDeletedAt(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return `Excluído hoje às ${hh}:${mm}`;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `Excluído em ${dd}/${mo} às ${hh}:${mm}`;
+}
+
+function TrashView({ tabsNode }: { tabsNode: ReactNode }) {
+  const trashRaw = useStore((s) => s.data.trash) || [];
+  const subjects = useStore((s) => s.data.subjects);
+  const { restoreTrashItem, purgeTrashItem, emptyTrash, notify } = useStore.getState();
+
+  const items = useMemo(
+    () => [...trashRaw].sort((a, b) => b.deletedAt - a.deletedAt),
+    [trashRaw],
+  );
+
+  const labelFor = (it: TrashItem) => {
+    if (it.kind === 'pdf') return { title: it.doc.name, kind: 'PDF', subjectId: it.doc.subjectId, icon: <FileText size={17} /> };
+    if (it.kind === 'summary') return { title: it.summary.title, kind: 'Resumo', subjectId: it.summary.subjectId, icon: <NotebookText size={17} /> };
+    return { title: it.essay.title || it.essay.theme, kind: 'Redação', subjectId: undefined, icon: <PenTool size={17} /> };
+  };
+
+  const handleRestore = (it: TrashItem) => {
+    const ok = restoreTrashItem(it.id);
+    if (!ok) return;
+    if (it.kind === 'pdf') notify('PDF restaurado para Arquivos.');
+    else if (it.kind === 'summary') notify('Resumo restaurado para Resumos.');
+    else notify('Redação restaurada para Redações.');
+  };
+
+  const handlePurge = async (it: TrashItem) => {
+    const info = labelFor(it);
+    const confirmed = await ask(`Excluir “${info.title}” permanentemente?`, {
+      text: 'Não será possível recuperar este item depois de excluído da lixeira.',
+      action: 'Excluir de vez',
+      danger: true,
+    });
+    if (!confirmed) return;
+    purgeTrashItem(it.id);
+    notify('Item excluído permanentemente.');
+  };
+
+  const handleEmpty = async () => {
+    if (!items.length) return;
+    const confirmed = await ask('Esvaziar a lixeira?', {
+      text: `Todos os ${items.length} ${items.length === 1 ? 'item será removido' : 'itens serão removidos'} permanentemente e não poderão ser recuperados.`,
+      action: 'Esvaziar lixeira',
+      danger: true,
+    });
+    if (!confirmed) return;
+    emptyTrash();
+    notify('Lixeira esvaziada.');
+  };
+
+  return (
+    <div className="pdf-shell">
+      <main className="main">
+        <div className="page">
+          <div className="page-head">
+            <div>
+              <h1>Materiais</h1>
+              <p>
+                {items.length === 0
+                  ? 'Arquivos, resumos e redações excluídos ficam guardados aqui para recuperação.'
+                  : `${items.length} ${items.length === 1 ? 'item na lixeira' : 'itens na lixeira'}. Restaure o que apagou por engano ou exclua de vez.`}
+              </p>
+            </div>
+            {items.length > 0 && (
+              <div className="actions">
+                <button className="btn danger" onClick={handleEmpty}>
+                  <Trash2 />Esvaziar lixeira
+                </button>
+              </div>
+            )}
+          </div>
+          {tabsNode}
+
+          {items.length === 0 ? (
+            <Empty
+              icon={<Trash2 size={20} />}
+              title="A lixeira está vazia"
+              text="Quando você excluir um PDF, resumo ou redação, ele vem para cá antes de ser apagado de vez."
+            />
+          ) : (
+            <div className="trash-list">
+              {items.map((it) => {
+                const info = labelFor(it);
+                const subj = info.subjectId ? subjects.find((s) => s.id === info.subjectId) : undefined;
+                return (
+                  <div key={it.id} className="trash-row">
+                    <span className="trash-ico">{info.icon}</span>
+                    <div className="trash-meta">
+                      <span className="n">{info.title}</span>
+                      <span className="d">
+                        <span className="trash-kind">{info.kind}</span>
+                        {subj && (
+                          <span className="trash-subj">
+                            <i className="dot" style={inkVar(subj.ink)} />
+                            {subj.name}
+                          </span>
+                        )}
+                        <span>{fmtDeletedAt(it.deletedAt)}</span>
+                      </span>
+                    </div>
+                    <div className="trash-actions">
+                      <button type="button" className="btn sm" onClick={() => handleRestore(it)}>
+                        <RotateCcw size={13} />Restaurar
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        onClick={() => handlePurge(it)}
+                        title="Excluir permanentemente"
+                        aria-label="Excluir permanentemente"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </main>
     </div>
   );
 }
@@ -297,6 +455,10 @@ export default function Pdfs() {
         </main>
       </div>
     );
+  }
+
+  if (materialsTab === 'lixeira') {
+    return <TrashView tabsNode={<MaterialsTabs />} />;
   }
 
   if (!doc) return <Library tabsNode={<MaterialsTabs />} />;
@@ -334,7 +496,7 @@ function Library({ tabsNode }: { tabsNode: ReactNode }) {
   const pdfsRaw = useStore((s) => s.data.pdfs);
   const openPdfIds = useStore((s) => s.data.openPdfIds) || [];
   const subjects = useStore((s) => s.data.subjects);
-  const { addPdfs, openPdf, openPdfSplit, openWebPdf, go, removePdf } = useStore.getState();
+  const { addPdfs, openPdf, openPdfSplit, openWebPdf, go, removePdf, notify } = useStore.getState();
   const [linking, setLinking] = useState<PdfDoc | null>(null);
   const menu = useMenu();
   const pdfs = useMemo(() => [...(pdfsRaw || [])].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), [pdfsRaw]);
@@ -364,7 +526,15 @@ function Library({ tabsNode }: { tabsNode: ReactNode }) {
     { label: 'Vincular a matéria ou assunto…', icon: <Link2 />, onClick: () => setLinking(p) },
     ...(bridge.native ? [{ label: 'Mostrar na pasta', icon: <FolderOpen />, onClick: () => bridge.pdfReveal(p.path) }] : []),
     'sep',
-    { label: 'Tirar da lista', icon: <Trash2 />, danger: true, onClick: () => removePdf(p.id) },
+    {
+      label: 'Mover para a lixeira',
+      icon: <Trash2 />,
+      danger: true,
+      onClick: () => {
+        removePdf(p.id);
+        notify('PDF enviado para a lixeira.');
+      },
+    },
   ]);
 
   return (
@@ -505,7 +675,7 @@ export function PdfReader({
 }) {
   const subjects = useStore((s) => s.data.subjects);
   const pdfJump = useStore((s) => s.pdfJump);
-  const { openPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
+  const { openPdf, openWebPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
@@ -990,39 +1160,38 @@ export function PdfReader({
     if (!stage.current?.contains(sel.anchorNode)) return;
     e.preventDefault();
     e.stopPropagation();
-    const savedRange = sel.getRangeAt(0).cloneRange();
-    const isUrl = /^(https?:\/\/|www\.)\S+$/i.test(text);
+    const short = text.length > 36 ? `${text.slice(0, 36)}…` : text;
     textCtxMenu.open(e, [
       {
-        label: 'Abrir no Navegador',
-        icon: <Globe />,
-        onClick: () => {
-          useWeb.getState().open(text);
-          go('web');
-        },
-      },
-      {
-        label: 'Copiar texto',
+        label: 'Copiar',
         icon: <Copy />,
         onClick: () => {
           navigator.clipboard?.writeText(text).catch(() => {});
           notify('Texto copiado.');
         },
       },
-      'sep',
       {
-        label: 'Destacar com marca-texto',
-        icon: <Highlighter />,
+        label: 'Perguntar à IA',
+        icon: <Sparkles />,
         onClick: () => {
-          highlightFromRange(savedRange, text);
-          window.getSelection()?.removeAllRanges();
+          useWeb.getState().open(googleAiModeUrl(text), { title: `Modo IA · ${short}` });
+          if (!inBrowser) {
+            openWebPdf(doc.id, page);
+            go('web');
+          }
         },
       },
-      ...(isUrl ? [{
-        label: 'Abrir no navegador padrão',
-        icon: <ExternalLink />,
-        onClick: () => bridge.external(normalizeUrl(text)),
-      }] : []),
+      {
+        label: 'Pesquisar no Google',
+        icon: <Search />,
+        onClick: () => {
+          useWeb.getState().open(googleSearchUrl(text), { title: `Google · ${short}` });
+          if (!inBrowser) {
+            openWebPdf(doc.id, page);
+            go('web');
+          }
+        },
+      },
     ]);
   };
 

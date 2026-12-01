@@ -6,6 +6,7 @@ export const defaultSettings: Settings = {
   exam: '',
   goalMinutes: 180,
   focus: 25,
+  ankiFocus: 10,
   short: 5,
   long: 15,
   longEvery: 4,
@@ -31,6 +32,7 @@ export const emptyData = (): Data => ({
   essayThemes: [],
   questions: [],
   summaries: [],
+  trash: [],
   settings: { ...defaultSettings },
 });
 

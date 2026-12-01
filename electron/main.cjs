@@ -87,6 +87,8 @@ function createWindow() {
     hideTimerOverlay();
   });
   win.on('restore', () => scheduleTimerCheck(100));
+  win.on('resize', () => { if (!win.isFocused()) scheduleTimerCheck(100); });
+  win.on('move', () => { if (!win.isFocused()) scheduleTimerCheck(100); });
 
   if (isDev) win.loadURL(process.env.VITE_DEV_URL);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
@@ -116,12 +118,32 @@ function getTimerPosition() {
   };
 }
 
+// Quando o Vértice está aberto lado a lado com outro programa (ou em outro monitor),
+// o cronômetro interno da barra lateral continua visível na tela — nesse caso não há necessidade do timer flutuante.
+function isInternalTimerVisibleWhenUnfocused() {
+  if (!win || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return false;
+  if (win.isMaximized() || win.isFullScreen()) return false;
+  try {
+    const wb = win.getBounds();
+    const area = screen.getDisplayMatching(wb).workArea;
+    if (!area || area.width <= 0 || area.height <= 0) return false;
+    // Se a janela ocupa menos de ~82% da largura da tela (ex.: dividida ao meio / lado a lado),
+    // o outro app está ao lado e o cronômetro interno do Vértice continua à vista.
+    const widthRatio = wb.width / area.width;
+    const areaRatio = (wb.width * wb.height) / (area.width * area.height);
+    if (widthRatio <= 0.82 || areaRatio <= 0.75) return true;
+  } catch {}
+  return false;
+}
+
 function shouldShowTimerOverlay(forceAway = false) {
   if (!timerState.running || !timerState.enabled || timerDismissed) return false;
   if (!win || win.isDestroyed()) return false;
   if (forceAway || win.isMinimized() || !win.isVisible()) return true;
   const anyMainFocused = BrowserWindow.getAllWindows().some((w) => w !== timerWin && !w.isDestroyed() && w.isFocused());
-  return !anyMainFocused;
+  if (anyMainFocused) return false;
+  if (isInternalTimerVisibleWhenUnfocused()) return false;
+  return true;
 }
 
 function hideTimerOverlay() {
@@ -309,7 +331,7 @@ app.on('web-contents-created', (_e, contents) => {
             width: 520,
             height: 680,
             autoHideMenuBar: true,
-            backgroundColor: initialLightTheme() ? '#f6f7f9' : '#000000',
+            backgroundColor: currentTheme === 'light' ? '#f6f7f9' : '#000000',
             webPreferences: {
               partition: WEB_PARTITION,
               nodeIntegration: false,
@@ -1059,8 +1081,55 @@ async function fetchHtml(url) {
   try { return new TextDecoder(charset === 'iso-8859-1' ? 'windows-1252' : charset).decode(buf); } catch { return buf.toString('utf8'); }
 }
 
-const pciDates = new Map();
+const pciMeta = new Map(); // slug -> { date?: string, time?: string, publishedAt?: number }
+let pciMetaLoaded = false;
+const pciMetaFile = () => path.join(dataDir(), 'pci-news-meta.json');
+
+function loadPciMeta() {
+  if (pciMetaLoaded) return;
+  pciMetaLoaded = true;
+  try {
+    if (!fs.existsSync(pciMetaFile())) return;
+    const raw = JSON.parse(fs.readFileSync(pciMetaFile(), 'utf8'));
+    if (raw && typeof raw === 'object') {
+      for (const [slug, val] of Object.entries(raw)) {
+        if (!val || typeof val !== 'object') continue;
+        pciMeta.set(slug, {
+          date: typeof val.date === 'string' ? val.date : undefined,
+          time: typeof val.time === 'string' ? val.time : undefined,
+          publishedAt: typeof val.publishedAt === 'number' && Number.isFinite(val.publishedAt) ? val.publishedAt : undefined,
+        });
+      }
+    }
+  } catch {}
+}
+
+function savePciMeta() {
+  try {
+    const entries = [...pciMeta.entries()];
+    const trimmed = entries.length > 3000 ? entries.slice(-3000) : entries;
+    fs.mkdirSync(dataDir(), { recursive: true });
+    fs.writeFileSync(pciMetaFile(), JSON.stringify(Object.fromEntries(trimmed)));
+  } catch {}
+}
+
+function setPciMeta(slug, patch) {
+  const prev = pciMeta.get(slug) || {};
+  const next = {
+    date: patch.date || prev.date,
+    time: patch.time || prev.time,
+    publishedAt: patch.publishedAt || prev.publishedAt,
+  };
+  const changed = next.date !== prev.date || next.time !== prev.time || next.publishedAt !== prev.publishedAt;
+  if (changed) {
+    pciMeta.delete(slug);
+    pciMeta.set(slug, next);
+  }
+  return changed;
+}
+
 function collectPciDates(html) {
+  let dirty = false;
   const parts = html.split(/<h2[^>]*class=["']principal["'][^>]*>/i);
   for (let i = 1; i < parts.length; i++) {
     const end = parts[i].indexOf('</h2>');
@@ -1070,19 +1139,96 @@ function collectPciDates(html) {
     const body = parts[i].slice(end + 5);
     for (const m of body.matchAll(/href=["'](?:https?:\/\/[^"']+)?\/noticias\/([a-z0-9-]+)\/?["']/gi)) {
       const slug = m[1].toLowerCase().replace(/-+$/, '');
-      if (!pciDates.has(slug)) pciDates.set(slug, d);
+      if (!pciMeta.get(slug)?.date) {
+        if (setPciMeta(slug, { date: d })) dirty = true;
+      }
     }
   }
+  return dirty;
+}
+
+const PCI_PUB_RE = /(?:"datePublished"\s*:\s*"|<abbr[^>]*class=["']published["'][^>]*title=["']|<meta[^>]*property=["']article:published_time["'][^>]*content=["'])(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?([+-]\d{2}:?\d{2}|Z)?)?/i;
+
+function parsePciPublished(text) {
+  const m = PCI_PUB_RE.exec(text);
+  if (!m) return null;
+  const [, yyyy, mm, dd, hh, mi, ss, tz] = m;
+  const date = `${dd}/${mm}/${yyyy}`;
+  const time = hh && mi ? `${hh}:${mi}` : undefined;
+  const iso = hh && mi
+    ? `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss || '00'}${tz || '-03:00'}`
+    : `${yyyy}-${mm}-${dd}T00:00:00-03:00`;
+  const parsed = Date.parse(iso);
+  const publishedAt = Number.isFinite(parsed)
+    ? parsed
+    : Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh || 0), Number(mi || 0), Number(ss || 0));
+  return { date, time, publishedAt };
+}
+
+async function fetchArticlePublished(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await net.fetch(url, {
+      headers: { 'User-Agent': CHROME_UA(), 'Accept-Language': 'pt-BR,pt;q=0.9' },
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const html = await res.text();
+      return parsePciPublished(html);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let text = '';
+    let bytes = 0;
+    try {
+      while (bytes < 49152) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        text += decoder.decode(value, { stream: true });
+        const found = parsePciPublished(text);
+        if (found) {
+          reader.cancel().catch(() => {});
+          return found;
+        }
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+    return parsePciPublished(text);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function newsSortTimestamp(item) {
+  if (typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt) && item.publishedAt > 0) {
+    return item.publishedAt;
+  }
+  const dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(item.date || '');
+  if (!dm) return 0;
+  const tm = /^(\d{2}):(\d{2})$/.exec(item.time || '');
+  const iso = `${dm[3]}-${dm[2]}-${dm[1]}T${tm ? `${tm[1]}:${tm[2]}` : '00:00'}:00-03:00`;
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) ? ts : 0;
 }
 
 ipcMain.handle('news:pci', async (_e, region) => {
   try {
+    loadPciMeta();
+    let metaDirty = false;
     const url = `${PCI}/noticias/${REGIONS.includes(region) ? region + '/' : ''}`;
     const html = await fetchHtml(url);
-    collectPciDates(html);
-    if (REGIONS.includes(region) && pciDates.size < 400) {
+    if (collectPciDates(html)) metaDirty = true;
+    if (REGIONS.includes(region) && pciMeta.size < 400) {
       await Promise.all(['', '1', '2', '3', '4', '5'].map(async (p) => {
-        try { collectPciDates(await fetchHtml(`${PCI}/noticias/${p}`)); } catch {}
+        try {
+          if (collectPciDates(await fetchHtml(`${PCI}/noticias/${p}`))) metaDirty = true;
+        } catch {}
       }));
     }
 
@@ -1125,33 +1271,48 @@ ipcMain.handle('news:pci', async (_e, region) => {
       }
       if (items.length >= 120) continue;
 
-      const item = { id, url: `${PCI}/noticias/${slug}`, slug, title, date: pciDates.get(slug), image };
+      const cached = pciMeta.get(slug);
+      const item = {
+        id,
+        url: `${PCI}/noticias/${slug}`,
+        slug,
+        title,
+        date: cached?.date,
+        time: cached?.time,
+        publishedAt: cached?.publishedAt,
+        image,
+      };
       bySlug.set(slug, item);
       if (id) byId.set(id, item);
       items.push(item);
     }
     if (!items.length) return { ok: false, error: 'parse' };
 
-    const missing = items.filter((i) => !i.date).slice(0, 12);
+    const missing = items.filter((i) => !i.date || !i.time || !i.publishedAt);
     if (missing.length) {
-      await Promise.all(missing.map(async (it) => {
-        try {
-          const art = await fetchHtml(it.url);
-          const iso = art.match(/<abbr[^>]*class=["']published["'][^>]*title=["'](\d{4})-(\d{2})-(\d{2})/i);
-          if (iso) {
-            const d = `${iso[3]}/${iso[2]}/${iso[1]}`;
-            pciDates.set(it.slug, d);
-            it.date = d;
+      let cursor = 0;
+      const concurrency = Math.min(12, missing.length);
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (cursor < missing.length) {
+          const it = missing[cursor++];
+          const pub = await fetchArticlePublished(it.url);
+          if (pub) {
+            it.date = pub.date;
+            if (pub.time) it.time = pub.time;
+            if (pub.publishedAt) it.publishedAt = pub.publishedAt;
+            if (setPciMeta(it.slug, pub)) metaDirty = true;
           }
-        } catch {}
+        }
       }));
     }
 
-    const dateNum = (d) => {
-      const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || '');
-      return m ? Number(m[3] + m[2] + m[1]) : 0;
-    };
-    items.sort((a, b) => dateNum(b.date) - dateNum(a.date));
+    if (metaDirty) savePciMeta();
+
+    items.sort((a, b) => {
+      const diff = newsSortTimestamp(b) - newsSortTimestamp(a);
+      if (diff !== 0) return diff;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
 
     return { ok: true, items: items.map(({ slug, ...rest }) => rest), fetchedAt: Date.now() };
   } catch (e) {

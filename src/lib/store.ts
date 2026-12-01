@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, SavedTimer, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, View } from './types';
+import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, SavedTimer, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, TrashItem, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { dayKey, fmtMinutes, newTopic, nextInk, todayKey, uid } from './util';
@@ -17,8 +17,9 @@ interface Timer {
   completed: number; // focos concluídos no ciclo
   subjectId?: string;
   startedAt: number | null;
-  accrued: number; // ms de foco já contados nesta sessão
-  sessionId: string | null; // sessão em `data.sessions` vinculada ao foco atual
+  accrued: number; // ms de foco já contados no trecho da matéria atual
+  sessionId: string | null; // sessão em `data.sessions` vinculada ao trecho atual
+  sessionIds?: string[]; // todas as sessões criadas durante o ciclo de foco atual
 }
 
 interface Sound {
@@ -48,8 +49,8 @@ interface State {
   go(v: View): void;
   settingsTab: 'geral' | 'atalhos';
   setSettingsTab(t: 'geral' | 'atalhos'): void;
-  materialsTab: 'arquivos' | 'resumos';
-  setMaterialsTab(t: 'arquivos' | 'resumos'): void;
+  materialsTab: 'arquivos' | 'resumos' | 'lixeira';
+  setMaterialsTab(t: 'arquivos' | 'resumos' | 'lixeira'): void;
   notify(text: string): void;
   loadDemo(): void;
   startEmpty(): void;
@@ -130,6 +131,13 @@ interface State {
   addSummary(s: Omit<Summary, 'id' | 'createdAt' | 'updatedAt' | 'readCount'>, fixedId?: string): string;
   updateSummary(id: string, patch: Partial<Summary>): void;
   removeSummary(id: string): void;
+  moveSummary(fromId: string, toId: string, after?: boolean): void;
+  sortSummariesAlphabetically(subjectId?: string): void;
+
+  // lixeira
+  restoreTrashItem(trashId: string): boolean;
+  purgeTrashItem(trashId: string): void;
+  emptyTrash(): void;
 
   // ajustes
   updateSettings(p: Partial<Settings>): void;
@@ -169,11 +177,20 @@ interface State {
   setShowVideo(v: boolean): void;
 }
 
-const durationOf = (s: Settings, m: TimerMode) => (m === 'focus' ? s.focus : m === 'short' ? s.short : s.long) * 60000;
+const durationOf = (s: Settings, m: TimerMode, subjectId?: string) => {
+  if (m === 'focus') {
+    const mins = subjectId === ANKI_SUBJECT_ID ? (s.ankiFocus ?? 10) : s.focus;
+    return mins * 60000;
+  }
+  return (m === 'short' ? s.short : s.long) * 60000;
+};
 let pdfJumpSeq = 0;
 let summaryJumpSeq = 0;
 
 function toSavedTimer(t: Timer, now = Date.now()): SavedTimer {
+  const sessionIds = t.sessionIds?.length
+    ? (t.sessionId && !t.sessionIds.includes(t.sessionId) ? [...t.sessionIds, t.sessionId] : t.sessionIds)
+    : (t.sessionId ? [t.sessionId] : undefined);
   return {
     mode: t.mode,
     remaining: Math.max(0, Math.round(t.remaining)),
@@ -182,37 +199,43 @@ function toSavedTimer(t: Timer, now = Date.now()): SavedTimer {
     startedAt: t.startedAt,
     accrued: Math.max(0, Math.round(t.accrued)),
     sessionId: t.sessionId,
+    sessionIds,
     savedAt: now,
   };
 }
 
 function upsertFocusSession(
   sessions: Session[],
-  timer: Pick<Timer, 'mode' | 'startedAt' | 'accrued' | 'subjectId' | 'sessionId'>,
-): { sessions: Session[]; sessionId: string | null } {
+  timer: Pick<Timer, 'mode' | 'startedAt' | 'accrued' | 'subjectId' | 'sessionId' | 'sessionIds'>,
+): { sessions: Session[]; sessionId: string | null; sessionIds: string[] } {
+  const baseIds = timer.sessionIds ? [...timer.sessionIds] : [];
+  if (timer.sessionId && !baseIds.includes(timer.sessionId)) baseIds.push(timer.sessionId);
+
   if (timer.mode !== 'focus' || !timer.startedAt) {
-    return { sessions, sessionId: timer.sessionId };
+    return { sessions, sessionId: timer.sessionId, sessionIds: baseIds };
   }
   const minutes = Math.round(timer.accrued / 60000);
   if (minutes < 1) {
-    return { sessions, sessionId: timer.sessionId };
+    return { sessions, sessionId: timer.sessionId, sessionIds: baseIds };
   }
   if (timer.sessionId) {
     const idx = sessions.findIndex((s) => s.id === timer.sessionId);
     if (idx >= 0) {
       const cur = sessions[idx];
       if (cur.minutes === minutes && cur.subjectId === timer.subjectId) {
-        return { sessions, sessionId: timer.sessionId };
+        return { sessions, sessionId: timer.sessionId, sessionIds: baseIds };
       }
       const next = [...sessions];
       next[idx] = { ...cur, minutes, subjectId: timer.subjectId };
-      return { sessions: next, sessionId: timer.sessionId };
+      return { sessions: next, sessionId: timer.sessionId, sessionIds: baseIds };
     }
   }
   const id = timer.sessionId || uid();
+  if (!baseIds.includes(id)) baseIds.push(id);
   return {
     sessions: [...sessions, { id, subjectId: timer.subjectId, start: timer.startedAt, minutes }],
     sessionId: id,
+    sessionIds: baseIds,
   };
 }
 
@@ -223,12 +246,13 @@ function restoreTimer(data: Data): { timer: Timer; sessions: Session[]; dirty: b
     mode: 'focus',
     running: false,
     endsAt: null,
-    remaining: durationOf(data.settings, 'focus'),
+    remaining: durationOf(data.settings, 'focus', subjectId),
     completed: 0,
     subjectId,
     startedAt: null,
     accrued: 0,
     sessionId: null,
+    sessionIds: [],
   });
 
   const saved = data.timer;
@@ -243,17 +267,20 @@ function restoreTimer(data: Data): { timer: Timer; sessions: Session[]; dirty: b
   const startedAt = typeof saved.startedAt === 'number' && Number.isFinite(saved.startedAt) && saved.startedAt > 0 ? saved.startedAt : null;
   const savedAt = typeof saved.savedAt === 'number' && Number.isFinite(saved.savedAt) && saved.savedAt > 0 ? saved.savedAt : (startedAt ?? 0);
   const existingSessionId = typeof saved.sessionId === 'string' && data.sessions.some((s) => s.id === saved.sessionId) ? saved.sessionId : null;
-  const fullDuration = durationOf(data.settings, mode);
+  const existingSessionIds = Array.isArray(saved.sessionIds)
+    ? saved.sessionIds.filter((id) => typeof id === 'string' && data.sessions.some((s) => s.id === id))
+    : (existingSessionId ? [existingSessionId] : []);
+  const fullDuration = durationOf(data.settings, mode, subjectId);
   const remaining = typeof saved.remaining === 'number' && Number.isFinite(saved.remaining) ? saved.remaining : fullDuration;
   const sameDay = savedAt > 0 && dayKey(savedAt) === todayKey();
 
   if (!sameDay) {
-    const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId });
+    const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId, sessionIds: existingSessionIds });
     return { timer: fresh(subjectId), sessions: synced.sessions, dirty: true };
   }
 
   if (startedAt && remaining > 0) {
-    const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId });
+    const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId, sessionIds: existingSessionIds });
     return {
       timer: {
         mode,
@@ -265,13 +292,14 @@ function restoreTimer(data: Data): { timer: Timer; sessions: Session[]; dirty: b
         startedAt,
         accrued,
         sessionId: synced.sessionId,
+        sessionIds: synced.sessionIds,
       },
       sessions: synced.sessions,
       dirty: synced.sessions !== data.sessions || synced.sessionId !== (saved.sessionId ?? null) || subjectId !== saved.subjectId,
     };
   }
 
-  const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId });
+  const synced = upsertFocusSession(data.sessions, { mode, startedAt, accrued, subjectId, sessionId: existingSessionId, sessionIds: existingSessionIds });
   return {
     timer: {
       mode,
@@ -283,6 +311,7 @@ function restoreTimer(data: Data): { timer: Timer; sessions: Session[]; dirty: b
       startedAt: null,
       accrued: 0,
       sessionId: null,
+      sessionIds: [],
     },
     sessions: synced.sessions,
     dirty: synced.sessions !== data.sessions || Boolean(startedAt) || subjectId !== saved.subjectId,
@@ -332,6 +361,7 @@ function mergeWithEmpty(d: Partial<Data>): Data {
     essayThemes: Array.isArray(d.essayThemes) ? d.essayThemes : base.essayThemes,
     questions: Array.isArray(d.questions) ? d.questions : base.questions,
     summaries: Array.isArray(d.summaries) ? d.summaries : base.summaries,
+    trash: Array.isArray(d.trash) ? d.trash : base.trash,
     settings: { ...defaultSettings, ...(d.settings && typeof d.settings === 'object' ? d.settings : {}) },
   };
 }
@@ -501,6 +531,9 @@ export const useStore = create<State>((set, get) => {
     },
     updateSubject(id, patch) { mapSubject(id, (s) => ({ ...s, ...patch })); },
     removeSubject(id) {
+      if (get().timer.subjectId === id) {
+        get().setTimerSubject(undefined);
+      }
       mut((d) => {
         const removedSubject = d.subjects.find((s) => s.id === id);
         return {
@@ -524,12 +557,29 @@ export const useStore = create<State>((set, get) => {
           summaries: (d.summaries || []).map((sum) =>
             sum.subjectId === id ? { ...sum, subjectId: undefined, topicIds: [] } : sum,
           ),
+          trash: (d.trash || []).map((tr) => {
+            if (tr.kind === 'pdf') {
+              const excerpts = tr.doc.excerpts?.filter((ex) => ex.subjectId !== id);
+              return {
+                ...tr,
+                doc: {
+                  ...tr.doc,
+                  subjectId: tr.doc.subjectId === id ? undefined : tr.doc.subjectId,
+                  topicId: tr.doc.subjectId === id ? undefined : tr.doc.topicId,
+                  excerpts: excerpts?.length ? excerpts : undefined,
+                },
+              };
+            }
+            if (tr.kind === 'summary' && tr.summary.subjectId === id) {
+              return { ...tr, summary: { ...tr.summary, subjectId: undefined, topicIds: [] } };
+            }
+            return tr;
+          }),
           timer: d.timer?.subjectId === id ? { ...d.timer, subjectId: undefined } : d.timer,
         };
       });
       set((s) => ({
         subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
-        timer: s.timer.subjectId === id ? { ...s.timer, subjectId: undefined } : s.timer,
       }));
     },
     moveSubject(id, dir) {
@@ -572,6 +622,23 @@ export const useStore = create<State>((set, get) => {
         summaries: (d.summaries || []).map((sum) =>
           sum.topicIds.includes(topicId) ? { ...sum, topicIds: sum.topicIds.filter((tid) => tid !== topicId) } : sum,
         ),
+        trash: (d.trash || []).map((tr) => {
+          if (tr.kind === 'pdf') {
+            const excerpts = tr.doc.excerpts?.filter((ex) => ex.topicId !== topicId);
+            return {
+              ...tr,
+              doc: {
+                ...tr.doc,
+                topicId: tr.doc.topicId === topicId ? undefined : tr.doc.topicId,
+                excerpts: excerpts?.length ? excerpts : undefined,
+              },
+            };
+          }
+          if (tr.kind === 'summary' && tr.summary.topicIds.includes(topicId)) {
+            return { ...tr, summary: { ...tr.summary, topicIds: tr.summary.topicIds.filter((tid) => tid !== topicId) } };
+          }
+          return tr;
+        }),
       }));
     },
     moveTopic(subjectId, from, to) {
@@ -830,11 +897,10 @@ export const useStore = create<State>((set, get) => {
         pdfs: (d.pdfs || []).filter((x) => x.id !== id),
         openPdfIds: nextList,
         editalPdfId: d.editalPdfId === id ? undefined : d.editalPdfId,
+        trash: removed
+          ? [{ id: uid(), kind: 'pdf', deletedAt: Date.now(), doc: removed } as TrashItem, ...(d.trash || [])]
+          : (d.trash || []),
       }));
-      if (removed?.path) {
-        const stillUsed = curPdfs.some((x) => x.id !== id && x.path.toLowerCase() === removed.path.toLowerCase());
-        if (!stillUsed) bridge.pdfNotesSet(removed.path, []).catch(() => {});
-      }
       if (get().pdfOpen === id) {
         const curSplit = get().pdfSplit;
         if (curSplit && curSplit !== id) set({ pdfOpen: curSplit, pdfSplit: null });
@@ -861,7 +927,14 @@ export const useStore = create<State>((set, get) => {
       }));
     },
     removeEssay(id) {
-      mut((d) => ({ ...d, essays: (d.essays || []).filter((e) => e.id !== id) }));
+      const removed = (get().data.essays || []).find((e) => e.id === id);
+      mut((d) => ({
+        ...d,
+        essays: (d.essays || []).filter((e) => e.id !== id),
+        trash: removed
+          ? [{ id: uid(), kind: 'essay', deletedAt: Date.now(), essay: removed } as TrashItem, ...(d.trash || [])]
+          : (d.trash || []),
+      }));
     },
     addEssayTheme(t) {
       const id = uid();
@@ -980,14 +1053,25 @@ export const useStore = create<State>((set, get) => {
     addSummary(s, fixedId) {
       const id = fixedId || uid();
       const now = Date.now();
-      const item: Summary = {
-        ...s,
-        id,
-        createdAt: now,
-        updatedAt: now,
-        readCount: 0,
-      };
-      mut((d) => ({ ...d, summaries: [item, ...(d.summaries || [])] }));
+      mut((d) => {
+        const list = d.summaries || [];
+        const subjKey = s.subjectId || undefined;
+        let maxOrder = -1;
+        for (const x of list) {
+          if ((x.subjectId || undefined) === subjKey && typeof x.order === 'number' && x.order > maxOrder) {
+            maxOrder = x.order;
+          }
+        }
+        const item: Summary = {
+          ...s,
+          id,
+          order: maxOrder >= 0 ? maxOrder + 1 : undefined,
+          createdAt: now,
+          updatedAt: now,
+          readCount: 0,
+        };
+        return { ...d, summaries: [item, ...list] };
+      });
       return id;
     },
     updateSummary(id, patch) {
@@ -999,7 +1083,14 @@ export const useStore = create<State>((set, get) => {
       }));
     },
     removeSummary(id) {
-      mut((d) => ({ ...d, summaries: (d.summaries || []).filter((s) => s.id !== id) }));
+      const removed = (get().data.summaries || []).find((s) => s.id === id);
+      mut((d) => ({
+        ...d,
+        summaries: (d.summaries || []).filter((s) => s.id !== id),
+        trash: removed
+          ? [{ id: uid(), kind: 'summary', deletedAt: Date.now(), summary: removed } as TrashItem, ...(d.trash || [])]
+          : (d.trash || []),
+      }));
       set((s) => {
         const nextScrolls = { ...s.summaryScrolls };
         delete nextScrolls[id];
@@ -1009,18 +1100,188 @@ export const useStore = create<State>((set, get) => {
           summaryScrolls: nextScrolls,
         };
       });
-      bridge.summaryDeleteAssets(id);
+    },
+    moveSummary(fromId, toId, after = false) {
+      if (fromId === toId) return;
+      mut((d) => {
+        const summaries = d.summaries || [];
+        const validSubjects = new Set(d.subjects.map((s) => s.id));
+        const groupKey = (s: Summary) => (s.subjectId && validSubjects.has(s.subjectId) ? s.subjectId : '__none__');
+        const fromItem = summaries.find((s) => s.id === fromId);
+        const toItem = summaries.find((s) => s.id === toId);
+        if (!fromItem || !toItem) return d;
+        const gKey = groupKey(toItem);
+        if (groupKey(fromItem) !== gKey) return d;
+
+        const groupItems = summaries
+          .filter((s) => groupKey(s) === gKey)
+          .sort((a, b) => {
+            const ao = typeof a.order === 'number' ? a.order : Number.MAX_SAFE_INTEGER;
+            const bo = typeof b.order === 'number' ? b.order : Number.MAX_SAFE_INTEGER;
+            if (ao !== bo) return ao - bo;
+            return a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true });
+          });
+
+        const fromIdx = groupItems.findIndex((s) => s.id === fromId);
+        const toIdx = groupItems.findIndex((s) => s.id === toId);
+        if (fromIdx < 0 || toIdx < 0) return d;
+
+        let insertAt = toIdx + (after ? 1 : 0);
+        if (fromIdx < insertAt) insertAt--;
+        if (insertAt === fromIdx) return d;
+
+        const [moved] = groupItems.splice(fromIdx, 1);
+        groupItems.splice(insertAt, 0, moved);
+
+        const orderMap = new Map<string, number>();
+        groupItems.forEach((s, idx) => orderMap.set(s.id, idx));
+
+        return {
+          ...d,
+          summaries: summaries.map((s) => (orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id) } : s)),
+        };
+      });
+    },
+    sortSummariesAlphabetically(subjectId) {
+      mut((d) => {
+        const summaries = d.summaries || [];
+        const validSubjects = new Set(d.subjects.map((s) => s.id));
+        const groupKey = (s: Summary) => (s.subjectId && validSubjects.has(s.subjectId) ? s.subjectId : '__none__');
+        const targetKey = subjectId === undefined ? null : (subjectId && validSubjects.has(subjectId) ? subjectId : '__none__');
+
+        const byGroup = new Map<string, Summary[]>();
+        for (const s of summaries) {
+          const k = groupKey(s);
+          if (targetKey !== null && k !== targetKey) continue;
+          const arr = byGroup.get(k) || [];
+          arr.push(s);
+          byGroup.set(k, arr);
+        }
+
+        const orderMap = new Map<string, number>();
+        for (const [, list] of byGroup) {
+          list
+            .sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true }))
+            .forEach((s, idx) => orderMap.set(s.id, idx));
+        }
+
+        return {
+          ...d,
+          summaries: summaries.map((s) => (orderMap.has(s.id) ? { ...s, order: orderMap.get(s.id) } : s)),
+        };
+      });
+    },
+
+    /* lixeira */
+    restoreTrashItem(trashId) {
+      const curTrash = get().data.trash || [];
+      const item = curTrash.find((t) => t.id === trashId);
+      if (!item) return false;
+      mut((d) => {
+        const nextTrash = (d.trash || []).filter((t) => t.id !== trashId);
+        if (item.kind === 'pdf') {
+          const exists = (d.pdfs || []).some((p) => p.id === item.doc.id);
+          return {
+            ...d,
+            trash: nextTrash,
+            pdfs: exists ? (d.pdfs || []) : [item.doc, ...(d.pdfs || [])],
+          };
+        }
+        if (item.kind === 'summary') {
+          const exists = (d.summaries || []).some((s) => s.id === item.summary.id);
+          return {
+            ...d,
+            trash: nextTrash,
+            summaries: exists ? (d.summaries || []) : [item.summary, ...(d.summaries || [])],
+          };
+        }
+        const exists = (d.essays || []).some((e) => e.id === item.essay.id);
+        return {
+          ...d,
+          trash: nextTrash,
+          essays: exists ? (d.essays || []) : [item.essay, ...(d.essays || [])],
+        };
+      });
+      return true;
+    },
+    purgeTrashItem(trashId) {
+      const state = get().data;
+      const curTrash = state.trash || [];
+      const item = curTrash.find((t) => t.id === trashId);
+      if (!item) return;
+      mut((d) => ({ ...d, trash: (d.trash || []).filter((t) => t.id !== trashId) }));
+      if (item.kind === 'pdf' && item.doc.path) {
+        const lower = item.doc.path.toLowerCase();
+        const usedActive = (state.pdfs || []).some((p) => p.path.toLowerCase() === lower);
+        const usedOtherTrash = curTrash.some((t) => t.id !== trashId && t.kind === 'pdf' && t.doc.path.toLowerCase() === lower);
+        if (!usedActive && !usedOtherTrash) {
+          bridge.pdfNotesSet(item.doc.path, []).catch(() => {});
+        }
+      } else if (item.kind === 'summary') {
+        bridge.summaryDeleteAssets(item.summary.id).catch(() => {});
+      }
+    },
+    emptyTrash() {
+      const state = get().data;
+      const curTrash = state.trash || [];
+      if (!curTrash.length) return;
+      const activePaths = new Set((state.pdfs || []).map((p) => p.path.toLowerCase()));
+      mut((d) => ({ ...d, trash: [] }));
+      for (const item of curTrash) {
+        if (item.kind === 'pdf' && item.doc.path && !activePaths.has(item.doc.path.toLowerCase())) {
+          bridge.pdfNotesSet(item.doc.path, []).catch(() => {});
+        } else if (item.kind === 'summary') {
+          bridge.summaryDeleteAssets(item.summary.id).catch(() => {});
+        }
+      }
     },
 
     updateSettings(p) {
-      mut((d) => ({ ...d, settings: { ...d.settings, ...p } }));
-      const { timer, data } = get();
-      if (!timer.running && !timer.startedAt) {
-        const nextTimer: Timer = { ...timer, remaining: durationOf(data.settings, timer.mode) };
-        const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, Date.now()) };
-        set({ data: nextData, timer: nextTimer });
-        persist(nextData);
+      const prevTheme = get().data.settings.theme || 'dark';
+      const nextTheme = p.theme;
+      const applyStateUpdate = () => {
+        mut((d) => ({ ...d, settings: { ...d.settings, ...p } }));
+        const { timer, data } = get();
+        const hasCycleStarted = timer.running || timer.startedAt !== null || timer.accrued > 0 || (timer.sessionIds?.length ?? 0) > 0;
+        if (!hasCycleStarted) {
+          const nextTimer: Timer = { ...timer, remaining: durationOf(data.settings, timer.mode, timer.subjectId) };
+          const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, Date.now()) };
+          set({ data: nextData, timer: nextTimer });
+          persist(nextData);
+        }
+      };
+
+      if (nextTheme && nextTheme !== prevTheme && typeof document !== 'undefined') {
+        const root = document.documentElement;
+        const applyDom = () => {
+          root.dataset.theme = nextTheme;
+          bridge.setTheme?.(nextTheme);
+          applyStateUpdate();
+        };
+        const docAny = document as unknown as { startViewTransition?: (cb: () => void) => { finished?: Promise<unknown> } };
+        const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        if (!reduced && typeof docAny.startViewTransition === 'function') {
+          root.classList.add('theme-vt');
+          try {
+            const vt = docAny.startViewTransition(() => {
+              applyDom();
+            });
+            vt?.finished?.finally(() => {
+              root.classList.remove('theme-vt');
+            });
+            return;
+          } catch {
+            root.classList.remove('theme-vt');
+          }
+        }
+        root.classList.add('theme-transition');
+        void root.offsetHeight;
+        applyDom();
+        setTimeout(() => root.classList.remove('theme-transition'), 420);
+        return;
       }
+
+      applyStateUpdate();
     },
 
     /* timer */
@@ -1037,7 +1298,8 @@ export const useStore = create<State>((set, get) => {
         startedAt: null,
         accrued: 0,
         sessionId: null,
-        remaining: durationOf(data.settings, mode),
+        sessionIds: [],
+        remaining: durationOf(data.settings, mode, timer.subjectId),
       };
       const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
@@ -1071,7 +1333,7 @@ export const useStore = create<State>((set, get) => {
         accrued: timer.accrued + added,
       };
       const synced = upsertFocusSession(data.sessions, pausedTimer);
-      const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId };
+      const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
       const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
       set({ data: nextData, timer: finalTimer });
       persistNow(nextData);
@@ -1079,9 +1341,11 @@ export const useStore = create<State>((set, get) => {
     reset() {
       const { timer, data } = get();
       const now = Date.now();
-      // Reiniciar sem computar: descarta a sessão parcial em andamento (se houver)
-      const nextSessions = timer.sessionId
-        ? data.sessions.filter((s) => s.id !== timer.sessionId)
+      // Reiniciar sem computar: descarta todos os trechos da sessão parcial em andamento (se houver)
+      const discardIds = new Set<string>(timer.sessionIds || []);
+      if (timer.sessionId) discardIds.add(timer.sessionId);
+      const nextSessions = discardIds.size > 0
+        ? data.sessions.filter((s) => !discardIds.has(s.id))
         : data.sessions;
       const nextTimer: Timer = {
         ...timer,
@@ -1090,7 +1354,8 @@ export const useStore = create<State>((set, get) => {
         startedAt: null,
         accrued: 0,
         sessionId: null,
-        remaining: durationOf(data.settings, timer.mode),
+        sessionIds: [],
+        remaining: durationOf(data.settings, timer.mode, timer.subjectId),
       };
       const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
@@ -1102,23 +1367,34 @@ export const useStore = create<State>((set, get) => {
       const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
       const elapsed = timer.accrued + activeRun;
       let nextSessions = data.sessions;
-      let countedMinutes = 0;
+      const trackedIds = new Set<string>(timer.sessionIds || []);
+      if (timer.sessionId) trackedIds.add(timer.sessionId);
+      const hadPriorSegments = trackedIds.size > (timer.sessionId ? 1 : 0);
 
-      if (timer.mode === 'focus' && elapsed >= 5000) {
-        countedMinutes = Math.max(1, Math.round(elapsed / 60000));
-        const startAt = timer.startedAt ?? (now - elapsed);
-        if (timer.sessionId) {
-          const idx = data.sessions.findIndex((s) => s.id === timer.sessionId);
-          if (idx >= 0) {
-            nextSessions = [...data.sessions];
-            nextSessions[idx] = { ...nextSessions[idx], minutes: countedMinutes, subjectId: timer.subjectId };
+      if (timer.mode === 'focus') {
+        if (elapsed >= 30000 || (!hadPriorSegments && elapsed >= 5000)) {
+          const segMinutes = Math.max(1, Math.round(elapsed / 60000));
+          const startAt = timer.startedAt ?? (now - elapsed);
+          if (timer.sessionId) {
+            const idx = data.sessions.findIndex((s) => s.id === timer.sessionId);
+            if (idx >= 0) {
+              nextSessions = [...data.sessions];
+              nextSessions[idx] = { ...nextSessions[idx], minutes: segMinutes, subjectId: timer.subjectId };
+            } else {
+              nextSessions = [...data.sessions, { id: timer.sessionId, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
+            }
+            trackedIds.add(timer.sessionId);
           } else {
-            nextSessions = [...data.sessions, { id: timer.sessionId, subjectId: timer.subjectId, start: startAt, minutes: countedMinutes }];
+            const id = uid();
+            nextSessions = [...data.sessions, { id, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
+            trackedIds.add(id);
           }
-        } else {
-          nextSessions = [...data.sessions, { id: uid(), subjectId: timer.subjectId, start: startAt, minutes: countedMinutes }];
         }
       }
+
+      const totalCountedMinutes = nextSessions
+        .filter((s) => trackedIds.has(s.id))
+        .reduce((sum, s) => sum + s.minutes, 0);
 
       const nextTimer: Timer = {
         ...timer,
@@ -1127,13 +1403,14 @@ export const useStore = create<State>((set, get) => {
         startedAt: null,
         accrued: 0,
         sessionId: null,
-        remaining: durationOf(data.settings, timer.mode),
+        sessionIds: [],
+        remaining: durationOf(data.settings, timer.mode, timer.subjectId),
       };
       const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
       persistNow(nextData);
-      if (countedMinutes > 0) {
-        get().notify(`${fmtMinutes(countedMinutes)} computados e cronômetro reiniciado.`);
+      if (totalCountedMinutes > 0) {
+        get().notify(`${fmtMinutes(totalCountedMinutes)} computados e cronômetro reiniciado.`);
       } else {
         get().notify('Cronômetro reiniciado.');
       }
@@ -1154,7 +1431,8 @@ export const useStore = create<State>((set, get) => {
         startedAt: null,
         accrued: 0,
         sessionId: null,
-        remaining: durationOf(data.settings, next),
+        sessionIds: [],
+        remaining: durationOf(data.settings, next, timer.subjectId),
       };
       const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
@@ -1162,13 +1440,57 @@ export const useStore = create<State>((set, get) => {
     },
     setTimerSubject(id) {
       const { timer, data } = get();
+      if (timer.subjectId === id) return;
       const now = Date.now();
-      const nextTimer: Timer = { ...timer, subjectId: id };
-      let nextSessions = data.sessions;
-      if (timer.mode === 'focus' && timer.startedAt && timer.sessionId) {
-        nextSessions = upsertFocusSession(data.sessions, nextTimer).sessions;
+      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
+      const curRemaining = timer.running && timer.endsAt ? Math.max(0, timer.endsAt - now) : timer.remaining;
+      const segElapsed = timer.accrued + activeRun;
+      const hasCycleStarted = timer.running || timer.startedAt !== null || segElapsed > 0 || (timer.sessionIds?.length ?? 0) > 0;
+
+      if (timer.mode === 'focus' && hasCycleStarted) {
+        // Fecha e preserva o trecho da matéria anterior se já tiver tempo para registrar (>= 30s -> arredonda para minutos)
+        if (segElapsed >= 30000 || timer.sessionId) {
+          const synced = upsertFocusSession(data.sessions, {
+            ...timer,
+            startedAt: timer.startedAt ?? (now - segElapsed),
+            accrued: segElapsed,
+          });
+          const nextTimer: Timer = {
+            ...timer,
+            subjectId: id,
+            remaining: curRemaining,
+            endsAt: timer.running ? now + curRemaining : null,
+            startedAt: now,
+            accrued: 0,
+            sessionId: null,
+            sessionIds: synced.sessionIds,
+          };
+          const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+          set({ data: nextData, timer: nextTimer });
+          persistNow(nextData);
+          return;
+        }
+        // Menos de 30s na matéria anterior: apenas troca a matéria mantendo os segundos já corridos
+        const nextTimer: Timer = {
+          ...timer,
+          subjectId: id,
+          remaining: curRemaining,
+          endsAt: timer.running ? now + curRemaining : null,
+          accrued: segElapsed,
+        };
+        const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
+        set({ data: nextData, timer: nextTimer });
+        persist(nextData);
+        return;
       }
-      const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
+
+      const canAdjustDuration = timer.mode === 'focus' && !hasCycleStarted;
+      const nextTimer: Timer = {
+        ...timer,
+        subjectId: id,
+        remaining: canAdjustDuration ? durationOf(data.settings, 'focus', id) : timer.remaining,
+      };
+      const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
       persist(nextData);
     },
@@ -1186,13 +1508,13 @@ export const useStore = create<State>((set, get) => {
           accrued: timer.accrued + added,
         };
         const synced = upsertFocusSession(data.sessions, pausedTimer);
-        const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId };
+        const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
         set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
         return;
       }
       if (timer.startedAt) {
         const synced = upsertFocusSession(data.sessions, timer);
-        const finalTimer: Timer = { ...timer, sessionId: synced.sessionId };
+        const finalTimer: Timer = { ...timer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
         set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
       }
     },
@@ -1209,7 +1531,7 @@ export const useStore = create<State>((set, get) => {
         const breakMinuteChanged = timer.mode !== 'focus' && Math.floor(remaining / 60000) !== Math.floor(timer.remaining / 60000);
         if (focusMinuteChanged || breakMinuteChanged) {
           const synced = upsertFocusSession(data.sessions, nextTimer);
-          const finalTimer: Timer = { ...nextTimer, sessionId: synced.sessionId };
+          const finalTimer: Timer = { ...nextTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
           const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
           set({ now, data: nextData, timer: finalTimer });
           persist(nextData);
@@ -1234,14 +1556,16 @@ export const useStore = create<State>((set, get) => {
       const completed = wasFocus ? timer.completed + 1 : timer.mode === 'long' ? 0 : timer.completed;
       const next: TimerMode = wasFocus ? (completed % s.longEvery === 0 ? 'long' : 'short') : 'focus';
       if (s.chime) audio.chime();
-      if (s.notifications) bridge.notify(wasFocus ? 'Foco concluído' : 'Pausa encerrada', wasFocus ? `Hora da ${next === 'long' ? 'pausa longa' : 'pausa'}: ${next === 'long' ? s.long : s.short} min.` : `Próximo foco: ${s.focus} min.`);
-      const remainingNext = durationOf(s, next);
+      const nextFocusMins = timer.subjectId === ANKI_SUBJECT_ID ? (s.ankiFocus ?? 10) : s.focus;
+      if (s.notifications) bridge.notify(wasFocus ? 'Foco concluído' : 'Pausa encerrada', wasFocus ? `Hora da ${next === 'long' ? 'pausa longa' : 'pausa'}: ${next === 'long' ? s.long : s.short} min.` : `Próximo foco: ${nextFocusMins} min.`);
+      const remainingNext = durationOf(s, next, timer.subjectId);
       const nextTimer: Timer = {
         ...timer,
         mode: next,
         completed,
         accrued: 0,
         sessionId: null,
+        sessionIds: [],
         running: s.autoStart,
         endsAt: s.autoStart ? now + remainingNext : null,
         startedAt: s.autoStart ? now : null,

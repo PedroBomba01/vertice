@@ -43,7 +43,7 @@ export interface Bridge {
   audioPick(): Promise<{ path: string; name: string }[]>;
   audioRead(p: string): Promise<{ ok: true; data: Uint8Array; mime: string } | { ok: false; error: string }>;
   youtubeMeta(videoId: string): Promise<string | null>;
-  newsPci(region: string): Promise<{ ok: true; items: { id?: string; url: string; title: string; date?: string; image?: string }[]; fetchedAt: number } | { ok: false; error: string }>;
+  newsPci(region: string): Promise<{ ok: true; items: { id?: string; url: string; title: string; date?: string; time?: string; publishedAt?: number; image?: string }[]; fetchedAt: number } | { ok: false; error: string }>;
   updateCheck(): Promise<boolean>;
   updateGet(): Promise<UpdateState>;
   updateInstall(): Promise<boolean>;

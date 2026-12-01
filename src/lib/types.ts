@@ -77,6 +77,7 @@ export interface Settings {
   examDate?: string;
   goalMinutes: number;
   focus: number;
+  ankiFocus?: number;
   short: number;
   long: number;
   longEvery: number;
@@ -188,6 +189,7 @@ export interface SavedTimer {
   startedAt: number | null;
   accrued: number;
   sessionId?: string | null;
+  sessionIds?: string[];
   savedAt: number;
 }
 
@@ -215,6 +217,7 @@ export interface Summary {
   sourceLabel?: string;
   content: string;
   status: SummaryStatus;
+  order?: number;
   updatedLawAt?: string; // AAAA-MM-DD (legado)
   checkNotes?: string;
   highlights?: SummaryHighlight[];
@@ -223,6 +226,11 @@ export interface Summary {
   lastReadAt?: number;
   readCount?: number;
 }
+
+export type TrashItem =
+  | { id: string; kind: 'pdf'; deletedAt: number; doc: PdfDoc }
+  | { id: string; kind: 'summary'; deletedAt: number; summary: Summary }
+  | { id: string; kind: 'essay'; deletedAt: number; essay: Essay };
 
 export interface Data {
   version: 1;
@@ -241,6 +249,7 @@ export interface Data {
   essayThemes?: EssayThemeItem[];
   questions?: StudyQuestion[];
   summaries?: Summary[];
+  trash?: TrashItem[];
   seeded?: boolean;
   welcomed?: boolean;
 }

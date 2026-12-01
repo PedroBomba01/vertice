@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { bridge } from './bridge';
 
-export interface NewsItem { id?: string; url: string; title: string; date?: string; image?: string }
+export interface NewsItem { id?: string; url: string; title: string; date?: string; time?: string; publishedAt?: number; image?: string }
 export const REGIONS = [
   { id: '', label: 'Todas' },
   { id: 'nacional', label: 'Nacional' },
@@ -24,14 +24,14 @@ const sampleBadge = (abbr: string, bg: string, fg = '#fff') =>
   `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72"><rect width="72" height="72" rx="12" fill="${bg}"/><text x="36" y="42" text-anchor="middle" font-family="Inter,Arial,sans-serif" font-weight="700" font-size="18" fill="${fg}">${abbr}</text></svg>`)}`;
 
 const SAMPLE: NewsItem[] = [
-  { title: 'Polícia Militar - SP abre 2.000 vagas para Aluno-Soldado', date: todayBr(), image: sampleBadge('PMSP', '#b91c1c') },
-  { title: 'Prefeitura de Campinas - SP abre 100 vagas para Guarda Municipal de 3ª Classe', date: todayBr(), image: sampleBadge('PMC', '#1d4ed8') },
-  { title: 'CETESB - SP abre concursos públicos para diversos cargos', date: dayAgoBr(1), image: sampleBadge('CET', '#047857') },
-  { title: 'SP-Águas - SP abre concurso público com salários de até R$ 12.070,00', date: dayAgoBr(1), image: sampleBadge('SPA', '#0369a1') },
-  { title: 'Prefeitura de Jandira - SP abre quatro concursos com 1.380 vagas e salários de até R$ 12 mil', date: dayAgoBr(1), image: sampleBadge('PMJ', '#6d28d9') },
-  { title: 'Associação das Pioneiras Sociais abre processo seletivo para analista de tecnologia da informação', date: dayAgoBr(2), image: sampleBadge('APS', '#0f766e') },
-  { title: 'SAA MS abre processo seletivo com salários de até R$ 10.354,29', date: dayAgoBr(2), image: sampleBadge('SAA', '#b45309') },
-  { title: 'Prefeitura de Guaratinguetá - SP abre concurso público com salários de até R$ 18.540,71', date: dayAgoBr(3), image: sampleBadge('PMG', '#374151') },
+  { title: 'Polícia Militar - SP abre 2.000 vagas para Aluno-Soldado', date: todayBr(), time: '15:25', image: sampleBadge('PMSP', '#b91c1c') },
+  { title: 'Prefeitura de Campinas - SP abre 100 vagas para Guarda Municipal de 3ª Classe', date: todayBr(), time: '11:40', image: sampleBadge('PMC', '#1d4ed8') },
+  { title: 'CETESB - SP abre concursos públicos para diversos cargos', date: dayAgoBr(1), time: '17:12', image: sampleBadge('CET', '#047857') },
+  { title: 'SP-Águas - SP abre concurso público com salários de até R$ 12.070,00', date: dayAgoBr(1), time: '14:05', image: sampleBadge('SPA', '#0369a1') },
+  { title: 'Prefeitura de Jandira - SP abre quatro concursos com 1.380 vagas e salários de até R$ 12 mil', date: dayAgoBr(1), time: '09:30', image: sampleBadge('PMJ', '#6d28d9') },
+  { title: 'Associação das Pioneiras Sociais abre processo seletivo para analista de tecnologia da informação', date: dayAgoBr(2), time: '16:48', image: sampleBadge('APS', '#0f766e') },
+  { title: 'SAA MS abre processo seletivo com salários de até R$ 10.354,29', date: dayAgoBr(2), time: '10:15', image: sampleBadge('SAA', '#b45309') },
+  { title: 'Prefeitura de Guaratinguetá - SP abre concurso público com salários de até R$ 18.540,71', date: dayAgoBr(3), time: '13:20', image: sampleBadge('PMG', '#374151') },
 ].map((it) => ({ ...it, url: 'https://www.pciconcursos.com.br/noticias/' }));
 
 interface Feed { items: NewsItem[]; fetchedAt: number }
@@ -158,7 +158,7 @@ export const useNews = create<NewsState>((set, get) => ({
   async fetchRegion(region, force, quiet) {
     const { feeds } = get();
     const cur = feeds[region];
-    const hasMeta = cur?.items?.some((i) => i.date || i.image);
+    const hasMeta = cur?.items?.some((i) => Boolean(i.date && i.time));
     if (!force && cur && hasMeta && Date.now() - cur.fetchedAt < 15 * 60000) {
       if (!quiet) set({ status: 'ok' });
       return;

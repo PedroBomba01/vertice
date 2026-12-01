@@ -605,12 +605,15 @@ export default function Essays() {
   };
 
   const handleDeleteEssay = async (e: Essay) => {
-    const ok = await ask(`Excluir a redação "${e.title || e.theme}"?`, {
-      text: 'O texto e o histórico de correção desta redação serão apagados.',
-      action: 'Excluir redação',
+    const ok = await ask(`Mover “${e.title || e.theme}” para a lixeira?`, {
+      text: 'A redação ficará guardada na aba Lixeira em Materiais caso queira recuperá-la depois.',
+      action: 'Mover para a lixeira',
       danger: true,
     });
-    if (ok) removeEssay(e.id);
+    if (ok) {
+      removeEssay(e.id);
+      notify('Redação enviada para a lixeira.');
+    }
   };
 
   return (

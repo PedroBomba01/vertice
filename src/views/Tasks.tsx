@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, CheckSquare, ChevronDown, ChevronUp, Flag, GripHorizontal, Plus, Trash2, X } from 'lucide-react';
+import { CalendarDays, CheckSquare, ChevronUp, Flag, GripHorizontal, Plus, Trash2, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import type { Task } from '../lib/types';
 import { addDays, dayKey, relDay, shortDate, todayKey } from '../lib/util';
@@ -193,23 +193,40 @@ export default function Tasks() {
     return out;
   }, [tasks, filter, today]);
 
+  const [mounted, setMounted] = useState(tasksOpen);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (tasksOpen) {
+      setMounted(true);
+      setClosing(false);
+      return;
+    }
+    setClosing(true);
+    const t = setTimeout(() => {
+      setMounted(false);
+      setClosing(false);
+    }, 185);
+    return () => clearTimeout(t);
+  }, [tasksOpen]);
+
   const since7d = addDays(today, -6);
   const doneWeek = tasks.filter((t) => t.doneAt && dayKey(t.doneAt) >= since7d).length;
   const dueToday = tasks.filter((t) => t.due === today);
   const doneToday = dueToday.filter((t) => t.done).length;
 
-  if (!tasksOpen) return null;
+  if (!mounted) return null;
 
   return (
     <>
       {interacting && <div className="tasks-pad-shield" />}
       <aside
-        className={`tasks-pad${rect.collapsed ? ' collapsed' : ''}${interacting ? ' interacting' : ''}`}
+        className={`tasks-pad${rect.collapsed ? ' collapsed' : ''}${interacting ? ' interacting' : ''}${closing ? ' closing' : ''}`}
         style={{
           left: rect.x,
           top: rect.y,
           width: rect.w,
-          height: rect.collapsed ? 'auto' : rect.h,
+          height: rect.collapsed ? 45 : rect.h,
         }}
         aria-label="Bloco de tarefas"
       >
@@ -245,12 +262,12 @@ export default function Tasks() {
           <GripHorizontal size={14} className="tp-grip" />
           <div className="tp-actions">
             <button
-              className="icon-btn sm"
+              className="icon-btn sm tp-collapse-btn"
               onClick={() => setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }))}
               aria-label={rect.collapsed ? 'Expandir tarefas' : 'Recolher tarefas'}
               title={rect.collapsed ? 'Expandir' : 'Recolher'}
             >
-              {rect.collapsed ? <ChevronDown /> : <ChevronUp />}
+              <ChevronUp className={`tp-chevron${rect.collapsed ? ' is-collapsed' : ''}`} />
             </button>
             <button
               className="icon-btn sm"
@@ -263,90 +280,88 @@ export default function Tasks() {
           </div>
         </header>
 
-        {!rect.collapsed && (
-          <>
-            <div className="tp-add">
-              <div className="tp-add-top">
-                <input
-                  placeholder="O que precisa ser feito?"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && submit()}
-                  aria-label="Nova tarefa"
-                />
-                <button className="btn primary tp-add-btn" onClick={submit} disabled={!title.trim()} title="Adicionar tarefa">
-                  <Plus />Adicionar
-                </button>
-              </div>
-              <div className="tp-add-meta">
-                <DueChip value={due} onChange={setDue} />
-                <select className="field tp-subj-select" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} aria-label="Matéria">
-                  <option value="">Sem matéria</option>
-                  {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
-                <button
-                  className={`chip tp-prio-chip${priority ? ' on' : ''}`}
-                  onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)}
-                  title="Prioridade"
-                  aria-label="Prioridade"
-                >
-                  <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--fire)' : undefined }} />
-                  {['Normal', 'Alta', 'Urgente'][priority]}
-                </button>
-              </div>
+        <div className="tp-content" aria-hidden={rect.collapsed}>
+          <div className="tp-add">
+            <div className="tp-add-top">
+              <input
+                placeholder="O que precisa ser feito?"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && submit()}
+                aria-label="Nova tarefa"
+              />
+              <button className="btn primary tp-add-btn" onClick={submit} disabled={!title.trim()} title="Adicionar tarefa">
+                <Plus />Adicionar
+              </button>
             </div>
-
-            <div className="tp-bar">
-              <div className="seg tp-seg" role="group" aria-label="Filtro">
-                <button aria-pressed={filter === 'hoje'} onClick={() => setFilter('hoje')}>Hoje<span className="count">{counts.hoje}</span></button>
-                <button aria-pressed={filter === 'semana'} onClick={() => setFilter('semana')}>7 dias<span className="count">{counts.semana}</span></button>
-                <button aria-pressed={filter === 'todas'} onClick={() => setFilter('todas')}>Todas<span className="count">{counts.todas}</span></button>
-                <button aria-pressed={filter === 'feitas'} onClick={() => setFilter('feitas')}>Feitas<span className="count">{counts.feitas}</span></button>
-              </div>
+            <div className="tp-add-meta">
+              <DueChip value={due} onChange={setDue} />
+              <select className="field tp-subj-select" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} aria-label="Matéria">
+                <option value="">Sem matéria</option>
+                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+              <button
+                className={`chip tp-prio-chip${priority ? ' on' : ''}`}
+                onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)}
+                title="Prioridade"
+                aria-label="Prioridade"
+              >
+                <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--fire)' : undefined }} />
+                {['Normal', 'Alta', 'Urgente'][priority]}
+              </button>
             </div>
+          </div>
 
-            <div className="tp-body">
-              {groups.length === 0 ? (
-                <Empty
-                  icon={<CheckSquare size={18} />}
-                  title={filter === 'feitas' ? 'Nenhuma tarefa concluída' : 'Nada por aqui'}
-                  text={filter === 'feitas' ? 'Marque tarefas como feitas e elas aparecem aqui.' : 'Escreva uma tarefa acima e tecle Enter.'}
-                />
-              ) : (
-                groups.map((g) => (
-                  <div className="tp-group" key={g.key}>
-                    <h3 className={g.late ? 'late' : ''}>
-                      {g.title.charAt(0).toUpperCase() + g.title.slice(1)}
-                      <span>{g.items.length}</span>
-                    </h3>
-                    {g.items.map((t) => <TaskRow key={t.id} t={t} />)}
-                  </div>
-                ))
-              )}
+          <div className="tp-bar">
+            <div className="seg tp-seg" role="group" aria-label="Filtro">
+              <button aria-pressed={filter === 'hoje'} onClick={() => setFilter('hoje')}>Hoje<span className="count">{counts.hoje}</span></button>
+              <button aria-pressed={filter === 'semana'} onClick={() => setFilter('semana')}>7 dias<span className="count">{counts.semana}</span></button>
+              <button aria-pressed={filter === 'todas'} onClick={() => setFilter('todas')}>Todas<span className="count">{counts.todas}</span></button>
+              <button aria-pressed={filter === 'feitas'} onClick={() => setFilter('feitas')}>Feitas<span className="count">{counts.feitas}</span></button>
+            </div>
+          </div>
 
-              {filter === 'feitas' && counts.feitas > 0 && (
-                <div style={{ padding: '8px 4px 4px' }}>
-                  <button
-                    className="btn ghost"
-                    onClick={async () => {
-                      const doneTasks = tasks.filter((t) => t.done);
-                      if (await ask(`Apagar ${doneTasks.length} tarefa(s) concluída(s)?`, { text: 'Elas saem da lista e das contagens.', action: 'Apagar concluídas', danger: true })) {
-                        useStore.getState().clearDone();
-                      }
-                    }}
-                  >
-                    <Trash2 />Limpar concluídas
-                  </button>
+          <div className="tp-body">
+            {groups.length === 0 ? (
+              <Empty
+                icon={<CheckSquare size={18} />}
+                title={filter === 'feitas' ? 'Nenhuma tarefa concluída' : 'Nada por aqui'}
+                text={filter === 'feitas' ? 'Marque tarefas como feitas e elas aparecem aqui.' : 'Escreva uma tarefa acima e tecle Enter.'}
+              />
+            ) : (
+              groups.map((g) => (
+                <div className="tp-group" key={g.key}>
+                  <h3 className={g.late ? 'late' : ''}>
+                    {g.title.charAt(0).toUpperCase() + g.title.slice(1)}
+                    <span>{g.items.length}</span>
+                  </h3>
+                  {g.items.map((t) => <TaskRow key={t.id} t={t} />)}
                 </div>
-              )}
-            </div>
+              ))
+            )}
 
-            <footer className="tp-foot">
-              <span className="num">Hoje: <b>{doneToday}/{dueToday.length}</b> concluídas</span>
-              <span className="num">Últimos 7 dias: <b>{doneWeek}</b></span>
-            </footer>
-          </>
-        )}
+            {filter === 'feitas' && counts.feitas > 0 && (
+              <div style={{ padding: '8px 4px 4px' }}>
+                <button
+                  className="btn ghost"
+                  onClick={async () => {
+                    const doneTasks = tasks.filter((t) => t.done);
+                    if (await ask(`Apagar ${doneTasks.length} tarefa(s) concluída(s)?`, { text: 'Elas saem da lista e das contagens.', action: 'Apagar concluídas', danger: true })) {
+                      useStore.getState().clearDone();
+                    }
+                  }}
+                >
+                  <Trash2 />Limpar concluídas
+                </button>
+              </div>
+            )}
+          </div>
+
+          <footer className="tp-foot">
+            <span className="num">Hoje: <b>{doneToday}/{dueToday.length}</b> concluídas</span>
+            <span className="num">Últimos 7 dias: <b>{doneWeek}</b></span>
+          </footer>
+        </div>
       </aside>
     </>
   );

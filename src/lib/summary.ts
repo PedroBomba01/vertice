@@ -44,13 +44,6 @@ export function slugifyFileName(s: string): string {
   return clean || 'resumo';
 }
 
-export function formatLawDate(iso?: string): string | null {
-  if (!iso) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
-  if (!m) return null;
-  return `${m[3]}/${m[2]}/${m[1]}`;
-}
-
 export function normalizeLawDate(raw?: string): string | undefined {
   if (!raw) return undefined;
   const s = raw.trim().replace(/^["']|["']$/g, '');
@@ -463,6 +456,7 @@ export type SummaryBlock =
   | { id: string; type: 'table'; headers: string[]; align: ('left' | 'center' | 'right' | null)[]; rows: string[][] }
   | { id: string; type: 'code'; lang: string; code: string }
   | { id: string; type: 'image'; alt: string; src: string; title?: string }
+  | { id: string; type: 'qa'; question: string; answer: string }
   | { id: string; type: 'hr' }
   | { id: string; type: 'raw'; raw: string };
 
@@ -522,8 +516,47 @@ export function parseMarkdownBlocks(markdown: string): SummaryBlock[] {
   const tokens = lexer.lexer(src);
   const blocks: SummaryBlock[] = [];
 
-  for (const tok of tokens as Token[]) {
+  const tokenList = tokens as Token[];
+  for (let ti = 0; ti < tokenList.length; ti++) {
+    const tok = tokenList[ti];
     if (tok.type === 'space') continue;
+    if (tok.type === 'html') {
+      const rawHtml = (tok.raw || '').trim();
+      const singleQa = rawHtml.match(/^<details\b[^>]*>\s*<summary\b[^>]*>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>$/i);
+      if (singleQa) {
+        blocks.push({
+          id: uid(),
+          type: 'qa',
+          question: singleQa[1].trim(),
+          answer: singleQa[2].trim(),
+        });
+        continue;
+      }
+      if (/^<details\b/i.test(rawHtml) && !/<\/details>/i.test(rawHtml)) {
+        let combined = rawHtml;
+        let endIdx = -1;
+        for (let tj = ti + 1; tj < tokenList.length; tj++) {
+          combined += '\n' + (tokenList[tj].raw || '');
+          if (/<\/details>/i.test(tokenList[tj].raw || '')) {
+            endIdx = tj;
+            break;
+          }
+        }
+        if (endIdx > ti) {
+          const multiQa = combined.trim().match(/^<details\b[^>]*>\s*<summary\b[^>]*>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>$/i);
+          if (multiQa) {
+            blocks.push({
+              id: uid(),
+              type: 'qa',
+              question: multiQa[1].trim(),
+              answer: multiQa[2].trim(),
+            });
+            ti = endIdx;
+            continue;
+          }
+        }
+      }
+    }
     if (tok.type === 'heading') {
       const h = tok as Tokens.Heading;
       const depth = Math.max(1, Math.min(4, h.depth)) as 1 | 2 | 3 | 4;
@@ -650,6 +683,9 @@ export function blocksToMarkdown(blocks: SummaryBlock[]): string {
       case 'image':
         parts.push(`![${b.alt}](${b.src}${b.title ? ` "${b.title}"` : ''})`);
         break;
+      case 'qa':
+        parts.push(`<details>\n<summary>${b.question.trim() || 'Pergunta'}</summary>\n\n${b.answer.trim()}\n</details>`);
+        break;
       case 'hr':
         parts.push('---');
         break;
@@ -661,7 +697,444 @@ export function blocksToMarkdown(blocks: SummaryBlock[]): string {
   return parts.join('\n\n') + (parts.length ? '\n' : '');
 }
 
-export function buildTocFromBlocks(blocks: SummaryBlock[]): { toc: TocHeading[]; headingIds: Record<string, string> } {
+/* ==================== Hidden Question Answers (Gabarito dentro da pergunta) ==================== */
+
+export interface FoldedQuestionGroup {
+  startBlockId: string;
+  memberBlockIds: string[];
+  number?: number;
+  answerMd: string;
+}
+
+export interface HiddenAnswersAnalysis {
+  listItemAnswers: Record<string, string>;
+  hiddenListItemKeys: Set<string>;
+  blockGroups: Record<string, FoldedQuestionGroup>;
+  groupedMemberIds: Set<string>;
+  hiddenBlockIds: Set<string>;
+}
+
+function stripMdPlain(s: string): string {
+  return (s || '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim();
+}
+
+function getGabaritoHeaderLevel(block: SummaryBlock): number | null {
+  if (block.type !== 'heading' && block.type !== 'paragraph') return null;
+  const firstLine = block.text.split('\n')[0] || '';
+  if (block.type === 'paragraph' && block.text.includes('\n')) return null;
+  const clean = stripMdPlain(firstLine)
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .replace(/^\d+(?:\.\d+)*[.)\-–—]?\s*/, '')
+    .replace(/[:\-–—\s]+$/, '')
+    .trim();
+  const norm = normalizeMatch(clean);
+  if (!norm) return null;
+  const isGab =
+    /^gabarito(?:\s+(?:comentado|comentados|oficial|final|rapido|das\s+questoes|dos\s+exercicios|do\s+simulado|e\s+comentarios|e\s+justificativas|e\s+resolucao|respostas))?$/.test(norm) ||
+    /^respostas?(?:\s+(?:comentadas|das\s+questoes|dos\s+exercicios|finais|corretas|do\s+simulado))?$/.test(norm) ||
+    /^chave\s+de\s+respostas?$/.test(norm) ||
+    /^resolucao(?:\s+(?:comentada|das\s+questoes|dos\s+exercicios))?$/.test(norm) ||
+    /^comentarios?\s+(?:das\s+questoes|do\s+gabarito)$/.test(norm);
+  if (!isGab) return null;
+  return block.type === 'heading' ? block.depth : 5;
+}
+
+function extractInlineGabaritoSectionBlock(block: SummaryBlock): string | null {
+  if (block.type !== 'paragraph' && block.type !== 'blockquote') return null;
+  const m = block.text.match(
+    /^\s*(?:\*{1,2}|_{1,2})?(?:gabarito(?:\s+comentado|\s+das\s+quest[oõ]es)?|respostas?(?:\s+comentadas)?)(?:\*{1,2}|_{1,2})?\s*[:\-–—]\s*(?:\*{1,2}|_{1,2})?\s*([\s\S]+)$/i,
+  );
+  return m ? m[1].trim() : null;
+}
+
+function isQuestionsSectionHeader(block: SummaryBlock): boolean {
+  if (block.type !== 'heading' && block.type !== 'paragraph') return false;
+  if (block.type === 'paragraph' && block.text.includes('\n')) return false;
+  const norm = normalizeMatch(stripMdPlain(block.text));
+  if (!norm) return false;
+  return /\b(?:questoes|questao|exercicios|simulado|mini simulado|fixacao|teste rapido|teste seus conhecimentos|perguntas|revisao ativa|pratique|bateria de questoes|hora de praticar|certo ou errado|julgue os itens)\b/.test(norm);
+}
+
+function extractCompactLineAnswers(text: string): Map<number, string> | null {
+  const singleLine = text.replace(/\n+/g, ' ').trim();
+  const pairs = new Map<number, string>();
+  const re = /(?:^|[\s|,;·•/]+)(?:\*{1,2})?(?:q(?:uest[aã]o)?\s*)?(\d{1,2})\s*(?:[-–—:.)])\s*(?:\*{1,2})?\s*([^|,;·•\n]+?)(?=(?:\s*[|,;·•]\s*|\s+)(?:\*{1,2})?(?:q(?:uest[aã]o)?\s*)?\d{1,2}\s*[-–—:.)]|$)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(singleLine))) {
+    const n = Number(m[1]);
+    const val = m[2].trim();
+    if (n >= 1 && n <= 99 && val && !pairs.has(n)) {
+      pairs.set(n, val);
+    }
+  }
+  return pairs.size >= 2 ? pairs : null;
+}
+
+function matchNumberedStart(line: string): { num: number; rest: string } | null {
+  const cleanLead = line.trim();
+  if (!cleanLead) return null;
+  const qMatch = cleanLead.match(
+    /^(?:\*{1,2}|_{1,2})?(?:quest[aã]o|item|pergunta|q\.?)\s*0*(\d{1,2})\b(?:\*{1,2}|_{1,2})?\s*(?:\([^)]*\))?\s*[:\-–—.)]*\s*(?:\*{1,2}|_{1,2})?\s*([\s\S]*)$/i,
+  );
+  if (qMatch) {
+    return { num: Number(qMatch[1]), rest: qMatch[2].trim() };
+  }
+  const nMatch = cleanLead.match(
+    /^(?:\*{1,2}|_{1,2})?0*(\d{1,2})\s*[.)\-–—:]\s*(?:\*{1,2}|_{1,2})?\s*([\s\S]+)$/,
+  );
+  if (nMatch) {
+    const num = Number(nMatch[1]);
+    if (num >= 1 && num <= 99) {
+      return { num, rest: nMatch[2].trim() };
+    }
+  }
+  return null;
+}
+
+function parseGabaritoAnswers(sectionBlocks: SummaryBlock[], inlineBody?: string): Map<number, string> {
+  const answers = new Map<number, string>();
+  let currentNum: number | null = null;
+
+  const appendAnswer = (num: number, chunk: string) => {
+    const trimmed = chunk.trim();
+    if (!trimmed) return;
+    const prev = answers.get(num);
+    answers.set(num, prev ? `${prev}\n${trimmed}` : trimmed);
+  };
+
+  const parseTextBody = (text: string) => {
+    const compact = extractCompactLineAnswers(text);
+    if (compact) {
+      for (const [k, v] of compact) answers.set(k, v);
+      currentNum = null;
+      return;
+    }
+    for (const line of text.split('\n')) {
+      const m = matchNumberedStart(line);
+      if (m) {
+        currentNum = m.num;
+        if (m.rest) appendAnswer(m.num, m.rest);
+      } else if (currentNum !== null && line.trim()) {
+        appendAnswer(currentNum, line.trim());
+      }
+    }
+  };
+
+  if (inlineBody) parseTextBody(inlineBody);
+
+  for (const b of sectionBlocks) {
+    if (b.type === 'list') {
+      let autoCounter = 0;
+      let activeItemNum: number | null = null;
+      for (const it of b.items) {
+        if (it.indent === 0) {
+          const explicit = matchNumberedStart(it.text);
+          if (explicit) {
+            activeItemNum = explicit.num;
+            autoCounter = explicit.num;
+            appendAnswer(explicit.num, explicit.rest || it.text);
+          } else {
+            autoCounter += 1;
+            activeItemNum = autoCounter;
+            appendAnswer(autoCounter, it.text);
+          }
+        } else if (activeItemNum !== null && it.text.trim()) {
+          appendAnswer(activeItemNum, `• ${it.text.trim()}`);
+        }
+      }
+      currentNum = activeItemNum;
+      continue;
+    }
+    if (b.type === 'table') {
+      for (const row of b.rows) {
+        const first = stripMdPlain(row[0] || '');
+        const nm = first.match(/^(?:q(?:uest[aã]o)?|item|#)?\s*0*(\d{1,2})\b/i);
+        if (!nm) continue;
+        const num = Number(nm[1]);
+        const restCols = row.slice(1).map((c) => c.trim()).filter(Boolean);
+        if (restCols.length) {
+          const formatted = restCols.length >= 2
+            ? `**${stripMdPlain(restCols[0])}** — ${restCols.slice(1).join(' · ')}`
+            : restCols[0];
+          appendAnswer(num, formatted);
+        }
+      }
+      currentNum = null;
+      continue;
+    }
+    if (b.type === 'paragraph' || b.type === 'blockquote' || b.type === 'heading') {
+      parseTextBody(b.text);
+    }
+  }
+
+  return answers;
+}
+
+function getBlockQuestionStartNumber(block: SummaryBlock): number | null {
+  if (block.type === 'heading' || block.type === 'paragraph') {
+    const firstLine = block.text.split('\n')[0] || '';
+    const m = matchNumberedStart(firstLine);
+    return m ? m.num : null;
+  }
+  return null;
+}
+
+/**
+ * Detecta seções de gabarito ao final de questões (ou respostas inline "Gabarito:/Resposta:")
+ * e associa cada resposta de forma oculta à respectiva pergunta para exibição interativa.
+ */
+export function detectHiddenQuestionAnswers(blocks: SummaryBlock[]): HiddenAnswersAnalysis {
+  const listItemAnswers: Record<string, string> = {};
+  const hiddenListItemKeys = new Set<string>();
+  const blockGroups: Record<string, FoldedQuestionGroup> = {};
+  const groupedMemberIds = new Set<string>();
+  const hiddenBlockIds = new Set<string>();
+
+  if (!blocks.length) {
+    return { listItemAnswers, hiddenListItemKeys, blockGroups, groupedMemberIds, hiddenBlockIds };
+  }
+
+  // 1. Encontra todas as seções de Gabarito / Respostas no final (ou entre blocos de questões)
+  let prevBoundary = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const blk = blocks[i];
+    const headerLevel = getGabaritoHeaderLevel(blk);
+    let inlineGabBody: string | null = null;
+    if (headerLevel === null) {
+      const candidateBody = extractInlineGabaritoSectionBlock(blk);
+      if (candidateBody) {
+        const parsedInline = parseGabaritoAnswers([], candidateBody);
+        if (parsedInline.size >= 2) inlineGabBody = candidateBody;
+      }
+    }
+    if (headerLevel === null && !inlineGabBody) continue;
+
+    // Determina fim da seção de gabarito
+    let gabEnd = i + 1;
+    if (headerLevel !== null) {
+      while (gabEnd < blocks.length) {
+        const next = blocks[gabEnd];
+        if (next.type === 'heading' && next.depth <= headerLevel) break;
+        if (next.type === 'hr') break;
+        if (isQuestionsSectionHeader(next)) break;
+        if (getGabaritoHeaderLevel(next) !== null) break;
+        gabEnd++;
+      }
+    }
+
+    const sectionBlocks = headerLevel !== null ? blocks.slice(i + 1, gabEnd) : [];
+    const answers = parseGabaritoAnswers(sectionBlocks, inlineGabBody || undefined);
+    if (answers.size === 0) continue;
+
+    // Determina onde começam as questões correspondentes a este gabarito
+    let searchStart = prevBoundary;
+    for (let k = i - 1; k >= prevBoundary; k--) {
+      if (isQuestionsSectionHeader(blocks[k])) {
+        searchStart = k + 1;
+        break;
+      }
+    }
+    if (searchStart === prevBoundary) {
+      // Sem título explícito de "Questões": limita ao título de seção mais próximo acima
+      for (let k = i - 1; k >= prevBoundary; k--) {
+        const bk = blocks[k];
+        if (bk.type === 'heading' && bk.depth <= 2) {
+          searchStart = k + 1;
+          break;
+        }
+      }
+    }
+
+    let matchedCount = 0;
+
+    // Estratégia A: perguntas numeradas em blocos individuais (### Questão 1, **1.**, ou listas de 1 item intercaladas com alternativas)
+    const blockStarts: { idx: number; num: number }[] = [];
+    let runningOrderedListNum = 0;
+    for (let k = searchStart; k < i; k++) {
+      const b = blocks[k];
+      if (hiddenBlockIds.has(b.id)) continue;
+      const explicitNum = getBlockQuestionStartNumber(b);
+      if (explicitNum !== null && answers.has(explicitNum)) {
+        blockStarts.push({ idx: k, num: explicitNum });
+        runningOrderedListNum = explicitNum;
+        continue;
+      }
+      if (b.type === 'list') {
+        const topOrdered = b.items.filter((it) => it.indent === 0 && it.ordered);
+        if (topOrdered.length === 1) {
+          const explicitItem = matchNumberedStart(topOrdered[0].text);
+          const candidateNum = explicitItem ? explicitItem.num : runningOrderedListNum + 1;
+          if (answers.has(candidateNum)) {
+            blockStarts.push({ idx: k, num: candidateNum });
+            runningOrderedListNum = candidateNum;
+          }
+        }
+      }
+    }
+
+    // Estratégia B: uma lista com múltiplos itens numerados (1. Pergunta...\n2. Pergunta...)
+    const multiItemLists: { idx: number; block: Extract<SummaryBlock, { type: 'list' }>; topCount: number }[] = [];
+    for (let k = searchStart; k < i; k++) {
+      const b = blocks[k];
+      if (b.type === 'list') {
+        const topItems = b.items.filter((it) => it.indent === 0);
+        if (topItems.length >= 2) {
+          multiItemLists.push({ idx: k, block: b, topCount: topItems.length });
+        }
+      }
+    }
+
+    const useBlockStarts =
+      blockStarts.length >= 2 ||
+      (blockStarts.length >= 1 && multiItemLists.length === 0);
+
+    if (useBlockStarts) {
+      for (let s = 0; s < blockStarts.length; s++) {
+        const { idx: qIdx, num } = blockStarts[s];
+        const answerMd = answers.get(num);
+        if (!answerMd) continue;
+        const limit = s + 1 < blockStarts.length ? blockStarts[s + 1].idx : i;
+        const memberBlockIds: string[] = [];
+        for (let m = qIdx + 1; m < limit; m++) {
+          const mb = blocks[m];
+          if (mb.type === 'hr') break;
+          if (mb.type === 'heading' && getBlockQuestionStartNumber(mb) === null) break;
+          memberBlockIds.push(mb.id);
+          groupedMemberIds.add(mb.id);
+        }
+        blockGroups[blocks[qIdx].id] = {
+          startBlockId: blocks[qIdx].id,
+          memberBlockIds,
+          number: num,
+          answerMd,
+        };
+        matchedCount++;
+      }
+    } else if (multiItemLists.length > 0) {
+      // Escolhe a lista mais próxima do gabarito (ou a que tem o mesmo número de itens do gabarito)
+      const best =
+        [...multiItemLists].reverse().find((l) => l.topCount === answers.size) ||
+        multiItemLists[multiItemLists.length - 1];
+      let counter = 0;
+      for (const it of best.block.items) {
+        if (it.indent !== 0) continue;
+        const explicit = matchNumberedStart(it.text);
+        const num = explicit ? explicit.num : ++counter;
+        if (explicit) counter = explicit.num;
+        const ans = answers.get(num);
+        if (ans) {
+          listItemAnswers[`${best.block.id}:${it.id}`] = ans;
+          matchedCount++;
+        }
+      }
+    }
+
+    if (matchedCount > 0) {
+      for (let h = i; h < gabEnd; h++) {
+        hiddenBlockIds.add(blocks[h].id);
+      }
+      if (i > 0 && blocks[i - 1].type === 'hr') {
+        hiddenBlockIds.add(blocks[i - 1].id);
+      }
+      prevBoundary = gabEnd;
+      i = gabEnd - 1;
+    }
+  }
+
+  // 2. Respostas inline logo abaixo de uma pergunta (ex.: parágrafo/citação "Gabarito: ..." ou subitem de lista "Gabarito: ...")
+  for (let i = 0; i < blocks.length; i++) {
+    const blk = blocks[i];
+    if (hiddenBlockIds.has(blk.id)) continue;
+
+    // 2a. Subitem de lista começando com "Gabarito:" ou "Resposta:"
+    if (blk.type === 'list') {
+      let lastTopId: string | null = null;
+      for (const it of blk.items) {
+        if (it.indent === 0) {
+          lastTopId = it.id;
+        } else if (lastTopId) {
+          const m = it.text.match(
+            /^\s*(?:\*{1,2}|_{1,2})?(?:gabarito(?:\s+comentado)?|resposta(?:\s+comentada)?)(?:\*{1,2}|_{1,2})?\s*[:\-–—]\s*(?:\*{1,2}|_{1,2})?\s*([\s\S]+)$/i,
+          );
+          if (m) {
+            const key = `${blk.id}:${lastTopId}`;
+            listItemAnswers[key] = listItemAnswers[key] ? `${listItemAnswers[key]}\n${m[1].trim()}` : m[1].trim();
+            hiddenListItemKeys.add(`${blk.id}:${it.id}`);
+          }
+        }
+      }
+      continue;
+    }
+
+    // 2b. Parágrafo ou citação "Gabarito: ..." logo após uma pergunta
+    const inlineAns = extractInlineGabaritoSectionBlock(blk);
+    if (inlineAns && i > 0) {
+      // Não captura se for bloco de gabarito múltiplo já tratado ou sem pergunta antes
+      let prevIdx = i - 1;
+      while (prevIdx >= 0 && hiddenBlockIds.has(blocks[prevIdx].id)) prevIdx--;
+      if (prevIdx < 0) continue;
+      const prev = blocks[prevIdx];
+      if (prev.type === 'hr' || prev.type === 'qa') continue;
+
+      // Se o bloco anterior já pertence a um grupo, ou se há um cabeçalho de questão logo acima
+      let startIdx = prevIdx;
+      for (let back = prevIdx; back >= Math.max(0, prevIdx - 3); back--) {
+        if (blockGroups[blocks[back].id] || groupedMemberIds.has(blocks[back].id)) {
+          startIdx = -1;
+          break;
+        }
+        if (getBlockQuestionStartNumber(blocks[back]) !== null) {
+          startIdx = back;
+          break;
+        }
+        if (blocks[back].type === 'heading' || blocks[back].type === 'hr') break;
+      }
+
+      if (startIdx >= 0) {
+        const startBlk = blocks[startIdx];
+        if (startBlk.type === 'list' && startIdx === prevIdx) {
+          const topItems = startBlk.items.filter((it) => it.indent === 0);
+          if (topItems.length === 1) {
+            const key = `${startBlk.id}:${topItems[0].id}`;
+            if (!listItemAnswers[key]) {
+              listItemAnswers[key] = inlineAns;
+              hiddenBlockIds.add(blk.id);
+            }
+          }
+        } else if (!blockGroups[startBlk.id]) {
+          const memberBlockIds: string[] = [];
+          for (let m = startIdx + 1; m <= prevIdx; m++) {
+            memberBlockIds.push(blocks[m].id);
+            groupedMemberIds.add(blocks[m].id);
+          }
+          blockGroups[startBlk.id] = {
+            startBlockId: startBlk.id,
+            memberBlockIds,
+            number: getBlockQuestionStartNumber(startBlk) ?? undefined,
+            answerMd: inlineAns,
+          };
+          hiddenBlockIds.add(blk.id);
+        }
+      }
+    }
+  }
+
+  return {
+    listItemAnswers,
+    hiddenListItemKeys,
+    blockGroups,
+    groupedMemberIds,
+    hiddenBlockIds,
+  };
+}
+
+export function buildTocFromBlocks(
+  blocks: SummaryBlock[],
+  hiddenBlockIds?: Set<string>,
+): { toc: TocHeading[]; headingIds: Record<string, string> } {
   const toc: TocHeading[] = [];
   const headingIds: Record<string, string> = {};
   const usedIds = new Map<string, number>();
@@ -683,6 +1156,7 @@ export function buildTocFromBlocks(blocks: SummaryBlock[]): { toc: TocHeading[];
 
   for (const b of blocks) {
     if (b.type !== 'heading') continue;
+    if (hiddenBlockIds?.has(b.id)) continue;
     const plain = b.text.replace(/[*_`~[\]()]/g, '').trim();
     const id = makeId(plain);
     headingIds[b.id] = id;

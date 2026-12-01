@@ -22,12 +22,13 @@ export default function Focus() {
   const settings = useStore((s) => s.data.settings);
   const subjects = useStore((s) => s.data.subjects);
   const sessions = useStore((s) => s.data.sessions);
-  const { setMode, start, pause, reset, commitAndReset, skip, setTimerSubject } = useStore.getState();
+  const { setMode, start, pause, reset, commitAndReset, skip, setTimerSubject, updateSettings } = useStore.getState();
 
-  const total = durationOf(settings, timer.mode);
+  const total = durationOf(settings, timer.mode, timer.subjectId);
   const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
   const [mm, ss] = fmtClock(timer.remaining).split(':');
   const isAnki = timer.subjectId === ANKI_SUBJECT_ID;
+  const ankiMinutes = settings.ankiFocus ?? 10;
   const subject = isAnki ? undefined : subjects.find((s) => s.id === timer.subjectId);
   const selectedId = isAnki ? ANKI_SUBJECT_ID : subject?.id;
   const selectedLabel = isAnki ? 'Anki' : subject?.name;
@@ -36,6 +37,22 @@ export default function Focus() {
   const todayMin = todays.reduce((a, b) => a + b.minutes, 0);
   const subjMin = selectedId ? todays.filter((s) => s.subjectId === selectedId).reduce((a, b) => a + b.minutes, 0) : 0;
   const inCycle = timer.completed % settings.longEvery;
+
+  const handleResetWithoutCounting = async () => {
+    const hasProgress = timer.running || timer.startedAt !== null || timer.accrued > 0 || timer.remaining < total;
+    if (!hasProgress) {
+      reset();
+      return;
+    }
+    const confirmed = await ask('Reiniciar sem computar o tempo?', {
+      text: timer.mode === 'focus'
+        ? 'O tempo corrido desta sessão será descartado e não entrará no seu histórico de hoje. Se quiser registrar o tempo estudado, use “Computar e reiniciar”.'
+        : 'O cronômetro desta pausa voltará ao início.',
+      action: 'Reiniciar sem computar',
+      danger: true,
+    });
+    if (confirmed) reset();
+  };
 
   return (
     <div className="page">
@@ -53,6 +70,24 @@ export default function Focus() {
                 {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </label>
+            {isAnki && (
+              <div className="anki-dur" title="Ajustar tempo de foco no Anki (Segure Shift para variar de 5 em 5 min)">
+                <span>Tempo</span>
+                <div className="stepper">
+                  <button
+                    type="button"
+                    onClick={(e) => updateSettings({ ankiFocus: Math.max(1, ankiMinutes - (e.shiftKey ? 5 : 1)) })}
+                    aria-label="Diminuir tempo do Anki"
+                  >−</button>
+                  <span className="num">{ankiMinutes} min</span>
+                  <button
+                    type="button"
+                    onClick={(e) => updateSettings({ ankiFocus: Math.min(120, ankiMinutes + (e.shiftKey ? 5 : 1)) })}
+                    aria-label="Aumentar tempo do Anki"
+                  >+</button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className={`clock${timer.running ? '' : ' idle'}`} aria-live="off" role="timer">
@@ -66,11 +101,11 @@ export default function Focus() {
               <button className="btn primary lg" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 128 }}>
                 {timer.running ? <><Pause />Pausar</> : <><Play />{timer.startedAt ? 'Continuar' : 'Iniciar'}</>}
               </button>
-              <button className="btn lg" onClick={reset} aria-label="Reiniciar sem computar" title="Reiniciar sem computar o tempo"><RotateCcw /></button>
+              <button className="btn lg" onClick={handleResetWithoutCounting} aria-label="Reiniciar sem computar" title="Reiniciar sem computar o tempo"><RotateCcw /></button>
               <button
                 className="btn lg"
                 onClick={commitAndReset}
-                disabled={timer.mode !== 'focus' || (!timer.running && !timer.startedAt && timer.accrued <= 0)}
+                disabled={timer.mode !== 'focus' || (!timer.running && !timer.startedAt && timer.accrued <= 0 && !(timer.sessionIds && timer.sessionIds.length > 0))}
                 title="Computar o tempo corrido e reiniciar o cronômetro"
               >
                 <TimerReset />Computar e reiniciar

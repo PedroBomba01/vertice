@@ -40,7 +40,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   const [address, setAddress] = useState('');
   const [paneFocus, setPaneFocus] = useState<'web' | 'pdf'>('web');
   const [pdfSide, setPdfSide] = useState<'right' | 'left'>(() => {
-    try { return localStorage.getItem('vertice-web-pdf-side') === 'left' ? 'left' : 'right'; } catch { return 'right'; }
+    try { return localStorage.getItem('vertice-web-side-v2') === 'right' ? 'right' : 'left'; } catch { return 'left'; }
   });
   const [splitRatio, setSplitRatio] = useState<number>(() => {
     try {
@@ -97,7 +97,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   const togglePdfSide = () => {
     const next = pdfSide === 'right' ? 'left' : 'right';
     setPdfSide(next);
-    try { localStorage.setItem('vertice-web-pdf-side', next); } catch {}
+    try { localStorage.setItem('vertice-web-side-v2', next); } catch {}
   };
 
   const openPdfMenu = (e: React.MouseEvent) => {
@@ -109,7 +109,7 @@ export default function Browser({ visible }: { visible: boolean }) {
     };
     pdfMenu.open(e, [
       ...(webPdfDoc ? [
-        { label: `Mover PDF para a ${pdfSide === 'right' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
+        { label: `Mover navegador para a ${pdfSide === 'left' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
         { label: 'Fechar PDF lateral', icon: <X />, danger: true, onClick: () => openWebPdf(null) },
         'sep' as const,
       ] : []),
@@ -128,7 +128,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   const openSummaryMenu = (e: React.MouseEvent) => {
     sumMenu.open(e, [
       ...(webSummary ? [
-        { label: `Mover resumo para a ${pdfSide === 'right' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
+        { label: `Mover navegador para a ${pdfSide === 'left' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
         { label: 'Abrir em tela cheia', icon: <Maximize2 />, onClick: () => { openSummary(webSummary.id); goView('resumos'); } },
         { label: 'Fechar resumo lateral', icon: <X />, danger: true, onClick: () => openWebSummary(null) },
         'sep' as const,

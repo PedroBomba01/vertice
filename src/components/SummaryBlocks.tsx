@@ -3,18 +3,22 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  ChevronDown,
+  ChevronRight,
   Code,
   Copy,
   GripVertical,
   Heading1,
   Heading2,
   Heading3,
+  HelpCircle,
   Highlighter,
   ImagePlus,
   Italic,
   List,
   ListOrdered,
   Minus,
+  Pencil,
   Pilcrow,
   Plus,
   Quote,
@@ -25,6 +29,7 @@ import type { SummaryAssetFile } from '../lib/bridge';
 import type { SummaryHighlight } from '../lib/types';
 import {
   applyHighlightsToSegments,
+  detectHiddenQuestionAnswers,
   htmlToInlineMarkdown,
   renderInlineMarkdown,
   renderSummaryMarkdown,
@@ -46,6 +51,7 @@ type BlockKind =
   | 'ul'
   | 'ol'
   | 'blockquote'
+  | 'qa'
   | 'table'
   | 'code'
   | 'hr'
@@ -59,6 +65,7 @@ const BLOCK_OPTIONS: { kind: BlockKind; label: string; hint: string; icon: any; 
   { kind: 'ul', label: 'Lista com marcadores', hint: 'Tópicos com bolinhas', icon: List, keywords: 'lista topicos bullets ul' },
   { kind: 'ol', label: 'Lista numerada', hint: 'Passos em ordem', icon: ListOrdered, keywords: 'lista numerada numeros ol' },
   { kind: 'blockquote', label: 'Citação / Destaque', hint: 'Súmula, regra ou atenção', icon: Quote, keywords: 'citacao destaque sumula quote' },
+  { kind: 'qa', label: 'Pergunta com gabarito oculto', hint: 'Clique na pergunta para ver a resposta', icon: HelpCircle, keywords: 'pergunta questao gabarito resposta oculta qa toggle' },
   { kind: 'table', label: 'Tabela', hint: 'Quadro comparativo', icon: Table2, keywords: 'tabela quadro comparativo table' },
   { kind: 'code', label: 'Bloco de código', hint: 'Texto monoespaçado', icon: Code, keywords: 'codigo code' },
   { kind: 'hr', label: 'Divisor', hint: 'Linha horizontal', icon: Minus, keywords: 'divisor linha separador hr' },
@@ -80,6 +87,8 @@ function createBlock(kind: Exclude<BlockKind, 'image'>, initialText = ''): Summa
       return { id, type: 'list', items: [{ id: uid(), text: initialText, indent: 0, ordered: true }] };
     case 'blockquote':
       return { id, type: 'blockquote', text: initialText };
+    case 'qa':
+      return { id, type: 'qa', question: initialText, answer: '' };
     case 'table':
       return {
         id,
@@ -215,7 +224,20 @@ export default function SummaryBlockEditor({
   const [formatBar, setFormatBar] = useState<FormatBarState | null>(null);
   const [dragBlockId, setDragBlockId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null);
+  const [expandedQa, setExpandedQa] = useState<Record<string, boolean>>({});
+  const [showOriginalGabarito, setShowOriginalGabarito] = useState(false);
   const gutterMenu = useMenu();
+
+  const qaAnalysis = useMemo(() => detectHiddenQuestionAnswers(blocks), [blocks]);
+  const blockById = useMemo(() => {
+    const m = new Map<string, SummaryBlock>();
+    for (const b of blocks) m.set(b.id, b);
+    return m;
+  }, [blocks]);
+
+  const toggleQa = (key: string) => {
+    setExpandedQa((cur) => ({ ...cur, [key]: !cur[key] }));
+  };
 
   // Sai da edição inline se trocar para marca-texto ou borracha
   useEffect(() => {
@@ -230,11 +252,21 @@ export default function SummaryBlockEditor({
   const highlightedHtml = useMemo(() => {
     const segments: HighlightSegmentInput[] = [];
     for (const b of blocks) {
+      if (!showOriginalGabarito && qaAnalysis.hiddenBlockIds.has(b.id)) continue;
       if (b.type === 'heading' || b.type === 'paragraph' || b.type === 'blockquote') {
         segments.push({ key: b.id, html: renderInlineMarkdown(b.text) });
+      } else if (b.type === 'qa') {
+        segments.push({ key: `${b.id}:q`, html: renderInlineMarkdown(b.question) });
+        segments.push({ key: `${b.id}:a`, html: renderInlineMarkdown(b.answer) });
       } else if (b.type === 'list') {
         for (const it of b.items) {
-          segments.push({ key: `${b.id}:${it.id}`, html: renderInlineMarkdown(it.text) });
+          const itemKey = `${b.id}:${it.id}`;
+          if (!showOriginalGabarito && qaAnalysis.hiddenListItemKeys.has(itemKey)) continue;
+          segments.push({ key: itemKey, html: renderInlineMarkdown(it.text) });
+          const ans = !showOriginalGabarito ? qaAnalysis.listItemAnswers[itemKey] : undefined;
+          if (ans) {
+            segments.push({ key: `${itemKey}:ans`, html: renderInlineMarkdown(ans) });
+          }
         }
       } else if (b.type === 'table') {
         b.headers.forEach((h, ci) => {
@@ -250,9 +282,13 @@ export default function SummaryBlockEditor({
       } else if (b.type === 'raw') {
         segments.push({ key: b.id, html: renderSummaryMarkdown(b.raw, assets).html });
       }
+      const grp = !showOriginalGabarito ? qaAnalysis.blockGroups[b.id] : undefined;
+      if (grp) {
+        segments.push({ key: `${b.id}:ans`, html: renderInlineMarkdown(grp.answerMd) });
+      }
     }
     return applyHighlightsToSegments(segments, highlights);
-  }, [blocks, highlights, assets]);
+  }, [blocks, highlights, assets, qaAnalysis, showOriginalGabarito]);
 
   // Atualiza barra flutuante de formatação quando há seleção dentro de um bloco em edição
   useEffect(() => {
@@ -339,6 +375,9 @@ export default function SummaryBlockEditor({
 
     if (nb.type === 'paragraph' || nb.type === 'heading' || nb.type === 'blockquote' || nb.type === 'code') {
       setActiveEdit({ blockId: nb.id, focusAt: 'start' });
+    } else if (nb.type === 'qa') {
+      setExpandedQa((cur) => ({ ...cur, [nb.id]: true }));
+      setActiveEdit({ blockId: nb.id, subKey: 'q', focusAt: 'start' });
     } else if (nb.type === 'list') {
       setActiveEdit({ blockId: nb.id, subKey: nb.items[0].id, focusAt: 'start' });
     } else if (nb.type === 'table') {
@@ -372,6 +411,7 @@ export default function SummaryBlockEditor({
     let text = overrideText ?? '';
     if (overrideText === undefined) {
       if (cur.type === 'paragraph' || cur.type === 'heading' || cur.type === 'blockquote') text = cur.text;
+      else if (cur.type === 'qa') text = cur.question;
       else if (cur.type === 'list') text = cur.items.map((i) => i.text).join('\n');
       else if (cur.type === 'code') text = cur.code;
     }
@@ -390,6 +430,9 @@ export default function SummaryBlockEditor({
     onChangeBlocks(next, true);
     if (nb.type === 'paragraph' || nb.type === 'heading' || nb.type === 'blockquote' || nb.type === 'code') {
       setActiveEdit({ blockId: nb.id, focusAt: 'end' });
+    } else if (nb.type === 'qa') {
+      setExpandedQa((cur) => ({ ...cur, [nb.id]: true }));
+      setActiveEdit({ blockId: nb.id, subKey: 'q', focusAt: 'end' });
     } else if (nb.type === 'list') {
       setActiveEdit({ blockId: nb.id, subKey: nb.items[0].id, focusAt: 'end' });
     } else if (nb.type === 'table') {
@@ -706,6 +749,674 @@ export default function SummaryBlockEditor({
     void insertBlockAfter(last?.id || null, 'paragraph');
   };
 
+  // Verifica se clique em card de pergunta deve alternar visibilidade do gabarito
+  const handleQaCardClick = (e: React.MouseEvent, qaKey: string) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+
+    if (tool === 'eraser') {
+      const mark = target.closest<HTMLElement>('mark.sum-hl');
+      if (mark?.dataset.hlId) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEraseHighlight(mark.dataset.hlId);
+      }
+      return;
+    }
+
+    if (tool === 'hl') return;
+    if (target.closest('.sum-editable, button, input, textarea, select')) return;
+
+    const anchor = target.closest('a');
+    if (anchor) {
+      const href = anchor.getAttribute('href') || '';
+      if (href) {
+        onLinkClick(e, href, anchor.textContent?.trim() || href);
+        return;
+      }
+    }
+
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+
+    toggleQa(qaKey);
+  };
+
+  // Renderiza o conteúdo interno de um bloco (reutilizado em blocos normais e em grupos de questão)
+  const renderBlockBody = (block: SummaryBlock, insideQaCard = false) => {
+    const isEditingThis = activeEdit?.blockId === block.id;
+    const onSegmentClick = (e: React.MouseEvent, subKey?: string) => {
+      if (insideQaCard) return; // clique no card alterna a resposta oculta; edição via botão lápis
+      handleReadClick(e, block.id, subKey);
+    };
+
+    if (block.type === 'heading') {
+      const Tag = `h${block.depth}` as 'h1' | 'h2' | 'h3' | 'h4';
+      const hid = headingIds[block.id];
+      if (isEditingThis) {
+        return (
+          <Tag id={hid}>
+            <RichEditable
+              initialMd={block.text}
+              focusAt={activeEdit.focusAt}
+              placeholder={`Título ${block.depth}`}
+              allowSlash={false}
+              onCommit={(md) => {
+                if (md !== block.text) updateBlock(block.id, (b) => (b.type === 'heading' ? { ...b, text: md } : b));
+                setActiveEdit(null);
+              }}
+              onEnter={(before, after) => handleBlockEnter(block, before, after)}
+              onEmptyBackspace={() => void transformBlock(block.id, 'paragraph', '')}
+              onCancel={() => setActiveEdit(null)}
+            />
+          </Tag>
+        );
+      }
+      return (
+        <Tag
+          id={hid}
+          data-hl-seg={block.id}
+          onClick={(e) => onSegmentClick(e)}
+          dangerouslySetInnerHTML={{ __html: highlightedHtml[block.id] || '<span class="sum-placeholder">Título vazio</span>' }}
+        />
+      );
+    }
+
+    if (block.type === 'paragraph') {
+      return isEditingThis ? (
+        <p>
+          <RichEditable
+            initialMd={block.text}
+            focusAt={activeEdit.focusAt}
+            placeholder="Escreva ou digite / para comandos…"
+            allowSlash={!insideQaCard}
+            onSlashChange={(s) => setSlash(s ? { ...s, blockId: block.id, index: 0 } : null)}
+            onSlashKey={(e) => {
+              if (!slash || slash.blockId !== block.id) return false;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSlash((cur) => cur ? { ...cur, index: (cur.index + 1) % Math.max(1, filteredSlashOptions.length) } : null);
+                return true;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSlash((cur) => cur ? { ...cur, index: (cur.index - 1 + Math.max(1, filteredSlashOptions.length)) % Math.max(1, filteredSlashOptions.length) } : null);
+                return true;
+              }
+              if (e.key === 'Enter' && filteredSlashOptions.length > 0) {
+                e.preventDefault();
+                applySlashCommand(filteredSlashOptions[Math.min(slash.index, filteredSlashOptions.length - 1)].kind);
+                return true;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setSlash(null);
+                return true;
+              }
+              return false;
+            }}
+            onMarkdownShortcut={(kind, rest) => {
+              setSlash(null);
+              void transformBlock(block.id, kind, rest);
+            }}
+            onCommit={(md) => {
+              setSlash(null);
+              if (md !== block.text) updateBlock(block.id, (b) => (b.type === 'paragraph' ? { ...b, text: md } : b));
+              setActiveEdit(null);
+            }}
+            onEnter={(before, after) => {
+              setSlash(null);
+              handleBlockEnter(block, before, after);
+            }}
+            onEmptyBackspace={() => {
+              setSlash(null);
+              removeBlock(block.id, true);
+            }}
+            onCancel={() => {
+              setSlash(null);
+              setActiveEdit(null);
+            }}
+          />
+        </p>
+      ) : (
+        <p
+          data-hl-seg={block.id}
+          onClick={(e) => onSegmentClick(e)}
+          dangerouslySetInnerHTML={{
+            __html: highlightedHtml[block.id] || '<span class="sum-placeholder">Clique para escrever…</span>',
+          }}
+        />
+      );
+    }
+
+    if (block.type === 'blockquote') {
+      return (
+        <blockquote>
+          {isEditingThis ? (
+            <p>
+              <RichEditable
+                initialMd={block.text}
+                focusAt={activeEdit.focusAt}
+                placeholder="Citação ou destaque…"
+                allowSlash={false}
+                onCommit={(md) => {
+                  if (md !== block.text) updateBlock(block.id, (b) => (b.type === 'blockquote' ? { ...b, text: md } : b));
+                  setActiveEdit(null);
+                }}
+                onEnter={(before, after) => handleBlockEnter(block, before, after)}
+                onEmptyBackspace={() => void transformBlock(block.id, 'paragraph', '')}
+                onCancel={() => setActiveEdit(null)}
+              />
+            </p>
+          ) : (
+            <p
+              data-hl-seg={block.id}
+              onClick={(e) => onSegmentClick(e)}
+              dangerouslySetInnerHTML={{
+                __html: highlightedHtml[block.id] || '<span class="sum-placeholder">Citação vazia…</span>',
+              }}
+            />
+          )}
+        </blockquote>
+      );
+    }
+
+    if (block.type === 'qa') {
+      const open = Boolean(expandedQa[block.id]);
+      const editingQ = isEditingThis && activeEdit.subKey === 'q';
+      const editingA = isEditingThis && activeEdit.subKey === 'a';
+      return (
+        <div
+          className={`sum-qa-card${open ? ' open' : ''}`}
+          onClick={(e) => handleQaCardClick(e, block.id)}
+        >
+          <div className="sum-qa-head">
+            <div className="sum-qa-question">
+              {editingQ ? (
+                <RichEditable
+                  initialMd={block.question}
+                  focusAt={activeEdit.focusAt}
+                  placeholder="Escreva a pergunta…"
+                  allowSlash={false}
+                  onCommit={(md) => {
+                    if (md !== block.question) updateBlock(block.id, (b) => (b.type === 'qa' ? { ...b, question: md } : b));
+                    setActiveEdit(null);
+                  }}
+                  onEnter={(before) => {
+                    if (before !== block.question) updateBlock(block.id, (b) => (b.type === 'qa' ? { ...b, question: before } : b));
+                    setExpandedQa((cur) => ({ ...cur, [block.id]: true }));
+                    setActiveEdit({ blockId: block.id, subKey: 'a', focusAt: 'start' });
+                  }}
+                  onCancel={() => setActiveEdit(null)}
+                />
+              ) : (
+                <div
+                  data-hl-seg={`${block.id}:q`}
+                  dangerouslySetInnerHTML={{
+                    __html: highlightedHtml[`${block.id}:q`] || '<span class="sum-placeholder">Pergunta vazia…</span>',
+                  }}
+                />
+              )}
+            </div>
+            <div className="sum-qa-actions">
+              {tool === 'select' && !editingQ && (
+                <button
+                  type="button"
+                  className="sum-qa-edit-btn"
+                  title="Editar pergunta"
+                  aria-label="Editar pergunta"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveEdit({ blockId: block.id, subKey: 'q', focusAt: 'end' });
+                  }}
+                >
+                  <Pencil size={12} />
+                </button>
+              )}
+              <span className="sum-qa-toggle-hint">
+                {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>{open ? 'Ocultar resposta' : 'Ver resposta'}</span>
+              </span>
+            </div>
+          </div>
+
+          {open && (
+            <div className="sum-qa-answer" onClick={(e) => e.stopPropagation()}>
+              <div className="sum-qa-answer-head">
+                <span className="sum-qa-answer-label">Gabarito</span>
+                {tool === 'select' && !editingA && (
+                  <button
+                    type="button"
+                    className="sum-qa-edit-btn"
+                    title="Editar resposta"
+                    aria-label="Editar resposta"
+                    onClick={() => setActiveEdit({ blockId: block.id, subKey: 'a', focusAt: 'end' })}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
+              </div>
+              {editingA ? (
+                <RichEditable
+                  initialMd={block.answer}
+                  focusAt={activeEdit.focusAt}
+                  placeholder="Escreva o gabarito / explicação…"
+                  allowSlash={false}
+                  onCommit={(md) => {
+                    if (md !== block.answer) updateBlock(block.id, (b) => (b.type === 'qa' ? { ...b, answer: md } : b));
+                    setActiveEdit(null);
+                  }}
+                  onCancel={() => setActiveEdit(null)}
+                />
+              ) : (
+                <div
+                  className="sum-qa-answer-body"
+                  data-hl-seg={`${block.id}:a`}
+                  onClick={(e) => {
+                    if (tool === 'eraser') {
+                      const mark = (e.target as HTMLElement)?.closest<HTMLElement>('mark.sum-hl');
+                      if (mark?.dataset.hlId) {
+                        e.preventDefault();
+                        onEraseHighlight(mark.dataset.hlId);
+                      }
+                    }
+                  }}
+                  dangerouslySetInnerHTML={{
+                    __html: highlightedHtml[`${block.id}:a`] || '<span class="sum-placeholder">Clique no lápis para adicionar a resposta…</span>',
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (block.type === 'list') {
+      const nums = computeListNumbers(block.items);
+      const hasAnyFoldedItem =
+        !insideQaCard &&
+        !showOriginalGabarito &&
+        block.items.some((it) => Boolean(qaAnalysis.listItemAnswers[`${block.id}:${it.id}`]));
+
+      if (hasAnyFoldedItem) {
+        // Agrupa cada item de nível 0 com seus subitens (alternativas)
+        const clusters: { root: SummaryListItem; rootIdx: number; children: { item: SummaryListItem; idx: number }[] }[] = [];
+        for (let li = 0; li < block.items.length; li++) {
+          const it = block.items[li];
+          const itemKey = `${block.id}:${it.id}`;
+          if (qaAnalysis.hiddenListItemKeys.has(itemKey)) continue;
+          if (it.indent === 0 || clusters.length === 0) {
+            clusters.push({ root: it, rootIdx: li, children: [] });
+          } else {
+            clusters[clusters.length - 1].children.push({ item: it, idx: li });
+          }
+        }
+
+        return (
+          <div className="sum-list-block sum-qa-list">
+            {clusters.map(({ root, rootIdx, children }) => {
+              const rootKey = `${block.id}:${root.id}`;
+              const ans = qaAnalysis.listItemAnswers[rootKey];
+              const open = Boolean(expandedQa[rootKey]);
+              const editingRoot = isEditingThis && activeEdit.subKey === root.id;
+
+              const renderItemRow = (it: SummaryListItem, li: number, inCard: boolean) => {
+                const segKey = `${block.id}:${it.id}`;
+                const editingItem = isEditingThis && activeEdit.subKey === it.id;
+                return (
+                  <div
+                    key={it.id}
+                    className="sum-list-item"
+                    style={{ paddingLeft: it.indent * 22 }}
+                  >
+                    <span className={`sum-list-marker${it.ordered ? ' ord num' : ''}`}>
+                      {nums[li] ?? '•'}
+                    </span>
+                    {editingItem ? (
+                      <div className="sum-list-text">
+                        <RichEditable
+                          initialMd={it.text}
+                          focusAt={activeEdit.focusAt}
+                          placeholder="Item da lista…"
+                          allowSlash={false}
+                          onCommit={(md) => {
+                            if (md !== it.text) handleListItemCommit(block.id, it.id, md);
+                            setActiveEdit(null);
+                          }}
+                          onEnter={(before, after) => handleListItemEnter(block.id, it.id, before, after)}
+                          onEmptyBackspace={() => handleListItemEmptyBackspace(block.id, it.id)}
+                          onTab={(shift, md) => handleListItemIndent(block.id, it.id, shift ? -1 : 1, md)}
+                          onCancel={() => setActiveEdit(null)}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className="sum-list-text"
+                        data-hl-seg={segKey}
+                        onClick={inCard ? undefined : (e) => handleReadClick(e, block.id, it.id)}
+                        dangerouslySetInnerHTML={{
+                          __html: highlightedHtml[segKey] || '<span class="sum-placeholder">Item vazio…</span>',
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              };
+
+              if (!ans) {
+                return (
+                  <div key={root.id}>
+                    {renderItemRow(root, rootIdx, false)}
+                    {children.map((c) => renderItemRow(c.item, c.idx, false))}
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={root.id}
+                  className={`sum-qa-card${open ? ' open' : ''}`}
+                  onClick={(e) => handleQaCardClick(e, rootKey)}
+                >
+                  <div className="sum-qa-body">
+                    {renderItemRow(root, rootIdx, true)}
+                    {children.length > 0 && (
+                      <div className="sum-qa-children">
+                        {children.map((c) => renderItemRow(c.item, c.idx, true))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="sum-qa-foot">
+                    <span className="sum-qa-toggle-hint">
+                      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      <span>{open ? 'Ocultar gabarito' : 'Ver gabarito'}</span>
+                    </span>
+                    {tool === 'select' && !editingRoot && (
+                      <button
+                        type="button"
+                        className="sum-qa-edit-btn"
+                        title="Editar questão"
+                        aria-label="Editar questão"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActiveEdit({ blockId: block.id, subKey: root.id, focusAt: 'end' });
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                    )}
+                  </div>
+                  {open && (
+                    <div className="sum-qa-answer" onClick={(e) => e.stopPropagation()}>
+                      <div className="sum-qa-answer-head">
+                        <span className="sum-qa-answer-label">Gabarito</span>
+                      </div>
+                      <div
+                        className="sum-qa-answer-body"
+                        data-hl-seg={`${rootKey}:ans`}
+                        onClick={(e) => {
+                          if (tool === 'eraser') {
+                            const mark = (e.target as HTMLElement)?.closest<HTMLElement>('mark.sum-hl');
+                            if (mark?.dataset.hlId) {
+                              e.preventDefault();
+                              onEraseHighlight(mark.dataset.hlId);
+                            }
+                          }
+                        }}
+                        dangerouslySetInnerHTML={{ __html: highlightedHtml[`${rootKey}:ans`] || '' }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      return (
+        <div className="sum-list-block">
+          {block.items.map((it, li) => {
+            const segKey = `${block.id}:${it.id}`;
+            if (!showOriginalGabarito && qaAnalysis.hiddenListItemKeys.has(segKey)) return null;
+            const editingItem = isEditingThis && activeEdit.subKey === it.id;
+            return (
+              <div
+                key={it.id}
+                className="sum-list-item"
+                style={{ paddingLeft: it.indent * 22 }}
+              >
+                <span className={`sum-list-marker${it.ordered ? ' ord num' : ''}`}>
+                  {nums[li] ?? '•'}
+                </span>
+                {editingItem ? (
+                  <div className="sum-list-text">
+                    <RichEditable
+                      initialMd={it.text}
+                      focusAt={activeEdit.focusAt}
+                      placeholder="Item da lista…"
+                      allowSlash={false}
+                      onCommit={(md) => {
+                        if (md !== it.text) handleListItemCommit(block.id, it.id, md);
+                        setActiveEdit(null);
+                      }}
+                      onEnter={(before, after) => handleListItemEnter(block.id, it.id, before, after)}
+                      onEmptyBackspace={() => handleListItemEmptyBackspace(block.id, it.id)}
+                      onTab={(shift, md) => handleListItemIndent(block.id, it.id, shift ? -1 : 1, md)}
+                      onCancel={() => setActiveEdit(null)}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    className="sum-list-text"
+                    data-hl-seg={segKey}
+                    onClick={(e) => onSegmentClick(e, it.id)}
+                    dangerouslySetInnerHTML={{
+                      __html: highlightedHtml[segKey] || '<span class="sum-placeholder">Item vazio…</span>',
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    if (block.type === 'table') {
+      return (
+        <div className="sum-table-block">
+          <div className="sum-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  {block.headers.map((h, ci) => {
+                    const segKey = `${block.id}:h:${ci}`;
+                    const editingCell = isEditingThis && activeEdit.subKey === `h:${ci}`;
+                    return (
+                      <th key={ci} align={block.align[ci] || undefined}>
+                        {editingCell ? (
+                          <RichEditable
+                            initialMd={h}
+                            focusAt={activeEdit.focusAt}
+                            placeholder="Cabeçalho"
+                            allowSlash={false}
+                            onCommit={(md) => {
+                              if (md !== h) updateTableCell(block.id, 'h', 0, ci, md);
+                              setActiveEdit(null);
+                            }}
+                            onEnter={(before) => {
+                              if (before !== h) updateTableCell(block.id, 'h', 0, ci, before);
+                              setActiveEdit({ blockId: block.id, subKey: `r:0:${ci}`, focusAt: 'start' });
+                            }}
+                            onCancel={() => setActiveEdit(null)}
+                          />
+                        ) : (
+                          <div
+                            className="sum-cell-read"
+                            data-hl-seg={segKey}
+                            onClick={(e) => onSegmentClick(e, `h:${ci}`)}
+                            dangerouslySetInnerHTML={{ __html: highlightedHtml[segKey] || '&nbsp;' }}
+                          />
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, ri) => (
+                  <tr key={ri}>
+                    {block.headers.map((_, ci) => {
+                      const cell = row[ci] || '';
+                      const segKey = `${block.id}:r:${ri}:${ci}`;
+                      const editingCell = isEditingThis && activeEdit.subKey === `r:${ri}:${ci}`;
+                      return (
+                        <td key={ci} align={block.align[ci] || undefined}>
+                          {editingCell ? (
+                            <RichEditable
+                              initialMd={cell}
+                              focusAt={activeEdit.focusAt}
+                              placeholder="…"
+                              allowSlash={false}
+                              onCommit={(md) => {
+                                if (md !== cell) updateTableCell(block.id, 'r', ri, ci, md);
+                                setActiveEdit(null);
+                              }}
+                              onEnter={(before) => {
+                                if (before !== cell) updateTableCell(block.id, 'r', ri, ci, before);
+                                if (ri + 1 < block.rows.length) {
+                                  setActiveEdit({ blockId: block.id, subKey: `r:${ri + 1}:${ci}`, focusAt: 'start' });
+                                } else {
+                                  setActiveEdit(null);
+                                }
+                              }}
+                              onCancel={() => setActiveEdit(null)}
+                            />
+                          ) : (
+                            <div
+                              className="sum-cell-read"
+                              data-hl-seg={segKey}
+                              onClick={(e) => onSegmentClick(e, `r:${ri}:${ci}`)}
+                              dangerouslySetInnerHTML={{ __html: highlightedHtml[segKey] || '&nbsp;' }}
+                            />
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {tool === 'select' && !insideQaCard && (
+            <div className="sum-table-bar">
+              <button type="button" className="btn ghost sm" onClick={() => addTableRow(block.id)}>
+                <Plus size={12} />Linha
+              </button>
+              <button type="button" className="btn ghost sm" onClick={() => addTableCol(block.id)}>
+                <Plus size={12} />Coluna
+              </button>
+              {block.rows.length > 1 && (
+                <button type="button" className="btn ghost sm" onClick={() => removeTableRow(block.id, block.rows.length - 1)}>
+                  <Minus size={12} />Última linha
+                </button>
+              )}
+              {block.headers.length > 1 && (
+                <button type="button" className="btn ghost sm" onClick={() => removeTableCol(block.id, block.headers.length - 1)}>
+                  <Minus size={12} />Última coluna
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (block.type === 'code') {
+      return isEditingThis ? (
+        <div className="sum-code-edit">
+          <textarea
+            className="field sum-code-input"
+            autoFocus
+            rows={Math.max(3, block.code.split('\n').length)}
+            defaultValue={block.code}
+            onBlur={(e) => {
+              const val = e.target.value;
+              if (val !== block.code) updateBlock(block.id, (b) => (b.type === 'code' ? { ...b, code: val } : b));
+              setActiveEdit(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                (e.target as HTMLTextAreaElement).blur();
+              }
+            }}
+          />
+        </div>
+      ) : (
+        <pre onClick={(e) => onSegmentClick(e)}>
+          <code
+            data-hl-seg={block.id}
+            dangerouslySetInnerHTML={{ __html: highlightedHtml[block.id] || '' }}
+          />
+        </pre>
+      );
+    }
+
+    if (block.type === 'image') {
+      const resolved = resolveAssetUrl(block.src, assets);
+      return (
+        <figure className="sum-figure sum-figure-block">
+          {resolved ? (
+            <img src={resolved} alt={block.alt} title={block.title} loading="lazy" />
+          ) : (
+            <span className="sum-img-missing">Imagem não encontrada: {block.alt || block.src}</span>
+          )}
+          {tool === 'select' && !insideQaCard ? (
+            <input
+              className="sum-figcaption-input"
+              value={block.alt}
+              placeholder="Adicionar legenda…"
+              onChange={(e) => {
+                const val = e.target.value;
+                updateBlock(block.id, (b) => (b.type === 'image' ? { ...b, alt: val } : b), false);
+              }}
+            />
+          ) : (
+            block.alt && <figcaption>{block.alt}</figcaption>
+          )}
+        </figure>
+      );
+    }
+
+    if (block.type === 'hr') return <hr />;
+
+    if (block.type === 'raw') {
+      return isEditingThis ? (
+        <textarea
+          className="field sum-code-input"
+          autoFocus
+          rows={Math.max(3, block.raw.split('\n').length)}
+          defaultValue={block.raw}
+          onBlur={(e) => {
+            const val = e.target.value;
+            if (val !== block.raw) updateBlock(block.id, (b) => (b.type === 'raw' ? { ...b, raw: val } : b));
+            setActiveEdit(null);
+          }}
+        />
+      ) : (
+        <div
+          data-hl-seg={block.id}
+          onClick={(e) => onSegmentClick(e)}
+          dangerouslySetInnerHTML={{ __html: highlightedHtml[block.id] || '' }}
+        />
+      );
+    }
+
+    return null;
+  };
+
   return (
     <div
       ref={containerRef}
@@ -724,7 +1435,14 @@ export default function SummaryBlockEditor({
         </button>
       ) : (
         blocks.map((block, idx) => {
-          const isEditingThis = activeEdit?.blockId === block.id;
+          if (!showOriginalGabarito && (qaAnalysis.hiddenBlockIds.has(block.id) || qaAnalysis.groupedMemberIds.has(block.id))) {
+            return null;
+          }
+
+          const foldedGroup = !showOriginalGabarito ? qaAnalysis.blockGroups[block.id] : undefined;
+          const isEditingThis =
+            activeEdit?.blockId === block.id ||
+            Boolean(foldedGroup?.memberBlockIds.some((mid) => activeEdit?.blockId === mid));
           const isDropBefore = dropTarget?.id === block.id && !dropTarget.after && dragBlockId !== block.id;
           const isDropAfter = dropTarget?.id === block.id && dropTarget.after && dragBlockId !== block.id;
 
@@ -786,376 +1504,88 @@ export default function SummaryBlockEditor({
               )}
 
               <div className="sum-block-content">
-                {block.type === 'heading' && (() => {
-                  const Tag = `h${block.depth}` as 'h1' | 'h2' | 'h3' | 'h4';
-                  const hid = headingIds[block.id];
-                  if (isEditingThis) {
-                    return (
-                      <Tag id={hid}>
-                        <RichEditable
-                          initialMd={block.text}
-                          focusAt={activeEdit.focusAt}
-                          placeholder={`Título ${block.depth}`}
-                          allowSlash={false}
-                          onCommit={(md) => {
-                            if (md !== block.text) updateBlock(block.id, (b) => (b.type === 'heading' ? { ...b, text: md } : b));
-                            setActiveEdit(null);
-                          }}
-                          onEnter={(before, after) => handleBlockEnter(block, before, after)}
-                          onEmptyBackspace={() => void transformBlock(block.id, 'paragraph', '')}
-                          onCancel={() => setActiveEdit(null)}
-                        />
-                      </Tag>
-                    );
-                  }
+                {foldedGroup ? (() => {
+                  const open = Boolean(expandedQa[block.id]);
+                  const members = foldedGroup.memberBlockIds
+                    .map((mid) => blockById.get(mid))
+                    .filter((b): b is SummaryBlock => Boolean(b));
                   return (
-                    <Tag
-                      id={hid}
-                      data-hl-seg={block.id}
-                      onClick={(e) => handleReadClick(e, block.id)}
-                      dangerouslySetInnerHTML={{ __html: highlightedHtml[block.id] || '<span class="sum-placeholder">Título vazio</span>' }}
-                    />
-                  );
-                })()}
-
-                {block.type === 'paragraph' && (
-                  isEditingThis ? (
-                    <p>
-                      <RichEditable
-                        initialMd={block.text}
-                        focusAt={activeEdit.focusAt}
-                        placeholder="Escreva ou digite / para comandos…"
-                        allowSlash
-                        onSlashChange={(s) => setSlash(s ? { ...s, blockId: block.id, index: 0 } : null)}
-                        onSlashKey={(e) => {
-                          if (!slash || slash.blockId !== block.id) return false;
-                          if (e.key === 'ArrowDown') {
-                            e.preventDefault();
-                            setSlash((cur) => cur ? { ...cur, index: (cur.index + 1) % Math.max(1, filteredSlashOptions.length) } : null);
-                            return true;
-                          }
-                          if (e.key === 'ArrowUp') {
-                            e.preventDefault();
-                            setSlash((cur) => cur ? { ...cur, index: (cur.index - 1 + Math.max(1, filteredSlashOptions.length)) % Math.max(1, filteredSlashOptions.length) } : null);
-                            return true;
-                          }
-                          if (e.key === 'Enter' && filteredSlashOptions.length > 0) {
-                            e.preventDefault();
-                            applySlashCommand(filteredSlashOptions[Math.min(slash.index, filteredSlashOptions.length - 1)].kind);
-                            return true;
-                          }
-                          if (e.key === 'Escape') {
-                            e.preventDefault();
-                            setSlash(null);
-                            return true;
-                          }
-                          return false;
-                        }}
-                        onMarkdownShortcut={(kind, rest) => {
-                          setSlash(null);
-                          void transformBlock(block.id, kind, rest);
-                        }}
-                        onCommit={(md) => {
-                          setSlash(null);
-                          if (md !== block.text) updateBlock(block.id, (b) => (b.type === 'paragraph' ? { ...b, text: md } : b));
-                          setActiveEdit(null);
-                        }}
-                        onEnter={(before, after) => {
-                          setSlash(null);
-                          handleBlockEnter(block, before, after);
-                        }}
-                        onEmptyBackspace={() => {
-                          setSlash(null);
-                          removeBlock(block.id, true);
-                        }}
-                        onCancel={() => {
-                          setSlash(null);
-                          setActiveEdit(null);
-                        }}
-                      />
-                    </p>
-                  ) : (
-                    <p
-                      data-hl-seg={block.id}
-                      onClick={(e) => handleReadClick(e, block.id)}
-                      dangerouslySetInnerHTML={{
-                        __html: highlightedHtml[block.id] || '<span class="sum-placeholder">Clique para escrever…</span>',
-                      }}
-                    />
-                  )
-                )}
-
-                {block.type === 'blockquote' && (
-                  <blockquote>
-                    {isEditingThis ? (
-                      <p>
-                        <RichEditable
-                          initialMd={block.text}
-                          focusAt={activeEdit.focusAt}
-                          placeholder="Citação ou destaque…"
-                          allowSlash={false}
-                          onCommit={(md) => {
-                            if (md !== block.text) updateBlock(block.id, (b) => (b.type === 'blockquote' ? { ...b, text: md } : b));
-                            setActiveEdit(null);
-                          }}
-                          onEnter={(before, after) => handleBlockEnter(block, before, after)}
-                          onEmptyBackspace={() => void transformBlock(block.id, 'paragraph', '')}
-                          onCancel={() => setActiveEdit(null)}
-                        />
-                      </p>
-                    ) : (
-                      <p
-                        data-hl-seg={block.id}
-                        onClick={(e) => handleReadClick(e, block.id)}
-                        dangerouslySetInnerHTML={{
-                          __html: highlightedHtml[block.id] || '<span class="sum-placeholder">Citação vazia…</span>',
-                        }}
-                      />
-                    )}
-                  </blockquote>
-                )}
-
-                {block.type === 'list' && (() => {
-                  const nums = computeListNumbers(block.items);
-                  return (
-                    <div className="sum-list-block">
-                      {block.items.map((it, li) => {
-                        const segKey = `${block.id}:${it.id}`;
-                        const editingItem = isEditingThis && activeEdit.subKey === it.id;
-                        return (
-                          <div
-                            key={it.id}
-                            className="sum-list-item"
-                            style={{ paddingLeft: it.indent * 22 }}
-                          >
-                            <span className={`sum-list-marker${it.ordered ? ' ord num' : ''}`}>
-                              {nums[li] ?? '•'}
-                            </span>
-                            {editingItem ? (
-                              <div className="sum-list-text">
-                                <RichEditable
-                                  initialMd={it.text}
-                                  focusAt={activeEdit.focusAt}
-                                  placeholder="Item da lista…"
-                                  allowSlash={false}
-                                  onCommit={(md) => {
-                                    if (md !== it.text) handleListItemCommit(block.id, it.id, md);
-                                    setActiveEdit(null);
-                                  }}
-                                  onEnter={(before, after) => handleListItemEnter(block.id, it.id, before, after)}
-                                  onEmptyBackspace={() => handleListItemEmptyBackspace(block.id, it.id)}
-                                  onTab={(shift, md) => handleListItemIndent(block.id, it.id, shift ? -1 : 1, md)}
-                                  onCancel={() => setActiveEdit(null)}
-                                />
-                              </div>
-                            ) : (
-                              <div
-                                className="sum-list-text"
-                                data-hl-seg={segKey}
-                                onClick={(e) => handleReadClick(e, block.id, it.id)}
-                                dangerouslySetInnerHTML={{
-                                  __html: highlightedHtml[segKey] || '<span class="sum-placeholder">Item vazio…</span>',
-                                }}
-                              />
-                            )}
+                    <div
+                      className={`sum-qa-card${open ? ' open' : ''}`}
+                      onClick={(e) => handleQaCardClick(e, block.id)}
+                    >
+                      <div className="sum-qa-body">
+                        {renderBlockBody(block, true)}
+                        {members.map((mb) => (
+                          <div key={mb.id} className="sum-qa-member">
+                            {renderBlockBody(mb, true)}
                           </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
-
-                {block.type === 'table' && (
-                  <div className="sum-table-block">
-                    <div className="sum-table-wrap">
-                      <table>
-                        <thead>
-                          <tr>
-                            {block.headers.map((h, ci) => {
-                              const segKey = `${block.id}:h:${ci}`;
-                              const editingCell = isEditingThis && activeEdit.subKey === `h:${ci}`;
-                              return (
-                                <th key={ci} align={block.align[ci] || undefined}>
-                                  {editingCell ? (
-                                    <RichEditable
-                                      initialMd={h}
-                                      focusAt={activeEdit.focusAt}
-                                      placeholder="Cabeçalho"
-                                      allowSlash={false}
-                                      onCommit={(md) => {
-                                        if (md !== h) updateTableCell(block.id, 'h', 0, ci, md);
-                                        setActiveEdit(null);
-                                      }}
-                                      onEnter={(before) => {
-                                        if (before !== h) updateTableCell(block.id, 'h', 0, ci, before);
-                                        setActiveEdit({ blockId: block.id, subKey: `r:0:${ci}`, focusAt: 'start' });
-                                      }}
-                                      onCancel={() => setActiveEdit(null)}
-                                    />
-                                  ) : (
-                                    <div
-                                      className="sum-cell-read"
-                                      data-hl-seg={segKey}
-                                      onClick={(e) => handleReadClick(e, block.id, `h:${ci}`)}
-                                      dangerouslySetInnerHTML={{ __html: highlightedHtml[segKey] || '&nbsp;' }}
-                                    />
-                                  )}
-                                </th>
-                              );
-                            })}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {block.rows.map((row, ri) => (
-                            <tr key={ri}>
-                              {block.headers.map((_, ci) => {
-                                const cell = row[ci] || '';
-                                const segKey = `${block.id}:r:${ri}:${ci}`;
-                                const editingCell = isEditingThis && activeEdit.subKey === `r:${ri}:${ci}`;
-                                return (
-                                  <td key={ci} align={block.align[ci] || undefined}>
-                                    {editingCell ? (
-                                      <RichEditable
-                                        initialMd={cell}
-                                        focusAt={activeEdit.focusAt}
-                                        placeholder="…"
-                                        allowSlash={false}
-                                        onCommit={(md) => {
-                                          if (md !== cell) updateTableCell(block.id, 'r', ri, ci, md);
-                                          setActiveEdit(null);
-                                        }}
-                                        onEnter={(before) => {
-                                          if (before !== cell) updateTableCell(block.id, 'r', ri, ci, before);
-                                          if (ri + 1 < block.rows.length) {
-                                            setActiveEdit({ blockId: block.id, subKey: `r:${ri + 1}:${ci}`, focusAt: 'start' });
-                                          } else {
-                                            setActiveEdit(null);
-                                          }
-                                        }}
-                                        onCancel={() => setActiveEdit(null)}
-                                      />
-                                    ) : (
-                                      <div
-                                        className="sum-cell-read"
-                                        data-hl-seg={segKey}
-                                        onClick={(e) => handleReadClick(e, block.id, `r:${ri}:${ci}`)}
-                                        dangerouslySetInnerHTML={{ __html: highlightedHtml[segKey] || '&nbsp;' }}
-                                      />
-                                    )}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    {tool === 'select' && (
-                      <div className="sum-table-bar">
-                        <button type="button" className="btn ghost sm" onClick={() => addTableRow(block.id)}>
-                          <Plus size={12} />Linha
-                        </button>
-                        <button type="button" className="btn ghost sm" onClick={() => addTableCol(block.id)}>
-                          <Plus size={12} />Coluna
-                        </button>
-                        {block.rows.length > 1 && (
-                          <button type="button" className="btn ghost sm" onClick={() => removeTableRow(block.id, block.rows.length - 1)}>
-                            <Minus size={12} />Última linha
-                          </button>
-                        )}
-                        {block.headers.length > 1 && (
-                          <button type="button" className="btn ghost sm" onClick={() => removeTableCol(block.id, block.headers.length - 1)}>
-                            <Minus size={12} />Última coluna
+                        ))}
+                      </div>
+                      <div className="sum-qa-foot">
+                        <span className="sum-qa-toggle-hint">
+                          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          <span>{open ? 'Ocultar gabarito' : 'Ver gabarito'}</span>
+                        </span>
+                        {tool === 'select' && !isEditingThis && (
+                          <button
+                            type="button"
+                            className="sum-qa-edit-btn"
+                            title="Editar questão"
+                            aria-label="Editar questão"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (block.type === 'list' && block.items[0]) {
+                                setActiveEdit({ blockId: block.id, subKey: block.items[0].id, focusAt: 'end' });
+                              } else {
+                                setActiveEdit({ blockId: block.id, focusAt: 'end' });
+                              }
+                            }}
+                          >
+                            <Pencil size={12} />
                           </button>
                         )}
                       </div>
-                    )}
-                  </div>
-                )}
-
-                {block.type === 'code' && (
-                  isEditingThis ? (
-                    <div className="sum-code-edit">
-                      <textarea
-                        className="field sum-code-input"
-                        autoFocus
-                        rows={Math.max(3, block.code.split('\n').length)}
-                        defaultValue={block.code}
-                        onBlur={(e) => {
-                          const val = e.target.value;
-                          if (val !== block.code) updateBlock(block.id, (b) => (b.type === 'code' ? { ...b, code: val } : b));
-                          setActiveEdit(null);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') {
-                            (e.target as HTMLTextAreaElement).blur();
-                          }
-                        }}
-                      />
+                      {open && (
+                        <div className="sum-qa-answer" onClick={(e) => e.stopPropagation()}>
+                          <div className="sum-qa-answer-head">
+                            <span className="sum-qa-answer-label">Gabarito</span>
+                          </div>
+                          <div
+                            className="sum-qa-answer-body"
+                            data-hl-seg={`${block.id}:ans`}
+                            onClick={(e) => {
+                              if (tool === 'eraser') {
+                                const mark = (e.target as HTMLElement)?.closest<HTMLElement>('mark.sum-hl');
+                                if (mark?.dataset.hlId) {
+                                  e.preventDefault();
+                                  onEraseHighlight(mark.dataset.hlId);
+                                }
+                              }
+                            }}
+                            dangerouslySetInnerHTML={{ __html: highlightedHtml[`${block.id}:ans`] || '' }}
+                          />
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <pre onClick={(e) => handleReadClick(e, block.id)}>
-                      <code
-                        data-hl-seg={block.id}
-                        dangerouslySetInnerHTML={{ __html: highlightedHtml[block.id] || '' }}
-                      />
-                    </pre>
-                  )
-                )}
-
-                {block.type === 'image' && (() => {
-                  const resolved = resolveAssetUrl(block.src, assets);
-                  return (
-                    <figure className="sum-figure sum-figure-block">
-                      {resolved ? (
-                        <img src={resolved} alt={block.alt} title={block.title} loading="lazy" />
-                      ) : (
-                        <span className="sum-img-missing">Imagem não encontrada: {block.alt || block.src}</span>
-                      )}
-                      {tool === 'select' ? (
-                        <input
-                          className="sum-figcaption-input"
-                          value={block.alt}
-                          placeholder="Adicionar legenda…"
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            updateBlock(block.id, (b) => (b.type === 'image' ? { ...b, alt: val } : b), false);
-                          }}
-                        />
-                      ) : (
-                        block.alt && <figcaption>{block.alt}</figcaption>
-                      )}
-                    </figure>
                   );
-                })()}
-
-                {block.type === 'hr' && <hr />}
-
-                {block.type === 'raw' && (
-                  isEditingThis ? (
-                    <textarea
-                      className="field sum-code-input"
-                      autoFocus
-                      rows={Math.max(3, block.raw.split('\n').length)}
-                      defaultValue={block.raw}
-                      onBlur={(e) => {
-                        const val = e.target.value;
-                        if (val !== block.raw) updateBlock(block.id, (b) => (b.type === 'raw' ? { ...b, raw: val } : b));
-                        setActiveEdit(null);
-                      }}
-                    />
-                  ) : (
-                    <div
-                      data-hl-seg={block.id}
-                      onClick={(e) => handleReadClick(e, block.id)}
-                      dangerouslySetInnerHTML={{ __html: highlightedHtml[block.id] || '' }}
-                    />
-                  )
-                )}
+                })() : renderBlockBody(block, false)}
               </div>
             </div>
           );
         })
+      )}
+
+      {qaAnalysis.hiddenBlockIds.size > 0 && tool === 'select' && (
+        <div className="sum-qa-folded-bar">
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setShowOriginalGabarito((v) => !v)}
+          >
+            {showOriginalGabarito ? 'Ocultar gabarito dentro das perguntas' : 'Mostrar gabarito original para editar'}
+          </button>
+        </div>
       )}
 
       {tool === 'select' && blocks.length > 0 && (

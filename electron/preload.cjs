@@ -35,7 +35,6 @@ contextBridge.exposeInMainWorld('vertice', {
   updateGet: () => ipcRenderer.invoke('update:get'),
   updateInstall: () => ipcRenderer.invoke('update:install'),
   onUpdate: (fn) => { const h = (_e, s) => fn(s); ipcRenderer.on('update:state', h); return () => ipcRenderer.removeListener('update:state', h); },
-  appVersion: () => ipcRenderer.invoke('update:get').then((s) => s.current),
   clearWebData: () => ipcRenderer.invoke('web:clear'),
   onWebOpen: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:open', h); return () => ipcRenderer.removeListener('web:open', h); },
   onWebKey: (fn) => { const h = (_e, k) => fn(k); ipcRenderer.on('web:key', h); return () => ipcRenderer.removeListener('web:key', h); },

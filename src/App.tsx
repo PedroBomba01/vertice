@@ -1,4 +1,4 @@
-import { Component, useEffect, useRef, type ReactNode } from 'react';
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
 import { BookOpenCheck, CheckSquare, FolderOpen, ListChecks, Moon, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
@@ -45,7 +45,6 @@ const MODE_LABEL = { focus: 'Foco', short: 'Pausa curta', long: 'Pausa longa' } 
 export default function App() {
   const loaded = useStore((s) => s.loaded);
   const view = useStore((s) => s.view);
-  const toast = useStore((s) => s.toast);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const timer = useStore((s) => s.timer);
   const settings = useStore((s) => s.data.settings);
@@ -55,16 +54,10 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    const prev = root.dataset.theme;
-    if (prev && prev !== theme) {
-      root.classList.add('theme-transition');
+    if (root.dataset.theme !== theme) {
+      root.dataset.theme = theme;
     }
-    root.dataset.theme = theme;
     bridge.setTheme?.(theme);
-    if (prev && prev !== theme) {
-      const t = setTimeout(() => root.classList.remove('theme-transition'), 360);
-      return () => clearTimeout(t);
-    }
   }, [theme]);
 
   useEffect(() => {
@@ -90,7 +83,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const total = durationOf(settings, timer.mode);
+    const total = durationOf(settings, timer.mode, timer.subjectId);
     const clock = fmtClock(timer.remaining);
     const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
     const subjectName = timer.subjectId === ANKI_SUBJECT_ID
@@ -187,7 +180,7 @@ export default function App() {
         <Browser visible={view === 'web'} />
       </div>
       <Tasks />
-      {toast && <div className="toast" role="status">{toast.text}</div>}
+      <ToastHost />
       <PlaylistHost />
       <ConfirmHost />
     </div>
@@ -208,7 +201,7 @@ function Sidebar() {
   const { start, pause, commitAndReset, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, openSummary, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
-  const total = durationOf(settings, timer.mode);
+  const total = durationOf(settings, timer.mode, timer.subjectId);
   const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
   const active = timer.running || timer.startedAt !== null;
   const station = [...STATIONS, ...custom].find((s) => s.id === sound.stationId);
@@ -377,13 +370,63 @@ function Sidebar() {
   );
 }
 
+function ToastHost() {
+  const toast = useStore((s) => s.toast);
+  const [rendered, setRendered] = useState<{ id: number; text: string; closing: boolean } | null>(null);
+
+  useEffect(() => {
+    if (toast) {
+      setRendered({ id: toast.id, text: toast.text, closing: false });
+      return;
+    }
+    setRendered((cur) => (cur && !cur.closing ? { ...cur, closing: true } : cur));
+    const t = setTimeout(() => {
+      setRendered((cur) => (cur?.closing ? null : cur));
+    }, 200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  if (!rendered) return null;
+  return (
+    <div key={rendered.id} className={`toast${rendered.closing ? ' closing' : ''}`} role="status">
+      {rendered.text}
+    </div>
+  );
+}
+
 function ConfirmHost() {
   const a = useConfirm((s) => s.ask);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (a) setClosing(false);
+  }, [a]);
+
   if (!a) return null;
-  const done = (v: boolean) => { useConfirm.setState({ ask: null }); a.resolve(v); };
+  const finishNow = (v: boolean) => {
+    useConfirm.setState({ ask: null });
+    a.resolve(v);
+  };
+  const done = (v: boolean) => {
+    if (closing) return;
+    setClosing(true);
+    setTimeout(() => {
+      useConfirm.setState({ ask: null });
+      a.resolve(v);
+    }, 155);
+  };
   return (
-    <Modal title={a.title} onClose={() => done(false)}
-      footer={<><button className="btn ghost" onClick={() => done(false)}>Cancelar</button><button className={`btn ${a.danger ? 'danger' : 'primary'}`} autoFocus onClick={() => done(true)}>{a.action}</button></>}>
+    <Modal
+      title={a.title}
+      closing={closing}
+      onClose={() => finishNow(false)}
+      footer={
+        <>
+          <button className="btn ghost" onClick={() => done(false)}>Cancelar</button>
+          <button className={`btn ${a.danger ? 'danger' : 'primary'}`} autoFocus onClick={() => done(true)}>{a.action}</button>
+        </>
+      }
+    >
       {a.text && <p className="muted" style={{ margin: 0, fontSize: 13.5 }}>{a.text}</p>}
     </Modal>
   );

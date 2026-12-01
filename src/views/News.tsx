@@ -15,11 +15,22 @@ export default function News() {
 
   const feed = feeds[region];
   const items = useMemo(() => {
-    const dateVal = (d?: string) => {
-      const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || '');
-      return m ? Number(m[3] + m[2] + m[1]) : 0;
+    const sortKey = (item: NewsItem) => {
+      if (typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt) && item.publishedAt > 0) {
+        return item.publishedAt;
+      }
+      const dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(item.date || '');
+      if (!dm) return 0;
+      const tm = /^(\d{2}):(\d{2})$/.exec(item.time || '');
+      const iso = `${dm[3]}-${dm[2]}-${dm[1]}T${tm ? `${tm[1]}:${tm[2]}` : '00:00'}:00-03:00`;
+      const ts = Date.parse(iso);
+      return Number.isFinite(ts) ? ts : 0;
     };
-    const list = [...(feed?.items || [])].sort((a, b) => dateVal(b.date) - dateVal(a.date));
+    const list = [...(feed?.items || [])].sort((a, b) => {
+      const diff = sortKey(b) - sortKey(a);
+      if (diff !== 0) return diff;
+      return (Number(b.id) || 0) - (Number(a.id) || 0);
+    });
     if (!q.trim()) return list;
     const nq = fold(q.trim());
     return list.filter((i) => fold(i.title).includes(nq));
@@ -78,7 +89,13 @@ export default function News() {
                 </div>
                 <div className="news-item-body">
                   <span className="news-item-title">{i.title}</span>
-                  {i.date && <span className={`news-date num${isToday ? ' today' : ''}`}>{i.date}</span>}
+                  {(i.date || i.time) && (
+                    <span className={`news-date num${isToday ? ' today' : ''}`}>
+                      {i.date}
+                      {i.date && i.time && <span className="news-date-sep"> · </span>}
+                      {i.time && <span className="news-time">{i.time}</span>}
+                    </span>
+                  )}
                 </div>
               </button>
             );
@@ -104,6 +121,11 @@ function Article({ item }: { item: NewsItem | null }) {
     <div className="news-article">
       <div className="news-article-bar">
         <span className="t">{item.title}</span>
+        {(item.date || item.time) && (
+          <span className="news-article-meta num">
+            {item.date}{item.date && item.time ? ' · ' : ''}{item.time}
+          </span>
+        )}
         <button className="icon-btn" onClick={asTab} aria-label="Abrir numa aba do Navegador" title="Abrir numa aba do Navegador"><AppWindow /></button>
         <button className="icon-btn" onClick={() => bridge.external(item.url)} aria-label="Abrir no navegador padrão" title="Abrir no navegador padrão"><ExternalLink /></button>
       </div>

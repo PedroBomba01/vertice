@@ -48,20 +48,37 @@ export function Range({ value, onChange, label, min = 0, max = 1, step = 0.01 }:
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide, xl }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; xl?: boolean }) {
+export function Modal({ title, onClose, children, footer, wide, xl, closing: externalClosing }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; xl?: boolean; closing?: boolean }) {
+  const [internalClosing, setInternalClosing] = useState(false);
+  const closingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const requestClose = () => {
+    if (internalClosing || externalClosing) return;
+    setInternalClosing(true);
+    closingTimerRef.current = setTimeout(() => {
+      onCloseRef.current();
+    }, 155);
+  };
+
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseRef.current(); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') requestClose(); };
     window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
+    return () => {
+      window.removeEventListener('keydown', k);
+      if (closingTimerRef.current) clearTimeout(closingTimerRef.current);
+    };
   }, []);
+
+  const isClosing = Boolean(internalClosing || externalClosing);
+
   return createPortal(
-    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal${wide ? ' wide' : ''}${xl ? ' xl' : ''}`} role="dialog" aria-modal aria-label={title}>
+    <div className={`overlay${isClosing ? ' closing' : ''}`} onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose(); }}>
+      <div className={`modal${wide ? ' wide' : ''}${xl ? ' xl' : ''}${isClosing ? ' closing' : ''}`} role="dialog" aria-modal aria-label={title}>
         <header>
           <h3>{title}</h3>
-          <button className="icon-btn" onClick={onClose} aria-label="Fechar"><X /></button>
+          <button className="icon-btn" onClick={requestClose} aria-label="Fechar"><X /></button>
         </header>
         <div className="body">{children}</div>
         {footer && <footer>{footer}</footer>}
@@ -74,15 +91,37 @@ export function Modal({ title, onClose, children, footer, wide, xl }: { title: s
 let menuSeq = 0;
 export type MenuItem = { label: string; icon?: ReactNode; onClick: () => void; danger?: boolean } | 'sep';
 export function useMenu() {
-  const [menu, setMenu] = useState<{ id: number; x: number; y: number; items: MenuItem[] } | null>(null);
+  const [menu, setMenu] = useState<{ id: number; x: number; y: number; items: MenuItem[]; closing?: boolean } | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+  }, []);
+
   const open = (e: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void }, items: MenuItem[]) => {
     e.preventDefault?.(); e.stopPropagation?.();
-    setMenu({ id: ++menuSeq, x: e.clientX, y: e.clientY, items });
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setMenu({ id: ++menuSeq, x: e.clientX, y: e.clientY, items, closing: false });
   };
-  const node = menu ? <Menu key={menu.id} x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} /> : null;
+
+  const close = () => {
+    setMenu((cur) => {
+      if (!cur || cur.closing) return cur;
+      const closingId = cur.id;
+      closeTimerRef.current = setTimeout(() => {
+        setMenu((latest) => (latest && latest.id === closingId ? null : latest));
+      }, 135);
+      return { ...cur, closing: true };
+    });
+  };
+
+  const node = menu ? <Menu key={menu.id} x={menu.x} y={menu.y} items={menu.items} closing={menu.closing} onClose={close} /> : null;
   return { open, node };
 }
-function Menu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
+function Menu({ x, y, items, closing, onClose }: { x: number; y: number; items: MenuItem[]; closing?: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -112,7 +151,12 @@ function Menu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[
     };
   }, []);
   return createPortal(
-    <div className="menu" ref={ref} style={{ left: pos.left, top: pos.top, visibility: pos.ready ? 'visible' : 'hidden' }} role="menu">
+    <div
+      className={`menu${pos.ready ? ' ready' : ''}${closing ? ' closing' : ''}`}
+      ref={ref}
+      style={{ left: pos.left, top: pos.top, visibility: pos.ready ? 'visible' : 'hidden' }}
+      role="menu"
+    >
       {items.map((it, i) =>
         it === 'sep' ? <hr key={i} /> : (
           <button key={i} role="menuitem" title={it.label} className={it.danger ? 'danger' : ''} onClick={() => { onClose(); it.onClick(); }}>

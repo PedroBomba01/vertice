@@ -1,9 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpAZ,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Columns2,
   Copy,
   Download,
@@ -12,7 +17,7 @@ import {
   FileText,
   FolderArchive,
   FolderOpen,
-  Globe,
+  GripVertical,
   Highlighter,
   ImagePlus,
   ListChecks,
@@ -25,6 +30,7 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -41,6 +47,7 @@ import {
   buildSummaryExportMarkdown,
   buildTocFromBlocks,
   defaultStatusForSource,
+  detectHiddenQuestionAnswers,
   extractSelectionHighlight,
   matchFrontmatterToEdital,
   parseMarkdownBlocks,
@@ -71,6 +78,10 @@ function readSavedFont(): number {
 
 function googleSearchUrl(text: string): string {
   return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
+}
+
+function googleAiModeUrl(text: string): string {
+  return 'https://www.google.com/search?udm=50&q=' + encodeURIComponent(text.trim());
 }
 
 function insertImageMarkdown(current: string, assets: SummaryAssetFile[]): string {
@@ -115,12 +126,14 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
   const subjects = useStore((s) => s.data.subjects);
   const summaryOpen = useStore((s) => s.summaryOpen);
   const summaryDraft = useStore((s) => s.summaryDraft);
-  const { openSummary, openWebSummary, clearSummaryDraft, addSummary, updateSummary, removeSummary, go, notify } = useStore.getState();
+  const { openSummary, openWebSummary, clearSummaryDraft, addSummary, updateSummary, removeSummary, moveSummary, sortSummariesAlphabetically, go, notify } = useStore.getState();
 
   const [query, setQuery] = useState('');
   const [filterSubject, setFilterSubject] = useState<string>('all');
   const [filterSource, setFilterSource] = useState<'all' | SummarySource>('all');
   const [filterStatus, setFilterStatus] = useState<'all' | SummaryStatus>('all');
+  const [dragRowId, setDragRowId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; after: boolean } | null>(null);
   const [createModal, setCreateModal] = useState<null | {
     subjectId?: string;
     topicIds?: string[];
@@ -167,7 +180,39 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
     return { total: summaries.length, pending, verified };
   }, [summaries]);
 
-  // Ordenação alfabética
+  const compareSummaryOrder = (a: Summary, b: Summary) => {
+    const ao = typeof a.order === 'number' ? a.order : Number.MAX_SAFE_INTEGER;
+    const bo = typeof b.order === 'number' ? b.order : Number.MAX_SAFE_INTEGER;
+    if (ao !== bo) return ao - bo;
+    return a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true });
+  };
+
+  // Posição real (1, 2, 3…) e vizinhos de cada resumo dentro de sua matéria (mesmo quando filtrado)
+  const groupOrderMeta = useMemo(() => {
+    const bySubj = new Map<string, Summary[]>();
+    for (const s of summaries) {
+      const key = s.subjectId && subjectMap.has(s.subjectId) ? s.subjectId : '__none__';
+      const list = bySubj.get(key) || [];
+      list.push(s);
+      bySubj.set(key, list);
+    }
+    const numberById = new Map<string, number>();
+    const prevIdById = new Map<string, string | null>();
+    const nextIdById = new Map<string, string | null>();
+    const groupKeyById = new Map<string, string>();
+    for (const [k, list] of bySubj) {
+      list.sort(compareSummaryOrder);
+      list.forEach((s, idx) => {
+        numberById.set(s.id, idx + 1);
+        prevIdById.set(s.id, idx > 0 ? list[idx - 1].id : null);
+        nextIdById.set(s.id, idx < list.length - 1 ? list[idx + 1].id : null);
+        groupKeyById.set(s.id, k);
+      });
+    }
+    return { numberById, prevIdById, nextIdById, groupKeyById };
+  }, [summaries, subjectMap]);
+
+  // Ordenação personalizada (com fallback alfabético)
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return summaries
@@ -188,7 +233,7 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
         }
         return false;
       })
-      .sort((a, b) => a.title.localeCompare(b.title, 'pt-BR', { sensitivity: 'base', numeric: true }));
+      .sort(compareSummaryOrder);
   }, [summaries, query, filterSubject, filterSource, filterStatus, subjectMap]);
 
   const groups = useMemo(() => {
@@ -289,26 +334,49 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
 
   const handleRowContextMenu = (e: React.MouseEvent, item: Summary) => {
     e.preventDefault();
-    rowMenu.open(e, [
+    const prevId = groupOrderMeta.prevIdById.get(item.id);
+    const nextId = groupOrderMeta.nextIdById.get(item.id);
+    const gKey = groupOrderMeta.groupKeyById.get(item.id);
+    const menuItems: (MenuItem | 'sep')[] = [
       { label: 'Abrir resumo', icon: <NotebookText />, onClick: () => openSummary(item.id) },
       { label: 'Abrir ao lado do navegador', icon: <Columns2 />, onClick: () => { openWebSummary(item.id); go('web'); } },
+    ];
+    if (prevId || nextId) {
+      menuItems.push('sep');
+      if (prevId) {
+        menuItems.push({ label: 'Mover para cima', icon: <ArrowUp />, onClick: () => moveSummary(item.id, prevId, false) });
+      }
+      if (nextId) {
+        menuItems.push({ label: 'Mover para baixo', icon: <ArrowDown />, onClick: () => moveSummary(item.id, nextId, true) });
+      }
+      menuItems.push({
+        label: 'Ordenar matéria de A a Z',
+        icon: <ArrowUpAZ />,
+        onClick: () => {
+          sortSummariesAlphabetically(gKey === '__none__' ? '' : gKey);
+          notify('Resumos ordenados em ordem alfabética.');
+        },
+      });
+    }
+    menuItems.push(
       'sep',
       {
-        label: 'Excluir resumo',
+        label: 'Mover para a lixeira',
         icon: <Trash2 />,
         danger: true,
         onClick: async () => {
-          const confirmed = await ask(`Excluir “${item.title}”?`, {
-            text: 'O resumo e as imagens vinculadas a ele serão removidos deste computador.',
-            action: 'Excluir resumo',
+          const confirmed = await ask(`Mover “${item.title}” para a lixeira?`, {
+            text: 'O resumo e as imagens vinculadas ficarão guardados na aba Lixeira em Materiais caso queira recuperá-lo depois.',
+            action: 'Mover para a lixeira',
             danger: true,
           });
           if (!confirmed) return;
           removeSummary(item.id);
-          notify('Resumo excluído.');
+          notify('Resumo enviado para a lixeira.');
         },
       },
-    ]);
+    );
+    rowMenu.open(e, menuItems);
   };
 
   if (activeSummary) {
@@ -458,9 +526,24 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
                     ) : (
                       <span className="sum-group-orphan">Sem matéria</span>
                     )}
-                    <span className="faint num" style={{ fontSize: 12 }}>
-                      {items.length} {items.length === 1 ? 'resumo' : 'resumos'}
-                    </span>
+                    <div className="sum-group-right">
+                      {items.length > 1 && (
+                        <button
+                          type="button"
+                          className="btn ghost sm sum-sort-az-btn"
+                          onClick={() => {
+                            sortSummariesAlphabetically(key === '__none__' ? '' : key);
+                            notify('Resumos ordenados de A a Z.');
+                          }}
+                          title="Ordenar resumos desta matéria em ordem alfabética"
+                        >
+                          <ArrowUpAZ size={13} />A–Z
+                        </button>
+                      )}
+                      <span className="faint num" style={{ fontSize: 12 }}>
+                        {items.length} {items.length === 1 ? 'resumo' : 'resumos'}
+                      </span>
+                    </div>
                   </div>
                   <div className="sum-list">
                     {items.map((item, idx) => {
@@ -470,14 +553,55 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
                             .filter((t): t is Topic => Boolean(t))
                         : [];
                       const hlCount = item.highlights?.length || 0;
+                      const displayNum = groupOrderMeta.numberById.get(item.id) ?? idx + 1;
+                      const prevId = groupOrderMeta.prevIdById.get(item.id) ?? null;
+                      const nextId = groupOrderMeta.nextIdById.get(item.id) ?? null;
+                      const canDragSameGroup = Boolean(
+                        dragRowId &&
+                        dragRowId !== item.id &&
+                        groupOrderMeta.groupKeyById.get(dragRowId) === key,
+                      );
+                      const isDropBefore = canDragSameGroup && dropTarget?.id === item.id && !dropTarget.after;
+                      const isDropAfter = canDragSameGroup && dropTarget?.id === item.id && dropTarget.after;
+
                       return (
                         <div
                           key={item.id}
                           role="button"
                           tabIndex={0}
-                          className="sum-row"
+                          draggable
+                          className={`sum-row${dragRowId === item.id ? ' dragging' : ''}${isDropBefore ? ' drop-before' : ''}${isDropAfter ? ' drop-after' : ''}`}
                           onClick={() => openSummary(item.id)}
                           onContextMenu={(e) => handleRowContextMenu(e, item)}
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', item.id);
+                            setDragRowId(item.id);
+                          }}
+                          onDragEnd={() => {
+                            setDragRowId(null);
+                            setDropTarget(null);
+                          }}
+                          onDragOver={(e) => {
+                            if (!dragRowId || dragRowId === item.id) return;
+                            if (groupOrderMeta.groupKeyById.get(dragRowId) !== key) return;
+                            e.preventDefault();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const after = e.clientY > rect.top + rect.height / 2;
+                            if (dropTarget?.id !== item.id || dropTarget.after !== after) {
+                              setDropTarget({ id: item.id, after });
+                            }
+                          }}
+                          onDrop={(e) => {
+                            if (!dragRowId || dragRowId === item.id) return;
+                            if (groupOrderMeta.groupKeyById.get(dragRowId) !== key) return;
+                            e.preventDefault();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const after = e.clientY > rect.top + rect.height / 2;
+                            moveSummary(dragRowId, item.id, after);
+                            setDragRowId(null);
+                            setDropTarget(null);
+                          }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
@@ -485,7 +609,14 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
                             }
                           }}
                         >
-                          <span className="sum-row-num num">{idx + 1}.</span>
+                          <span
+                            className="sum-row-grip"
+                            title="Arraste para alterar a ordem do resumo"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <GripVertical size={14} />
+                          </span>
+                          <span className="sum-row-num num">{displayNum}.</span>
                           <div className="sum-row-main">
                             <span className="sum-row-title">{item.title}</span>
                             {topics.length > 0 && (
@@ -506,6 +637,30 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
                             <span className={`sum-status ${item.status}`}>
                               {item.status === 'conferido' ? 'Conferido' : 'A conferir'}
                             </span>
+                            {(prevId || nextId) && (
+                              <span className="sum-row-order-btns" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className="icon-btn sm"
+                                  disabled={!prevId}
+                                  onClick={() => prevId && moveSummary(item.id, prevId, false)}
+                                  title="Subir posição"
+                                  aria-label="Subir posição"
+                                >
+                                  <ChevronUp />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn sm"
+                                  disabled={!nextId}
+                                  onClick={() => nextId && moveSummary(item.id, nextId, true)}
+                                  title="Descer posição"
+                                  aria-label="Descer posição"
+                                >
+                                  <ChevronDown />
+                                </button>
+                              </span>
+                            )}
                             <button
                               type="button"
                               className="icon-btn sm sum-row-split-btn"
@@ -696,7 +851,10 @@ export function SummaryReader({
     [linkedTopics],
   );
 
-  const { toc, headingIds } = useMemo(() => buildTocFromBlocks(blocks), [blocks]);
+  const { toc, headingIds } = useMemo(
+    () => buildTocFromBlocks(blocks, detectHiddenQuestionAnswers(blocks).hiddenBlockIds),
+    [blocks],
+  );
 
   const changeFont = (delta: number) => {
     setFontSize((cur) => {
@@ -980,14 +1138,14 @@ export function SummaryReader({
   };
 
   const handleDelete = async () => {
-    const confirmed = await ask(`Excluir “${summary.title}”?`, {
-      text: 'O resumo e as imagens vinculadas a ele serão removidos deste computador.',
-      action: 'Excluir resumo',
+    const confirmed = await ask(`Mover “${summary.title}” para a lixeira?`, {
+      text: 'O resumo e as imagens vinculadas ficarão guardados na aba Lixeira em Materiais caso queira recuperá-lo depois.',
+      action: 'Mover para a lixeira',
       danger: true,
     });
     if (!confirmed) return;
     removeSummary(summary.id);
-    notify('Resumo excluído.');
+    notify('Resumo enviado para a lixeira.');
   };
 
   const toggleStatus = () => {
@@ -1017,12 +1175,11 @@ export function SummaryReader({
     }
   };
 
-  // Menu de contexto (botão direito) no conteúdo do resumo: Pesquisar no Google, Copiar, Destacar, Marcação
+  // Menu de contexto (botão direito) no conteúdo do resumo: Copiar, Perguntar à IA, Pesquisar no Google
   const handleContentContextMenu = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement | null;
     const sel = window.getSelection();
     const selectedText = sel && !sel.isCollapsed ? sel.toString().trim() : '';
-    const savedRange = sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt(0).cloneRange() : null;
     const markEl = target?.closest<HTMLElement>('mark.sum-hl') || null;
     const markId = markEl?.dataset.hlId;
 
@@ -1032,89 +1189,86 @@ export function SummaryReader({
     const items: MenuItem[] = [];
 
     if (selectedText) {
-      const searchTitle = `Google · ${selectedText.length > 36 ? `${selectedText.slice(0, 36)}…` : selectedText}`;
-      items.push({
-        label: 'Pesquisar no Google',
-        icon: <Search />,
-        onClick: () => {
-          useWeb.getState().open(googleSearchUrl(selectedText), { title: searchTitle });
-          if (!inBrowser) go('web');
+      const short = selectedText.length > 36 ? `${selectedText.slice(0, 36)}…` : selectedText;
+      items.push(
+        {
+          label: 'Copiar',
+          icon: <Copy />,
+          onClick: () => {
+            navigator.clipboard?.writeText(selectedText).catch(() => {});
+            notify('Trecho copiado.');
+          },
         },
-      });
-      if (!inBrowser) {
-        items.push({
-          label: 'Pesquisar no Google ao lado',
-          icon: <Columns2 />,
+        {
+          label: 'Perguntar à IA',
+          icon: <Sparkles />,
           onClick: () => {
-            useWeb.getState().open(googleSearchUrl(selectedText), { title: searchTitle });
-            openWebSummary(summary.id);
-            go('web');
+            useWeb.getState().open(googleAiModeUrl(selectedText), { title: `Modo IA · ${short}` });
+            if (!inBrowser) {
+              openWebSummary(summary.id);
+              go('web');
+            }
           },
-        });
-      }
-      if (/^https?:\/\/\S+$/i.test(selectedText)) {
-        items.push({
-          label: 'Abrir link no Navegador',
-          icon: <Globe />,
-          onClick: () => {
-            useWeb.getState().open(selectedText);
-            if (!inBrowser) go('web');
-          },
-        });
-      }
-      items.push({
-        label: 'Copiar texto',
-        icon: <Copy />,
-        onClick: () => {
-          navigator.clipboard?.writeText(selectedText).catch(() => {});
-          notify('Trecho copiado.');
         },
-      });
-      if (savedRange) {
-        items.push({
-          label: 'Destacar com marca-texto',
-          icon: <Highlighter />,
+        {
+          label: 'Pesquisar no Google',
+          icon: <Search />,
           onClick: () => {
-            handleHighlightSelection(savedRange);
-            window.getSelection()?.removeAllRanges();
+            useWeb.getState().open(googleSearchUrl(selectedText), { title: `Google · ${short}` });
+            if (!inBrowser) {
+              openWebSummary(summary.id);
+              go('web');
+            }
           },
-        });
-      }
-    }
-
-    if (markId) {
-      if (items.length) items.push('sep');
-      if (!selectedText) {
-        const hl = highlights.find((h) => h.id === markId);
-        if (hl?.text) {
-          items.push({
-            label: 'Pesquisar marcação no Google',
-            icon: <Search />,
-            onClick: () => {
-              useWeb.getState().open(googleSearchUrl(hl.text), { title: `Google · ${hl.text.slice(0, 36)}` });
-              if (!inBrowser) go('web');
-            },
-          });
-          items.push({
-            label: 'Copiar marcação',
+        },
+      );
+    } else if (markId) {
+      const hl = highlights.find((h) => h.id === markId);
+      if (hl?.text) {
+        const short = hl.text.length > 36 ? `${hl.text.slice(0, 36)}…` : hl.text;
+        items.push(
+          {
+            label: 'Copiar',
             icon: <Copy />,
             onClick: () => {
               navigator.clipboard?.writeText(hl.text).catch(() => {});
               notify('Marcação copiada.');
             },
-          });
-          items.push('sep');
-        }
-        HL_COLORS.forEach((c, idx) => {
-          const names = ['Amarelo', 'Laranja', 'Vermelho', 'Verde', 'Azul'];
-          items.push({
-            label: `Cor: ${names[idx] || c}`,
-            icon: <span className="sum-ctx-dot" style={{ background: c }} />,
-            onClick: () => handleRecolorHighlight(markId, c),
-          });
-        });
-        items.push('sep');
+          },
+          {
+            label: 'Perguntar à IA',
+            icon: <Sparkles />,
+            onClick: () => {
+              useWeb.getState().open(googleAiModeUrl(hl.text), { title: `Modo IA · ${short}` });
+              if (!inBrowser) {
+                openWebSummary(summary.id);
+                go('web');
+              }
+            },
+          },
+          {
+            label: 'Pesquisar no Google',
+            icon: <Search />,
+            onClick: () => {
+              useWeb.getState().open(googleSearchUrl(hl.text), { title: `Google · ${short}` });
+              if (!inBrowser) {
+                openWebSummary(summary.id);
+                go('web');
+              }
+            },
+          },
+          'sep',
+        );
       }
+      HL_COLORS.forEach((c, idx) => {
+        const names = ['Amarelo', 'Laranja', 'Vermelho', 'Verde', 'Azul'];
+        items.push({
+          label: `Cor: ${names[idx] || c}`,
+          icon: <span className="sum-ctx-dot" style={{ background: c }} />,
+          onClick: () => handleRecolorHighlight(markId, c),
+        });
+      });
+      items.push('sep');
       items.push({
         label: 'Apagar marcação',
         icon: <Trash2 />,
