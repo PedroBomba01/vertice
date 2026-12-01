@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -110,7 +110,7 @@ interface BatchImportReport {
   entries: BatchImportEntry[];
 }
 
-export default function Summaries() {
+export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
   const summaries = useStore((s) => s.data.summaries) || [];
   const subjects = useStore((s) => s.data.subjects);
   const summaryOpen = useStore((s) => s.summaryOpen);
@@ -338,7 +338,7 @@ export default function Summaries() {
     <div className="page">
       <div className="page-head">
         <div>
-          <h1>Resumos</h1>
+          <h1>{tabsNode ? 'Materiais' : 'Resumos'}</h1>
           <p>
             {counts.total === 0
               ? 'Guarde resumos de IA e anotações ligados ao seu edital.'
@@ -357,6 +357,7 @@ export default function Summaries() {
           </button>
         </div>
       </div>
+      {tabsNode}
 
       {summaries.length === 0 ? (
         <Empty
@@ -956,7 +957,7 @@ export function SummaryReader({
       return;
     }
     go('questoes');
-    notify('Nenhum tópico deste resumo tem caderno do TecConcursos vinculado. Você pode vincular na tela Matérias.');
+    notify('Nenhum tópico deste resumo tem caderno do TecConcursos vinculado. Você pode vincular na tela Edital.');
   };
 
   const handleCreateReviewTask = () => {

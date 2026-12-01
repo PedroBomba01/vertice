@@ -1,7 +1,7 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, ExternalLink, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
-  PenLine, Pencil, Plus, Redo2, Save, Search, Trash2, Type, Undo2, X, Brush,
+  NotebookText, PenLine, Pencil, Plus, Redo2, Save, Search, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import { useStore } from '../lib/store';
@@ -12,6 +12,7 @@ import { uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
+import Summaries from './Summaries';
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
 const GAP = 18;
@@ -245,7 +246,42 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
   );
 }
 
+function MaterialsTabs() {
+  const materialsTab = useStore((s) => s.materialsTab);
+  const pdfsCount = useStore((s) => (s.data.pdfs || []).length);
+  const summariesCount = useStore((s) => (s.data.summaries || []).length);
+  const { setMaterialsTab } = useStore.getState();
+
+  return (
+    <div className="mat-tabs" role="tablist" aria-label="Abas de Materiais">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={materialsTab === 'arquivos'}
+        className={`mat-tab${materialsTab === 'arquivos' ? ' on' : ''}`}
+        onClick={() => setMaterialsTab('arquivos')}
+      >
+        <FileText size={15} />
+        <span>Arquivos</span>
+        <span className="count num">{pdfsCount}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={materialsTab === 'resumos'}
+        className={`mat-tab${materialsTab === 'resumos' ? ' on' : ''}`}
+        onClick={() => setMaterialsTab('resumos')}
+      >
+        <NotebookText size={15} />
+        <span>Resumos</span>
+        <span className="count num">{summariesCount}</span>
+      </button>
+    </div>
+  );
+}
+
 export default function Pdfs() {
+  const materialsTab = useStore((s) => s.materialsTab);
   const openId = useStore((s) => s.pdfOpen);
   const splitId = useStore((s) => s.pdfSplit);
   const pdfs = useStore((s) => s.data.pdfs) || [];
@@ -253,7 +289,17 @@ export default function Pdfs() {
   const splitDoc = splitId && splitId !== openId ? pdfs.find((p) => p.id === splitId) : undefined;
   const [activeSide, setActiveSide] = useState<'left' | 'right'>('left');
 
-  if (!doc) return <Library />;
+  if (materialsTab === 'resumos') {
+    return (
+      <div className="pdf-shell">
+        <main className="main">
+          <Summaries tabsNode={<MaterialsTabs />} />
+        </main>
+      </div>
+    );
+  }
+
+  if (!doc) return <Library tabsNode={<MaterialsTabs />} />;
 
   return (
     <div className="reader-shell">
@@ -284,7 +330,7 @@ export default function Pdfs() {
 
 /* ================= biblioteca ================= */
 
-function Library() {
+function Library({ tabsNode }: { tabsNode: ReactNode }) {
   const pdfsRaw = useStore((s) => s.data.pdfs);
   const openPdfIds = useStore((s) => s.data.openPdfIds) || [];
   const subjects = useStore((s) => s.data.subjects);
@@ -326,12 +372,13 @@ function Library() {
       {hasTabs && <PdfTabBar />}
       <div className="main"><div className="page">
         <div className="page-head">
-          <div><h1>Arquivos</h1><p>Leia, marque e rabisque sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
+          <div><h1>Materiais</h1><p>Leia, marque e rabisque seus PDFs sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
           <div className="actions">
             <button className="btn" onClick={() => go('marcacoes')}><Highlighter />Marcações</button>
             <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
           </div>
         </div>
+        {tabsNode}
         {pdfs.length === 0 ? (
           <Empty icon={<FileText size={20} />} title="Nenhum PDF por aqui" text="Abra apostilas, leis secas e resumos. O Vértice lembra onde você parou em cada um.">
             <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
@@ -1199,7 +1246,7 @@ export function PdfReader({
         )}
         <div ref={stage} className={`pdf-stage tool-${tool}${night ? ' night' : ''}`} onScroll={onScroll} onMouseDown={onStageMouseDown} onMouseUp={onMouseUp} onCopy={onStageCopy} onContextMenu={onStageContextMenu} onWheel={onWheel}>
           {error ? (
-            <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>{inBrowser ? 'Fechar PDF' : 'Voltar para Arquivos'}</button></div>
+            <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>{inBrowser ? 'Fechar PDF' : 'Voltar para Materiais'}</button></div>
           ) : !pdf ? <div className="pdf-error"><span className="spin" /></div> : (
             <div className="pdf-pages" style={{ height: tops[tops.length - 1] + 24 }}>
               {sizes.map((s, i) => {
@@ -1319,7 +1366,7 @@ function ExcerptsPanel({
 
       {subjects.length === 0 ? (
         <div className="excerpts-empty">
-          <p>Crie matérias e tópicos na aba Matérias para vincular trechos deste PDF.</p>
+          <p>Crie matérias e tópicos na aba Edital para vincular trechos deste PDF.</p>
         </div>
       ) : (
         <form className="excerpts-form" onSubmit={submit}>

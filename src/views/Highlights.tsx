@@ -395,7 +395,7 @@ export default function Highlights() {
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button className="btn primary" onClick={() => go('resumos')}><NotebookText />Ir para Resumos</button>
-            <button className="btn" onClick={() => go('pdf')}><FileText />Ir para Arquivos</button>
+            <button className="btn" onClick={() => openPdf(null)}><FileText />Ir para Arquivos</button>
           </div>
         </Empty>
       ) : (

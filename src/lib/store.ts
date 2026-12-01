@@ -48,6 +48,8 @@ interface State {
   go(v: View): void;
   settingsTab: 'geral' | 'atalhos';
   setSettingsTab(t: 'geral' | 'atalhos'): void;
+  materialsTab: 'arquivos' | 'resumos';
+  setMaterialsTab(t: 'arquivos' | 'resumos'): void;
   notify(text: string): void;
   loadDemo(): void;
   startEmpty(): void;
@@ -437,12 +439,15 @@ export const useStore = create<State>((set, get) => {
       if (view === 'tarefas') { set((s) => ({ tasksOpen: !s.tasksOpen })); return; }
       if (view === 'atalhos') set({ view: 'ajustes', settingsTab: 'atalhos' });
       else if (view === 'ajustes') set({ view, settingsTab: 'geral' });
+      else if (view === 'resumos') set({ view: 'pdf', materialsTab: 'resumos' });
       else set({ view });
     },
     tasksOpen: false,
     toggleTasks(open) { set((s) => ({ tasksOpen: open ?? !s.tasksOpen })); },
     settingsTab: 'geral',
     setSettingsTab(settingsTab) { set({ settingsTab }); },
+    materialsTab: 'arquivos',
+    setMaterialsTab(materialsTab) { set({ materialsTab }); },
     notify(text) {
       const id = Date.now();
       set({ toast: { id, text } });
@@ -683,13 +688,14 @@ export const useStore = create<State>((set, get) => {
       set((s) => {
         const jump = id && targetPage ? { id, page: targetPage, seq: ++pdfJumpSeq, target: 'pdf' as const } : s.pdfJump;
         if (id && targetPage && s.pdfSplit === id && s.pdfOpen) {
-          return { pdfJump: jump, view: 'pdf' };
+          return { pdfJump: jump, view: 'pdf', materialsTab: 'arquivos' };
         }
         return {
           pdfOpen: id,
           pdfSplit: id === null ? null : s.pdfSplit === id ? s.pdfOpen : s.pdfSplit,
           pdfJump: jump,
           view: 'pdf',
+          materialsTab: 'arquivos',
         };
       });
     },
@@ -707,8 +713,8 @@ export const useStore = create<State>((set, get) => {
           pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)),
         };
       });
-      if (!get().pdfOpen) set({ pdfOpen: id, pdfSplit: null, view: 'pdf' });
-      else set({ pdfSplit: id, view: 'pdf' });
+      if (!get().pdfOpen) set({ pdfOpen: id, pdfSplit: null, view: 'pdf', materialsTab: 'arquivos' });
+      else set({ pdfSplit: id, view: 'pdf', materialsTab: 'arquivos' });
     },
     openWebPdf(id, page) {
       const targetPage = page && page >= 1 ? Math.floor(page) : undefined;
@@ -932,14 +938,15 @@ export const useStore = create<State>((set, get) => {
       }
       const exists = (get().data.summaries || []).some((s) => s.id === id);
       if (!exists) {
-        set({ summaryOpen: null, view: 'resumos' });
+        set({ summaryOpen: null, view: 'pdf', materialsTab: 'resumos' });
         return;
       }
       set((s) => ({
         summaryOpen: id,
         summaryDraft: null,
         summaryJump: highlightId ? { id, highlightId, seq: ++summaryJumpSeq, target: 'summary' as const } : s.summaryJump,
-        view: 'resumos',
+        view: 'pdf',
+        materialsTab: 'resumos',
       }));
     },
     openWebSummary(id, highlightId) {
@@ -965,7 +972,7 @@ export const useStore = create<State>((set, get) => {
       });
     },
     startNewSummary(draft) {
-      set({ summaryOpen: null, summaryDraft: draft ?? {}, view: 'resumos' });
+      set({ summaryOpen: null, summaryDraft: draft ?? {}, view: 'pdf', materialsTab: 'resumos' });
     },
     clearSummaryDraft() {
       set({ summaryDraft: null });

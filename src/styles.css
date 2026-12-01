@@ -4238,5 +4238,62 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
   box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
 }
 
+/* ---------- Materiais: abas Arquivos / Resumos ---------- */
+.mat-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  margin: -10px 0 22px;
+}
+.mat-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  border-radius: 7px 7px 0 0;
+  transition: color 0.14s, background-color 0.14s;
+}
+.mat-tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.03);
+}
+.mat-tab.on {
+  color: var(--white);
+  font-weight: 560;
+}
+.mat-tab.on::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--fire);
+}
+.mat-tab .count {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--raise-2);
+  color: var(--text-3);
+}
+.mat-tab.on .count {
+  background: var(--fire-soft);
+  color: var(--fire-hi);
+}
+:root[data-theme='light'] .mat-tab:hover {
+  background: rgba(15, 23, 42, 0.035);
+}
+:root[data-theme='light'] .mat-tab.on .count {
+  color: var(--fire);
+}
+
+
 
 

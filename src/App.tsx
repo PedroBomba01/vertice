@@ -1,9 +1,8 @@
 import { Component, useEffect, useRef, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, ListChecks, Moon, NotebookText, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, FileText, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, FolderOpen, ListChecks, Moon, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
-import Summaries from './views/Summaries';
 import Essays from './views/Essays';
 import News from './views/News';
 import { useNews, unseenCount } from './lib/news';
@@ -27,9 +26,8 @@ import Welcome from './views/Welcome';
 
 const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
-  { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
-  { id: 'pdf', label: 'Arquivos', icon: FileText, key: '3' },
-  { id: 'resumos', label: 'Resumos', icon: NotebookText, key: '9' },
+  { id: 'edital', label: 'Edital', icon: BookOpenCheck, key: '2' },
+  { id: 'pdf', label: 'Materiais', icon: FolderOpen, key: '3' },
   { id: 'questoes', label: 'Questões', icon: ListChecks, key: '4' },
   { id: 'redacoes', label: 'Redações', icon: PenTool, key: '5' },
   { id: 'web', label: 'Navegador', icon: Globe, key: '6' },
@@ -145,9 +143,12 @@ export default function App() {
         const st = useStore.getState();
         const v = e.key === ',' ? 'ajustes' : NAV.find((n) => n.key === e.key)?.id;
         if (!v) return;
-        if (v === 'pdf' && st.view === 'pdf') st.openPdf(null);
-        else if (v === 'resumos' && st.view === 'resumos') st.openSummary(null);
-        else st.go(v);
+        if (v === 'pdf' && st.view === 'pdf') {
+          if (st.materialsTab === 'resumos') st.openSummary(null);
+          else st.openPdf(null);
+        } else {
+          st.go(v);
+        }
       }
       if (!typing && e.code === 'Space' && useStore.getState().view === 'foco' && !document.querySelector('.overlay')) {
         e.preventDefault();
@@ -177,7 +178,6 @@ export default function App() {
             {view === 'edital' && <Edital />}
             {view === 'marcacoes' && <Highlights />}
             {view === 'questoes' && <Questions />}
-            {view === 'resumos' && <Summaries />}
             {view === 'redacoes' && <Essays />}
             {view === 'foco' && <Focus />}
             {view === 'ajustes' && <SettingsView />}
@@ -253,18 +253,20 @@ function Sidebar() {
       </div>
       <nav className="nav" aria-label="Seções">
         {NAV_TOP.map((n) => {
-          const isCurrent = n.id === 'pdf' ? view === 'pdf' || view === 'marcacoes' : view === n.id;
+          const isCurrent = n.id === 'pdf' ? view === 'pdf' || view === 'resumos' || view === 'marcacoes' : view === n.id;
           return (
             <button
               key={n.id}
               aria-current={isCurrent ? 'page' : undefined}
               onClick={() => {
                 if (n.id === 'pdf') {
-                  openPdf(null);
-                  go('pdf');
-                } else if (n.id === 'resumos') {
-                  if (view === 'resumos') openSummary(null);
-                  else go('resumos');
+                  if (view === 'pdf') {
+                    const st = useStore.getState();
+                    if (st.materialsTab === 'resumos') openSummary(null);
+                    else openPdf(null);
+                  } else {
+                    go('pdf');
+                  }
                 } else {
                   go(n.id);
                 }

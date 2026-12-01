@@ -73,7 +73,7 @@ export default function Edital() {
     return (
       <div className="page">
         <div className="page-head">
-          <div><h1>Matérias</h1><p>Suas matérias e tópicos do edital verticalizado.</p></div>
+          <div><h1>Edital</h1><p>Suas matérias e tópicos do edital verticalizado.</p></div>
           <div className="actions">{editalDocControl}</div>
         </div>
         <Empty icon={<BookOpenCheck size={20} />} title="Monte suas matérias" text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro e o Vértice separa matérias e tópicos.">
@@ -93,7 +93,7 @@ export default function Edital() {
   return (
     <div className="page">
       <div className="page-head">
-        <div><h1>Matérias</h1><p>{subjects.length} matérias, {totals.all} tópicos.</p></div>
+        <div><h1>Edital</h1><p>{subjects.length} matérias, {totals.all} tópicos.</p></div>
         <div className="actions">
           {editalDocControl}
           <button className="btn" onClick={() => setModal('import')}><Upload />Colar edital</button>

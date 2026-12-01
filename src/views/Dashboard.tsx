@@ -80,7 +80,7 @@ export default function Dashboard() {
           <div className="k-sub">{lastWeek ? `${week >= lastWeek ? '+' : '−'}${Math.abs(pct(week - lastWeek, lastWeek))}% sobre a semana anterior` : 'Sem semana anterior'}</div>
         </div>
         <div className="kpi">
-          <div className="k-label">Matérias</div>
+          <div className="k-label">Edital</div>
           <div className="k-value num" style={{ color: matColor }}>{subjectsPct}<small style={{ color: 'inherit' }}>%</small></div>
           <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
         </div>
@@ -112,7 +112,7 @@ export default function Dashboard() {
 
       <section className="grid-2">
         <div>
-          <div className="sec-row"><h2 className="sec">Progresso nas matérias</h2><button className="link" onClick={() => go('edital')}>Abrir matérias</button></div>
+          <div className="sec-row"><h2 className="sec">Progresso no edital</h2><button className="link" onClick={() => go('edital')}>Abrir edital</button></div>
           {subjects.length ? (
             <div className="subj-list">
               {subjects.map((s) => {
