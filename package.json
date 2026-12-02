@@ -1,13 +1,14 @@
 {
   "name": "vertice",
-  "version": "1.1.21",
+  "version": "1.1.22",
   "description": "Vértice — estudos",
   "main": "electron/main.cjs",
   "scripts": {
-    "dev": "vite",
+    "dev": "tsx server.ts",
     "build": "vite build",
     "lint": "tsc --noEmit",
-    "start": "electron ."
+    "start": "node server.ts",
+    "electron": "electron ."
   },
   "keywords": [],
   "author": "Vértice",
@@ -29,10 +30,14 @@
     "zustand": "^5.1.0"
   },
   "dependencies": {
+    "@google/genai": "^3.6.1",
     "@types/dompurify": "^3.0.5",
+    "@types/express": "^5.0.6",
     "dompurify": "^3.5.0",
+    "express": "^5.3.0",
     "jszip": "^3.10.2",
-    "marked": "^18.4.0"
+    "marked": "^18.4.0",
+    "tsx": "^4.23.15"
   },
   "productName": "Vértice",
   "type": "module",

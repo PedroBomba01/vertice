@@ -1,0 +1,205 @@
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+const SYSTEM_INSTRUCTION = [
+  'Você é um tutor especialista em estudos para concursos públicos no Brasil, integrado ao navegador do app Vértice.',
+  'Responda sempre em português do Brasil, de forma clara, direta, didática e bem organizada em Markdown.',
+  'Quando o estudante enviar um trecho selecionado de uma página:',
+  '- Explique o significado central em linguagem acessível, sem enrolação.',
+  '- Destaque termos técnicos, regras, exceções ou pegadinhas comuns em provas quando fizer sentido.',
+  '- Use parágrafos curtos e tópicos objetivos (entre 100 e 220 palavras na primeira explicação, salvo se o estudante pedir mais detalhes).',
+  '- Se o trecho parecer incompleto ou ambíguo, explique com base no que está escrito e sinalize brevemente o contexto que pode estar faltando.',
+  '- Nunca invente artigos de lei, súmulas ou dados que não tenha certeza.',
+].join('\n');
+
+interface HistoryTurn {
+  role: 'user' | 'model';
+  text: string;
+}
+
+interface ExplainBody {
+  excerpt?: unknown;
+  question?: unknown;
+  pageTitle?: unknown;
+  pageUrl?: unknown;
+  history?: unknown;
+}
+
+function getAiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+function sanitizeHistory(raw: unknown): HistoryTurn[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HistoryTurn[] = [];
+  for (const item of raw.slice(-12)) {
+    if (!item || typeof item !== 'object') continue;
+    const role = (item as Record<string, unknown>).role;
+    const text = (item as Record<string, unknown>).text;
+    if ((role === 'user' || role === 'model') && typeof text === 'string' && text.trim()) {
+      out.push({ role, text: text.trim().slice(0, 4000) });
+    }
+  }
+  return out;
+}
+
+function buildUserPrompt(excerpt: string, question: string, pageTitle: string, pageUrl: string): string {
+  const lines: string[] = [];
+  if (pageTitle) lines.push(`Página: ${pageTitle}`);
+  if (pageUrl && /^https?:/i.test(pageUrl)) {
+    try {
+      lines.push(`Site: ${new URL(pageUrl).hostname}`);
+    } catch {
+      // ignore invalid url
+    }
+  }
+  if (excerpt) {
+    lines.push('', 'Trecho selecionado:', `"""`, excerpt, `"""`);
+  }
+  lines.push('', question || 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.');
+  return lines.join('\n');
+}
+
+function isRetryableError(err: unknown): boolean {
+  const status = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
+  if (status === 429 || (status >= 500 && status < 600)) return true;
+  const msg = String(err instanceof Error ? err.message : err).toLowerCase();
+  return msg.includes('fetch failed') || msg.includes('econnreset') || msg.includes('timeout') || msg.includes('unavailable');
+}
+
+function formatApiError(err: unknown): { status: number; message: string } {
+  const rawStatus = typeof err === 'object' && err !== null && 'status' in err ? Number((err as { status?: unknown }).status) : 0;
+  const msg = String(err instanceof Error ? err.message : err);
+  if (rawStatus === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+    return { status: 403, message: 'Chave da API Gemini inválida ou sem permissão. Verifique a configuração em Settings > Secrets.' };
+  }
+  if (rawStatus === 429 || /RESOURCE_EXHAUSTED/i.test(msg)) {
+    return { status: 429, message: 'Limite de requisições da API Gemini atingido no momento. Tente novamente em instantes.' };
+  }
+  if (rawStatus === 404 || /NOT_FOUND/i.test(msg)) {
+    return { status: 404, message: 'Modelo Gemini indisponível no momento.' };
+  }
+  return { status: rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500, message: 'Não foi possível obter a explicação do Gemini agora. Tente novamente.' };
+}
+
+async function generateWithRetry(ai: GoogleGenAI, contents: { role: 'user' | 'model'; parts: { text: string }[] }[]): Promise<string> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const text = (response.text ?? '').trim();
+      if (!text) throw new Error('Resposta vazia do Gemini.');
+      return text;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2 && isRetryableError(err)) {
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function start() {
+  const app = express();
+  app.use(express.json({ limit: '256kb' }));
+
+  app.post('/api/ai/explain', async (req, res) => {
+    const body = (req.body ?? {}) as ExplainBody;
+    const excerpt = typeof body.excerpt === 'string' ? body.excerpt.trim().slice(0, 4000) : '';
+    const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+    const pageTitle = typeof body.pageTitle === 'string' ? body.pageTitle.trim().slice(0, 200) : '';
+    const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim().slice(0, 500) : '';
+    const history = sanitizeHistory(body.history);
+
+    if (!excerpt && !question) {
+      res.status(400).json({ ok: false, error: 'Selecione um trecho ou escreva uma dúvida para perguntar à IA.' });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ ok: false, noKey: true, error: 'Chave da API Gemini não configurada no servidor (Settings > Secrets).' });
+      return;
+    }
+
+    try {
+      const contents: { role: 'user' | 'model'; parts: { text: string }[] }[] = [];
+      if (history.length > 0) {
+        contents.push({
+          role: 'user',
+          parts: [{ text: buildUserPrompt(excerpt, '', pageTitle, pageUrl) }],
+        });
+        for (const turn of history) {
+          contents.push({ role: turn.role, parts: [{ text: turn.text }] });
+        }
+        if (question) {
+          contents.push({ role: 'user', parts: [{ text: question }] });
+        }
+      } else {
+        contents.push({
+          role: 'user',
+          parts: [{ text: buildUserPrompt(excerpt, question, pageTitle, pageUrl) }],
+        });
+      }
+
+      const text = await generateWithRetry(ai, contents);
+      res.json({ ok: true, text, model: 'gemini-4-hydrogen' });
+    } catch (err) {
+      const mapped = formatApiError(err);
+      res.status(mapped.status).json({ ok: false, error: mapped.message });
+    }
+  });
+
+  if (!IS_PROD) {
+    const { createServer } = await import('vite');
+    const vite = await createServer({
+      server: { middlewareMode: true, hmr: false },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Vértice server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -20,6 +20,7 @@ interface WebState {
   close(id: string): void;
   activate(id: string): void;
   patch(id: string, p: Partial<WebTab>): void;
+  move(fromId: string, toId: string, after?: boolean): void;
 }
 
 export const normalizeUrl = (u: string) => {
@@ -81,6 +82,21 @@ export const useWeb = create<WebState>((set, get) => ({
   },
   activate(id) { set({ active: id }); },
   patch(id, p) { set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...p } : t)) })); },
+  move(fromId, toId, after = false) {
+    if (fromId === toId) return;
+    set((s) => {
+      const list = [...s.tabs];
+      const from = list.findIndex((t) => t.id === fromId && !t.closing);
+      const to = list.findIndex((t) => t.id === toId && !t.closing);
+      if (from < 0 || to < 0) return s;
+      let insertAt = to + (after ? 1 : 0);
+      if (from < insertAt) insertAt--;
+      if (insertAt === from) return s;
+      const [item] = list.splice(from, 1);
+      list.splice(insertAt, 0, item);
+      return { tabs: list };
+    });
+  },
 }));
 
 // Guarda as abas abertas para reabrir na próxima vez

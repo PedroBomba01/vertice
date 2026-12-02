@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, ExternalLink, FileText, Globe, Maximize2, NotebookText, Plus, RotateCw, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, ExternalLink, FileText, Globe, Maximize2, NotebookText, Plus, RotateCw, Sparkles, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
-import { bridge } from '../lib/bridge';
+import { bridge, type WebAskAiPayload } from '../lib/bridge';
 import { hostOf } from '../lib/util';
 import { AppIcon, useMenu } from '../components/ui';
+import BrowserAiWidget from '../components/BrowserAiWidget';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
 
@@ -18,7 +19,7 @@ export function openNewTab() {
 }
 
 export default function Browser({ visible }: { visible: boolean }) {
-  const { tabs, active, activate, close, patch } = useWeb();
+  const { tabs, active, activate, close, patch, move } = useWeb();
   const webPdfId = useStore((s) => s.webPdfId);
   const webSummaryId = useStore((s) => s.webSummaryId);
   const pdfsRaw = useStore((s) => s.data.pdfs);
@@ -49,19 +50,66 @@ export default function Browser({ visible }: { visible: boolean }) {
     } catch { return 0.52; }
   });
   const [dragging, setDragging] = useState(false);
+  const [dragTab, setDragTab] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
+  const [suppressTabAnim, setSuppressTabAnim] = useState(false);
+  const [aiRequest, setAiRequest] = useState<(WebAskAiPayload & { id: number }) | null>(null);
+
   const bodyRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const addrRef = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
+  const aiSeqRef = useRef(1);
+  const tabAnimTimerRef = useRef<number | null>(null);
+  const frameOrderRef = useRef<string[]>([]);
   const pdfMenu = useMenu();
   const sumMenu = useMenu();
+  const stageCtxMenu = useMenu();
+
+  // Mantém a ordem de montagem dos <webview> estável para que arrastar abas nunca recarregue a página
+  const liveTabs = useMemo(() => tabs.filter((t) => !t.closing), [tabs]);
+  const orderedStageTabs = useMemo(() => {
+    const byId = new Map(liveTabs.map((t) => [t.id, t]));
+    const nextOrder = frameOrderRef.current.filter((id) => byId.has(id));
+    for (const t of liveTabs) {
+      if (!nextOrder.includes(t.id)) nextOrder.push(t.id);
+    }
+    frameOrderRef.current = nextOrder;
+    return nextOrder.map((id) => byId.get(id)!).filter(Boolean);
+  }, [liveTabs]);
+
+  const askAi = useCallback((payload: WebAskAiPayload) => {
+    setAiRequest({ ...payload, id: aiSeqRef.current++ });
+  }, []);
+
+  const triggerReorder = useCallback((fromId: string, toId: string, after: boolean) => {
+    if (fromId === toId) return;
+    setSuppressTabAnim(true);
+    move(fromId, toId, after);
+    if (tabAnimTimerRef.current) window.clearTimeout(tabAnimTimerRef.current);
+    tabAnimTimerRef.current = window.setTimeout(() => setSuppressTabAnim(false), 260);
+  }, [move]);
+
+  useEffect(() => () => {
+    if (tabAnimTimerRef.current) window.clearTimeout(tabAnimTimerRef.current);
+  }, []);
 
   useEffect(() => { if (!editing.current) setAddress(tab && tab.current !== NEW ? tab.current : ''); }, [tab?.id, tab?.current]);
 
-  // popups dos sites e atalhos de teclado vindos de dentro do webview
+  // popups dos sites, atalhos de teclado e "Perguntar à IA" vindos de dentro do webview
   useEffect(() => {
     const offOpen = bridge.onWebOpen(({ url, background }) => { useWeb.getState().open(url, { background }); useStore.getState().go('web'); });
     const offKey = bridge.onWebKey((k) => handleKey(k));
-    return () => { offOpen?.(); offKey?.(); };
+    const offAskAi = bridge.onWebAskAi((payload) => {
+      if (!payload?.text?.trim()) return;
+      useStore.getState().go('web');
+      setAiRequest({
+        text: payload.text.trim(),
+        url: payload.url,
+        title: payload.title,
+        id: aiSeqRef.current++,
+      });
+    });
+    return () => { offOpen?.(); offKey?.(); offAskAi?.(); };
   }, []);
 
   useEffect(() => {
@@ -145,6 +193,43 @@ export default function Browser({ visible }: { visible: boolean }) {
     ]);
   };
 
+  // Na prévia no navegador (sem webview do Electron), botão direito sobre trecho selecionado abre "Perguntar à IA"
+  const handleStageContextMenu = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.web-ai-widget')) return;
+    const selected = window.getSelection()?.toString().trim() || '';
+    if (!selected) return;
+    e.preventDefault();
+    stageCtxMenu.open(e, [
+      {
+        label: 'Perguntar à IA',
+        icon: <Sparkles />,
+        onClick: () => askAi({
+          text: selected,
+          url: tab && tab.current !== NEW ? tab.current : undefined,
+          title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
+        }),
+      },
+      {
+        label: 'Copiar',
+        icon: <Copy />,
+        onClick: () => { navigator.clipboard?.writeText(selected).catch(() => {}); },
+      },
+    ]);
+  };
+
+  const toggleAiWidget = () => {
+    if (aiRequest) {
+      setAiRequest(null);
+      return;
+    }
+    const selected = window.getSelection()?.toString().trim() || '';
+    askAi({
+      text: selected,
+      url: tab && tab.current !== NEW ? tab.current : undefined,
+      title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
+    });
+  };
+
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const body = bodyRef.current;
@@ -172,16 +257,71 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   return (
     <div className={`browser${visible ? '' : ' hidden'}`} aria-hidden={!visible}>
-      <div className="web-tabs" role="tablist">
-        {tabs.map((t) => (
-          <div key={t.id} role="tab" aria-selected={t.id === active} className={`web-tab${t.id === active ? ' on' : ''}${t.closing ? ' closing' : ''}`}
-            onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id); } }}
-            onClick={() => !t.closing && activate(t.id)} title={t.title || t.current}>
-            {t.loading ? <span className="spin" /> : t.favicon ? <img src={t.favicon} alt="" onError={(e) => ((e.target as HTMLImageElement).style.visibility = 'hidden')} /> : <Globe size={14} />}
-            <span className="tl">{t.current === NEW ? 'Nova aba' : t.title || hostOf(t.current)}</span>
-            <button className="x" onClick={(e) => { e.stopPropagation(); close(t.id); }} aria-label="Fechar aba"><X size={12} /></button>
-          </div>
-        ))}
+      <div
+        className={`web-tabs${suppressTabAnim ? ' no-enter-anim' : ''}`}
+        role="tablist"
+        aria-label="Abas do navegador"
+        onDragOver={(e) => {
+          if (!dragTab) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+        }}
+        onDrop={(e) => {
+          if (!dragTab) return;
+          e.preventDefault();
+          const last = liveTabs[liveTabs.length - 1];
+          if (last && last.id !== dragTab.id) triggerReorder(dragTab.id, last.id, true);
+          setDragTab(null);
+        }}
+      >
+        {tabs.map((t) => {
+          const isDragging = dragTab?.id === t.id;
+          const isDropTarget = dragTab && dragTab.over === t.id && dragTab.id !== t.id;
+          return (
+            <div
+              key={t.id}
+              role="tab"
+              aria-selected={t.id === active}
+              draggable={!t.closing}
+              onDragStart={(e) => {
+                if (t.closing) { e.preventDefault(); return; }
+                e.stopPropagation();
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('application/x-vertice-web-tab', t.id);
+                setDragTab({ id: t.id, over: null, after: false });
+              }}
+              onDragOver={(e) => {
+                if (!dragTab || t.closing) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = e.currentTarget.getBoundingClientRect();
+                const after = e.clientX > rect.left + rect.width / 2;
+                if (dragTab.over !== t.id || dragTab.after !== after) {
+                  setDragTab({ id: dragTab.id, over: t.id, after });
+                }
+              }}
+              onDrop={(e) => {
+                if (!dragTab || t.closing) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                const after = e.clientX > rect.left + rect.width / 2;
+                triggerReorder(dragTab.id, t.id, after);
+                setDragTab(null);
+              }}
+              onDragEnd={() => setDragTab(null)}
+              className={`web-tab${t.id === active ? ' on' : ''}${t.closing ? ' closing' : ''}${isDragging ? ' tab-dragging' : ''}${isDropTarget ? (dragTab.after ? ' tab-drop-right' : ' tab-drop-left') : ''}`}
+              onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id); } }}
+              onClick={() => !t.closing && activate(t.id)}
+              title={`${t.title || t.current} — arraste para mover a aba`}
+            >
+              {t.loading ? <span className="spin" /> : t.favicon ? <img src={t.favicon} alt="" draggable={false} onError={(e) => ((e.target as HTMLImageElement).style.visibility = 'hidden')} /> : <Globe size={14} />}
+              <span className="tl">{t.current === NEW ? 'Nova aba' : t.title || hostOf(t.current)}</span>
+              <button className="x" onClick={(e) => { e.stopPropagation(); close(t.id); }} aria-label="Fechar aba"><X size={12} /></button>
+            </div>
+          );
+        })}
         <button className="web-new" onClick={openNewTab} aria-label="Nova aba" title="Nova aba (Ctrl+T)"><Plus size={15} /></button>
       </div>
 
@@ -196,6 +336,15 @@ export default function Browser({ visible }: { visible: boolean }) {
             onChange={(e) => setAddress(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && addrRef.current?.blur()}
             spellCheck={false} aria-label="Endereço" />
         </form>
+        <button
+          className={`web-pdf-btn${aiRequest ? ' on' : ''}`}
+          onClick={toggleAiWidget}
+          title={aiRequest ? 'Fechar explicação da IA' : 'Perguntar à IA (Gemini) sobre um trecho'}
+          aria-label="Perguntar à IA"
+        >
+          <Sparkles size={14} />
+          <span>Perguntar à IA</span>
+        </button>
         <button
           className={`web-pdf-btn${webSummary ? ' on' : ''}`}
           onClick={openSummaryMenu}
@@ -222,11 +371,17 @@ export default function Browser({ visible }: { visible: boolean }) {
         className={`web-body${hasSide ? ' with-pdf' : ''}${dragging ? ' dragging' : ''}${pdfSide === 'left' ? ' pdf-left' : ''}`}
         style={hasSide ? { gridTemplateColumns: `calc(${(splitRatio * 100).toFixed(2)}% - 3px) 6px minmax(0, 1fr)` } : undefined}
       >
-        <div className="web-stage" onMouseDown={() => setPaneFocus('web')}>
-          {tabs.filter((t) => !t.closing).map((t) => (t.current === NEW && t.url === NEW
+        <div
+          ref={stageRef}
+          className="web-stage"
+          onMouseDown={() => setPaneFocus('web')}
+          onContextMenu={handleStageContextMenu}
+        >
+          {orderedStageTabs.map((t) => (t.current === NEW && t.url === NEW
             ? (t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null)
             : <Frame key={t.id + t.url} tab={t} active={t.id === active} />))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
+          <BrowserAiWidget request={aiRequest} stageRef={stageRef} onClose={() => setAiRequest(null)} />
         </div>
         {hasSide && (
           <>
@@ -266,6 +421,7 @@ export default function Browser({ visible }: { visible: boolean }) {
       </div>
       {pdfMenu.node}
       {sumMenu.node}
+      {stageCtxMenu.node}
     </div>
   );
 }
@@ -299,6 +455,7 @@ function Frame({ tab, active }: { tab: WebTab; active: boolean }) {
         <Globe size={22} />
         <h3>{tab.title || hostOf(tab.current)}</h3>
         <p>Na prévia do navegador os sites não abrem aqui dentro. No app instalado, {hostOf(tab.current)} carrega nesta aba e o seu login fica salvo.</p>
+        <p className="web-placeholder-tip">Selecione qualquer trecho deste texto e clique com o botão direito para testar a opção <b>Perguntar à IA</b>.</p>
         <a className="btn" href={tab.current} target="_blank" rel="noreferrer">Abrir {hostOf(tab.current)}</a>
       </div>
     );
@@ -325,7 +482,7 @@ function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: st
           ))}
         </div>
       )}
-      <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>Ctrl+T nova aba, Ctrl+W fecha, Ctrl+L vai para o endereço.</p>
+      <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>Ctrl+T nova aba, Ctrl+W fecha, Ctrl+L vai para o endereço. Arraste as abas para mudar a ordem.</p>
     </div>
   );
 }

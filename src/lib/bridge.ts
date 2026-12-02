@@ -11,6 +11,18 @@ export interface SummaryAssetFile { relPath: string; dataUrl: string }
 export interface SummaryImportResult { markdown: string; fileName: string; assets: SummaryAssetFile[] }
 export interface SummaryBatchImportItem extends SummaryImportResult { folderName?: string }
 export interface SummaryBatchImportResult { sourceName: string; items: SummaryBatchImportItem[] }
+export interface WebAskAiPayload { text: string; url?: string; title?: string }
+export interface AiExplainTurn { role: 'user' | 'model'; text: string }
+export interface AiExplainRequest {
+  excerpt: string;
+  question?: string;
+  pageTitle?: string;
+  pageUrl?: string;
+  history?: AiExplainTurn[];
+}
+export type AiExplainResult =
+  | { ok: true; text: string; model?: string }
+  | { ok: false; error: string; noKey?: boolean };
 
 export interface Bridge {
   native: boolean;
@@ -51,6 +63,8 @@ export interface Bridge {
   clearWebData(): Promise<boolean>;
   onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
   onWebKey(fn: (k: string) => void): (() => void) | void;
+  onWebAskAi(fn: (p: WebAskAiPayload) => void): (() => void) | void;
+  askAi(payload: AiExplainRequest, signal?: AbortSignal): Promise<AiExplainResult>;
   setTheme?(theme: 'dark' | 'light'): Promise<boolean>;
   timerSync?(state: TimerOverlayState): void;
   onTimerAction?(fn: (action: 'pause') => void): (() => void) | void;
@@ -524,6 +538,33 @@ const web: Bridge = {
   },
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
+  onWebAskAi() { return () => {}; },
+  async askAi(payload, signal) {
+    try {
+      const res = await fetch('/api/ai/explain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && typeof data.text === 'string') {
+        return { ok: true, text: data.text, model: data.model };
+      }
+      return {
+        ok: false,
+        noKey: Boolean(data?.noKey),
+        error: typeof data?.error === 'string' && data.error.trim()
+          ? data.error
+          : 'Não foi possível obter a explicação do Gemini agora.',
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, error: 'Consulta cancelada.' };
+      }
+      return { ok: false, error: 'Falha de conexão com o serviço de IA. Tente novamente.' };
+    }
+  },
   async setTheme() { return true; },
   timerSync() {},
   onTimerAction() { return () => {}; },
@@ -670,6 +711,11 @@ export const bridge: Bridge = w.vertice
   ? {
       native: true,
       ...w.vertice,
+      onWebAskAi: (fn: (p: WebAskAiPayload) => void) => (w.vertice.onWebAskAi ? w.vertice.onWebAskAi(fn) : () => {}),
+      askAi: async (payload: AiExplainRequest) => {
+        if (typeof w.vertice.askAi === 'function') return w.vertice.askAi(payload);
+        return { ok: false, noKey: true, error: 'Recurso de IA indisponível nesta versão.' };
+      },
       async pdfFromDrop(f: File) { const p = w.vertice.pathForFile(f); return p && p.toLowerCase().endsWith('.pdf') ? p : null; },
       async exportBackup(json: string) {
         const allAssets: Record<string, Record<string, string>> = (await w.vertice.summaryLoadAllAssets?.()) || {};

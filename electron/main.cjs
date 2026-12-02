@@ -254,15 +254,31 @@ function attachContextMenu(contents) {
       items.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(p.linkURL) });
       items.push({ type: 'separator' });
     }
+    const selected = p.selectionText ? p.selectionText.trim() : '';
+    const askAiItem = isWebview && selected
+      ? {
+          label: 'Perguntar à IA',
+          click: () => host && host.send('web:askAi', {
+            text: selected.slice(0, 4000),
+            url: contents.getURL(),
+            title: contents.getTitle(),
+          }),
+        }
+      : null;
     if (p.isEditable) {
       items.push({ label: 'Recortar', role: 'cut', enabled: p.editFlags.canCut });
       items.push({ label: 'Copiar', role: 'copy', enabled: p.editFlags.canCopy });
       items.push({ label: 'Colar', role: 'paste', enabled: p.editFlags.canPaste });
+      if (askAiItem) {
+        items.push({ type: 'separator' });
+        items.push(askAiItem);
+      }
       items.push({ type: 'separator' });
       items.push({ label: 'Selecionar tudo', role: 'selectAll' });
-    } else if (p.selectionText && p.selectionText.trim()) {
+    } else if (selected) {
       items.push({ label: 'Copiar', role: 'copy' });
-      if (isWebview) items.push({ label: `Pesquisar “${p.selectionText.trim().slice(0, 24)}${p.selectionText.trim().length > 24 ? '…' : ''}” no Google`, click: () => host && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(p.selectionText.trim()), background: false }) });
+      if (askAiItem) items.push(askAiItem);
+      if (isWebview) items.push({ label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, click: () => host && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }) });
     }
     if (isWebview && !items.length) {
       items.push({ label: 'Voltar', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() });
@@ -1415,6 +1431,104 @@ ipcMain.handle('web:clear', async () => {
   await ses.clearStorageData();
   await ses.clearCache();
   return true;
+});
+
+/* ---------- IA no Navegador (Gemini) ---------- */
+const AI_SYSTEM_INSTRUCTION = [
+  'Você é um tutor especialista em estudos para concursos públicos no Brasil, integrado ao navegador do app Vértice.',
+  'Responda sempre em português do Brasil, de forma clara, direta, didática e bem organizada em Markdown.',
+  'Quando o estudante enviar um trecho selecionado de uma página:',
+  '- Explique o significado central em linguagem acessível, sem enrolação.',
+  '- Destaque termos técnicos, regras, exceções ou pegadinhas comuns em provas quando fizer sentido.',
+  '- Use parágrafos curtos e tópicos objetivos (entre 100 e 220 palavras na primeira explicação, salvo se o estudante pedir mais detalhes).',
+  '- Se o trecho parecer incompleto ou ambíguo, explique com base no que está escrito e sinalize brevemente o contexto que pode estar faltando.',
+  '- Nunca invente artigos de lei, súmulas ou dados que não tenha certeza.',
+].join('\n');
+
+let genaiModPromise = null;
+ipcMain.handle('ai:explain', async (_e, payload) => {
+  const body = payload && typeof payload === 'object' ? payload : {};
+  const excerpt = typeof body.excerpt === 'string' ? body.excerpt.trim().slice(0, 4000) : '';
+  const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+  const pageTitle = typeof body.pageTitle === 'string' ? body.pageTitle.trim().slice(0, 200) : '';
+  const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim().slice(0, 500) : '';
+  const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
+
+  if (!excerpt && !question) {
+    return { ok: false, error: 'Selecione um trecho ou escreva uma dúvida para perguntar à IA.' };
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, noKey: true, error: 'Chave da API Gemini não configurada neste ambiente.' };
+  }
+
+  try {
+    if (!genaiModPromise) genaiModPromise = import('@google/genai');
+    const { GoogleGenAI, ThinkingLevel } = await genaiModPromise;
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const buildPrompt = (q) => {
+      const lines = [];
+      if (pageTitle) lines.push(`Página: ${pageTitle}`);
+      if (pageUrl && /^https?:/i.test(pageUrl)) {
+        try { lines.push(`Site: ${new URL(pageUrl).hostname}`); } catch {}
+      }
+      if (excerpt) lines.push('', 'Trecho selecionado:', '"""', excerpt, '"""');
+      lines.push('', q || 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.');
+      return lines.join('\n');
+    };
+
+    const history = rawHistory
+      .filter((t) => t && (t.role === 'user' || t.role === 'model') && typeof t.text === 'string' && t.text.trim())
+      .map((t) => ({ role: t.role, parts: [{ text: t.text.trim().slice(0, 4000) }] }));
+
+    const contents = history.length > 0
+      ? [
+          { role: 'user', parts: [{ text: buildPrompt('') }] },
+          ...history,
+          ...(question ? [{ role: 'user', parts: [{ text: question }] }] : []),
+        ]
+      : [{ role: 'user', parts: [{ text: buildPrompt(question) }] }];
+
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction: AI_SYSTEM_INSTRUCTION,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        const text = (response.text || '').trim();
+        if (!text) throw new Error('Resposta vazia do Gemini.');
+        return { ok: true, text, model: 'gemini-4-hydrogen' };
+      } catch (err) {
+        lastErr = err;
+        const st = Number(err?.status || 0);
+        if (attempt < 2 && (st === 429 || (st >= 500 && st < 600))) {
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
+  } catch (err) {
+    const msg = String(err?.message || err);
+    if (/PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+      return { ok: false, error: 'Chave da API Gemini inválida ou sem permissão.' };
+    }
+    if (/RESOURCE_EXHAUSTED/i.test(msg)) {
+      return { ok: false, error: 'Limite de requisições da API Gemini atingido no momento. Tente novamente em instantes.' };
+    }
+    return { ok: false, error: 'Não foi possível consultar o Gemini agora. Tente novamente.' };
+  }
 });
 
 ipcMain.on('timer:sync', (_e, next) => {
