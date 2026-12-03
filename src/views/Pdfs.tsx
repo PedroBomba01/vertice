@@ -8,6 +8,7 @@ import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
+import { openAiWidget } from '../lib/aiWidget';
 import { uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
@@ -16,10 +17,6 @@ import Summaries from './Summaries';
 
 function googleSearchUrl(text: string): string {
   return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
-}
-
-function googleAiModeUrl(text: string): string {
-  return 'https://www.google.com/search?udm=50&q=' + encodeURIComponent(text.trim());
 }
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
@@ -1174,11 +1171,11 @@ export function PdfReader({
         label: 'Perguntar à IA',
         icon: <Sparkles />,
         onClick: () => {
-          useWeb.getState().open(googleAiModeUrl(text), { title: `Modo IA · ${short}` });
-          if (!inBrowser) {
-            openWebPdf(doc.id, page);
-            go('web');
-          }
+          openAiWidget({
+            text,
+            title: doc.name,
+            sourceLabel: `${doc.name} · p. ${page}`,
+          });
         },
       },
       {

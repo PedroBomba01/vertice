@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Check, Copy, ExternalLink, GripHorizontal, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
-import { bridge, type AiExplainTurn, type WebAskAiPayload } from '../lib/bridge';
+import { bridge, type AiExplainTurn } from '../lib/bridge';
+import { useAiWidget } from '../lib/aiWidget';
+import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { hostOf } from '../lib/util';
 
@@ -11,6 +13,67 @@ interface AiTurn {
   role: 'user' | 'model';
   text: string;
   isInitial?: boolean;
+}
+
+type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+interface WidgetRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const STORAGE_KEY = 'vertice-web-ai-size-v1';
+const MIN_W = 300;
+const MIN_H = 260;
+const DEFAULT_W = 420;
+const DEFAULT_H = 520;
+const PAD = 12;
+const MIN_TOP = 42;
+
+const CURSOR_BY_DIR: Record<ResizeDir, string> = {
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+};
+
+function loadSavedSize(): { w: number; h: number } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.w === 'number' && typeof parsed?.h === 'number' && Number.isFinite(parsed.w) && Number.isFinite(parsed.h)) {
+        return { w: Math.max(MIN_W, parsed.w), h: Math.max(MIN_H, parsed.h) };
+      }
+    }
+  } catch {}
+  return { w: DEFAULT_W, h: DEFAULT_H };
+}
+
+function saveSize(w: number, h: number) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ w: Math.round(w), h: Math.round(h) }));
+  } catch {}
+}
+
+function clampRect(r: WidgetRect): WidgetRect {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const maxW = Math.max(MIN_W, vw - PAD * 2);
+  const maxH = Math.max(MIN_H, vh - MIN_TOP - PAD);
+  const w = Math.max(Math.min(MIN_W, maxW), Math.min(r.w, maxW));
+  const h = Math.max(Math.min(MIN_H, maxH), Math.min(r.h, maxH));
+  const maxX = Math.max(PAD, vw - w - PAD);
+  const maxY = Math.max(MIN_TOP, vh - h - PAD);
+  const x = Math.max(PAD, Math.min(r.x, maxX));
+  const y = Math.max(MIN_TOP, Math.min(r.y, maxY));
+  return { x, y, w, h };
 }
 
 const mdParser = new Marked({ gfm: true, breaks: true });
@@ -39,15 +102,10 @@ const QUICK_PROMPTS = [
   { label: 'Como cai em prova', prompt: 'Como esse ponto costuma ser cobrado em provas de concurso e quais pegadinhas devo observar?' },
 ] as const;
 
-export default function BrowserAiWidget({
-  request,
-  stageRef,
-  onClose,
-}: {
-  request: (WebAskAiPayload & { id: number }) | null;
-  stageRef: React.RefObject<HTMLDivElement | null>;
-  onClose: () => void;
-}) {
+export default function BrowserAiWidget() {
+  const request = useAiWidget((s) => s.request);
+  const onClose = useAiWidget((s) => s.close);
+
   const [turns, setTurns] = useState<AiTurn[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -56,8 +114,8 @@ export default function BrowserAiWidget({
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [excerptOpen, setExcerptOpen] = useState(false);
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
-  const [dragging, setDragging] = useState(false);
+  const [rect, setRect] = useState<WidgetRect | null>(null);
+  const [interaction, setInteraction] = useState<{ kind: 'drag' | 'resize'; cursor: string } | null>(null);
 
   const widgetRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -65,11 +123,47 @@ export default function BrowserAiWidget({
   const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
   const turnSeqRef = useRef(1);
+  const rectRef = useRef<WidgetRect | null>(null);
+  const prevRectRef = useRef<WidgetRect | null>(null);
+  rectRef.current = rect;
 
   const excerpt = request?.text?.trim() || '';
   const pageTitle = request?.title?.trim() || '';
   const pageUrl = request?.url?.trim() || '';
-  const sourceHost = useMemo(() => (pageUrl && /^https?:/i.test(pageUrl) ? hostOf(pageUrl) : ''), [pageUrl]);
+  const sourceBadge = useMemo(() => {
+    if (request?.sourceLabel?.trim()) return request.sourceLabel.trim();
+    if (pageUrl && /^https?:/i.test(pageUrl)) return hostOf(pageUrl);
+    if (pageTitle) return pageTitle;
+    return '';
+  }, [request?.sourceLabel, pageUrl, pageTitle]);
+
+  // Inicializa posição e tamanho dentro da janela ao abrir o widget
+  useEffect(() => {
+    if (!request) return;
+    setRect((cur) => {
+      if (cur) return clampRect(cur);
+      const saved = loadSavedSize();
+      const vw = window.innerWidth;
+      return clampRect({ x: vw - saved.w - 20, y: 56, w: saved.w, h: saved.h });
+    });
+  }, [request]);
+
+  // Mantém o widget dentro dos limites quando a janela do app mudar de tamanho
+  useEffect(() => {
+    if (!request) return;
+    const onResize = () => setRect((cur) => (cur ? clampRect(cur) : cur));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [request]);
+
+  // Evita conflito com regiões arrastáveis da janela do Electron durante drag/resize
+  useEffect(() => {
+    const active = Boolean(interaction);
+    document.documentElement.classList.toggle('tasks-dragging', active);
+    return () => {
+      document.documentElement.classList.remove('tasks-dragging');
+    };
+  }, [interaction]);
 
   const runQuery = useCallback(
     async (opts: { excerptText: string; question?: string; history: AiExplainTurn[]; isInitial?: boolean }) => {
@@ -137,23 +231,6 @@ export default function BrowserAiWidget({
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [turns.length, loading]);
 
-  // Mantém a posição dentro dos limites se a janela mudar de tamanho
-  useEffect(() => {
-    if (!pos) return;
-    const clamp = () => {
-      const stage = stageRef.current;
-      const box = widgetRef.current;
-      if (!stage || !box) return;
-      const sr = stage.getBoundingClientRect();
-      const br = box.getBoundingClientRect();
-      const maxX = Math.max(12, sr.width - br.width - 12);
-      const maxY = Math.max(12, sr.height - br.height - 12);
-      setPos((cur) => (cur ? { x: Math.max(12, Math.min(maxX, cur.x)), y: Math.max(12, Math.min(maxY, cur.y)) } : null));
-    };
-    window.addEventListener('resize', clamp);
-    return () => window.removeEventListener('resize', clamp);
-  }, [pos, stageRef]);
-
   if (!request) return null;
 
   const sendQuestion = (rawQ: string) => {
@@ -189,219 +266,334 @@ export default function BrowserAiWidget({
     } catch {}
   };
 
+  const currentRect = (): WidgetRect => {
+    if (rectRef.current) return rectRef.current;
+    const box = widgetRef.current;
+    if (box) {
+      const br = box.getBoundingClientRect();
+      return { x: br.left, y: br.top, w: br.width, h: br.height };
+    }
+    return clampRect({ x: window.innerWidth - DEFAULT_W - 20, y: 56, w: DEFAULT_W, h: DEFAULT_H });
+  };
+
   const startDrag = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
-    const stage = stageRef.current;
-    const box = widgetRef.current;
-    if (!stage || !box) return;
     e.preventDefault();
-    const sr = stage.getBoundingClientRect();
-    const br = box.getBoundingClientRect();
-    const offsetX = e.clientX - br.left;
-    const offsetY = e.clientY - br.top;
-    setDragging(true);
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const init = currentRect();
+    setInteraction({ kind: 'drag', cursor: 'grabbing' });
 
     const onMove = (ev: MouseEvent) => {
-      const maxX = Math.max(12, sr.width - br.width - 12);
-      const maxY = Math.max(12, sr.height - br.height - 12);
-      const x = Math.max(12, Math.min(maxX, ev.clientX - sr.left - offsetX));
-      const y = Math.max(12, Math.min(maxY, ev.clientY - sr.top - offsetY));
-      setPos({ x, y });
+      setRect(clampRect({
+        ...init,
+        x: init.x + (ev.clientX - startX),
+        y: init.y + (ev.clientY - startY),
+      }));
     };
     const onUp = () => {
-      setDragging(false);
+      setInteraction(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const startResize = (dir: ResizeDir, e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const init = currentRect();
+    let latest = init;
+    setExpanded(false);
+    setInteraction({ kind: 'resize', cursor: CURSOR_BY_DIR[dir] });
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let { x, y, w, h } = init;
+
+      if (dir.includes('e')) {
+        w = Math.max(MIN_W, Math.min(vw - x - PAD, init.w + dx));
+      }
+      if (dir.includes('s')) {
+        h = Math.max(MIN_H, Math.min(vh - y - PAD, init.h + dy));
+      }
+      if (dir.includes('w')) {
+        const maxLeft = init.x + init.w - MIN_W;
+        const newX = Math.max(PAD, Math.min(maxLeft, init.x + dx));
+        w = init.w + (init.x - newX);
+        x = newX;
+      }
+      if (dir.includes('n')) {
+        const maxTop = init.y + init.h - MIN_H;
+        const newY = Math.max(MIN_TOP, Math.min(maxTop, init.y + dy));
+        h = init.h + (init.y - newY);
+        y = newY;
+      }
+
+      latest = clampRect({ x, y, w, h });
+      setRect(latest);
+    };
+
+    const onUp = () => {
+      setInteraction(null);
+      saveSize(latest.w, latest.h);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const toggleExpand = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const cur = currentRect();
+
+    if (!expanded) {
+      prevRectRef.current = cur;
+      const targetW = Math.min(Math.max(580, Math.round(vw * 0.52)), vw - PAD * 2);
+      const targetH = Math.min(Math.max(620, Math.round(vh * 0.82)), vh - MIN_TOP - PAD);
+      const next = clampRect({ x: cur.x + cur.w - targetW, y: cur.y, w: targetW, h: targetH });
+      setRect(next);
+      setExpanded(true);
+    } else {
+      const restore = prevRectRef.current || { x: vw - DEFAULT_W - 20, y: 56, w: DEFAULT_W, h: DEFAULT_H };
+      const next = clampRect(restore);
+      setRect(next);
+      saveSize(next.w, next.h);
+      setExpanded(false);
+    }
   };
 
   const openInTab = () => {
     const query = excerpt || turns[0]?.text || '';
     if (!query) {
       useWeb.getState().open('https://gemini.google.com/app', { title: 'Gemini' });
-      return;
+    } else {
+      const short = query.slice(0, 26) + (query.length > 26 ? '…' : '');
+      useWeb.getState().open(googleAiModeUrl(query), { title: `Gemini · ${short}` });
     }
-    const short = query.slice(0, 26) + (query.length > 26 ? '…' : '');
-    useWeb.getState().open(googleAiModeUrl(query), { title: `Gemini · ${short}` });
+    useStore.getState().go('web');
   };
 
   const hasAnswer = turns.some((t) => t.role === 'model');
+  const interacting = Boolean(interaction);
 
   return (
-    <aside
-      ref={widgetRef}
-      className={`web-ai-widget${expanded ? ' expanded' : ''}${dragging ? ' dragging' : ''}`}
-      style={pos ? { left: pos.x, top: pos.y, right: 'auto' } : undefined}
-      role="dialog"
-      aria-label="Explicação da IA (Gemini)"
-      onMouseDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
-    >
-      <div className="web-ai-head" onMouseDown={startDrag} title="Arraste para mover o widget">
-        <div className="web-ai-title">
-          <Sparkles size={14} className="web-ai-ico" />
-          <b>Gemini</b>
-          {sourceHost && <span className="web-ai-host">{sourceHost}</span>}
-        </div>
-        <div className="web-ai-head-acts">
-          <GripHorizontal size={14} className="web-ai-grip" aria-hidden="true" />
-          <button
-            className="icon-btn sm"
-            onClick={() => setExpanded((v) => !v)}
-            aria-label={expanded ? 'Reduzir widget' : 'Expandir widget'}
-            title={expanded ? 'Tamanho compacto' : 'Expandir'}
-          >
-            {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          </button>
-          <button
-            className="icon-btn sm"
-            onClick={openInTab}
-            aria-label="Abrir em nova aba"
-            title="Abrir em nova aba no Modo IA"
-          >
-            <ExternalLink size={13} />
-          </button>
-          <button
-            className="icon-btn sm"
-            onClick={onClose}
-            aria-label="Fechar explicação da IA"
-            title="Fechar (Esc)"
-          >
-            <X size={14} />
-          </button>
-        </div>
-      </div>
-
-      {excerpt && (
-        <div className={`web-ai-quote${excerptOpen ? ' open' : ''}`}>
-          <p>{excerpt}</p>
-          {excerpt.length > 150 && (
-            <button className="web-ai-quote-toggle" onClick={() => setExcerptOpen((v) => !v)}>
-              {excerptOpen ? 'Ver menos' : 'Ver trecho completo'}
-            </button>
-          )}
-        </div>
+    <>
+      {interacting && (
+        <div
+          className="web-ai-shield"
+          style={{ cursor: interaction?.cursor }}
+          aria-hidden="true"
+        />
       )}
+      <aside
+        ref={widgetRef}
+        className={`web-ai-widget${interacting ? ' dragging' : ''}`}
+        style={rect ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, right: 'auto' } : undefined}
+        role="dialog"
+        aria-label="Explicação da IA (Gemini)"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
+      >
+        <div className="ai-resizer n" onMouseDown={(e) => startResize('n', e)} />
+        <div className="ai-resizer s" onMouseDown={(e) => startResize('s', e)} />
+        <div className="ai-resizer e" onMouseDown={(e) => startResize('e', e)} />
+        <div className="ai-resizer w" onMouseDown={(e) => startResize('w', e)} />
+        <div className="ai-resizer ne" onMouseDown={(e) => startResize('ne', e)} />
+        <div className="ai-resizer nw" onMouseDown={(e) => startResize('nw', e)} />
+        <div className="ai-resizer sw" onMouseDown={(e) => startResize('sw', e)} />
+        <div className="ai-resizer se" onMouseDown={(e) => startResize('se', e)} title="Arraste para ajustar o tamanho" />
 
-      {webFallbackUrl && bridge.native ? (
-        <div className="web-ai-webview-wrap">
-          <webview
-            key={webFallbackUrl}
-            src={webFallbackUrl}
-            className="web-ai-webview"
-            partition="persist:vertice-web"
-          />
+        <div
+          className="web-ai-head"
+          onMouseDown={startDrag}
+          onDragStart={(e) => e.preventDefault()}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            toggleExpand();
+          }}
+          title="Arraste para mover o widget"
+        >
+          <div className="web-ai-title">
+            <Sparkles size={14} className="web-ai-ico" />
+            <b>Gemini</b>
+            {sourceBadge && <span className="web-ai-host" title={sourceBadge}>{sourceBadge}</span>}
+          </div>
+          <div className="web-ai-head-acts">
+            <GripHorizontal size={14} className="web-ai-grip" aria-hidden="true" />
+            <button
+              className="icon-btn sm"
+              onClick={toggleExpand}
+              aria-label={expanded ? 'Restaurar tamanho do widget' : 'Expandir widget'}
+              title={expanded ? 'Restaurar tamanho' : 'Expandir'}
+            >
+              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+            <button
+              className="icon-btn sm"
+              onClick={openInTab}
+              aria-label="Abrir em nova aba"
+              title="Abrir em nova aba no Modo IA"
+            >
+              <ExternalLink size={13} />
+            </button>
+            <button
+              className="icon-btn sm"
+              onClick={onClose}
+              aria-label="Fechar explicação da IA"
+              title="Fechar (Esc)"
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
-      ) : (
-        <>
-          <div className="web-ai-body" ref={scrollRef}>
-            {!excerpt && turns.length === 0 && !loading && !error && (
-              <div className="web-ai-empty">
-                <p>Selecione qualquer trecho na página, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida abaixo.</p>
-              </div>
-            )}
 
-            {turns.map((turn) => (
-              <div key={turn.id} className={`web-ai-turn ${turn.role}`}>
-                {turn.role === 'user' ? (
-                  <div className="web-ai-user-msg">{turn.text}</div>
-                ) : (
-                  <div className="web-ai-model-msg">
-                    <div
-                      className="web-ai-md"
-                      onClick={(e) => {
-                        const anchor = (e.target as HTMLElement).closest('a');
-                        if (!anchor) return;
-                        const href = anchor.getAttribute('href');
-                        if (href && /^https?:/i.test(href)) {
-                          e.preventDefault();
-                          useWeb.getState().open(href);
-                        }
-                      }}
-                      dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(turn.text) }}
-                    />
-                    <div className="web-ai-msg-acts">
-                      <button className="web-ai-mini-btn" onClick={() => copyTurn(turn)}>
-                        {copiedId === turn.id ? <><Check size={12} />Copiado</> : <><Copy size={12} />Copiar</>}
-                      </button>
-                      {turn.isInitial && (
-                        <button className="web-ai-mini-btn" onClick={retryLast} disabled={loading}>
-                          <RotateCw size={12} />Refazer
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ))}
-
-            {loading && (
-              <div className="web-ai-loading" role="status">
-                <span className="spin" />
-                <span>Explicando com o Gemini…</span>
-              </div>
-            )}
-
-            {error && !loading && (
-              <div className="web-ai-error" role="alert">
-                <p>{error}</p>
-                <div className="web-ai-error-acts">
-                  <button className="btn" onClick={retryLast}>
-                    <RotateCw size={13} />Tentar de novo
-                  </button>
-                  <button className="btn ghost" onClick={openInTab}>
-                    <ExternalLink size={13} />Abrir no Modo IA
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {hasAnswer && !loading && (
-              <div className="web-ai-chips" aria-label="Ações rápidas">
-                {QUICK_PROMPTS.map((item) => (
-                  <button
-                    key={item.label}
-                    className="web-ai-chip"
-                    onClick={() => sendQuestion(item.prompt)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+        {excerpt && (
+          <div className={`web-ai-quote${excerptOpen ? ' open' : ''}`}>
+            <p>{excerpt}</p>
+            {excerpt.length > 150 && (
+              <button className="web-ai-quote-toggle" onClick={() => setExcerptOpen((v) => !v)}>
+                {excerptOpen ? 'Ver menos' : 'Ver trecho completo'}
+              </button>
             )}
           </div>
+        )}
 
-          <form
-            className="web-ai-foot"
-            onSubmit={(e) => {
-              e.preventDefault();
-              sendQuestion(followUp);
-            }}
-          >
-            <input
-              ref={inputRef}
-              className="web-ai-input"
-              value={followUp}
-              onChange={(e) => setFollowUp(e.target.value)}
-              placeholder={excerpt ? 'Perguntar mais sobre esse trecho…' : 'Digite um trecho ou dúvida para o Gemini…'}
-              disabled={loading}
-              aria-label="Perguntar ao Gemini"
+        {webFallbackUrl && bridge.native ? (
+          <div className="web-ai-webview-wrap">
+            <webview
+              key={webFallbackUrl}
+              src={webFallbackUrl}
+              className="web-ai-webview"
+              partition="persist:vertice-web"
             />
-            <button
-              type="submit"
-              className="web-ai-send"
-              disabled={loading || !followUp.trim()}
-              aria-label="Enviar pergunta"
-              title="Enviar"
+          </div>
+        ) : (
+          <>
+            <div className="web-ai-body" ref={scrollRef}>
+              {!excerpt && turns.length === 0 && !loading && !error && (
+                <div className="web-ai-empty">
+                  <p>Selecione qualquer trecho no navegador, em um PDF ou em um resumo, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida abaixo.</p>
+                </div>
+              )}
+
+              {turns.map((turn) => (
+                <div key={turn.id} className={`web-ai-turn ${turn.role}`}>
+                  {turn.role === 'user' ? (
+                    <div className="web-ai-user-msg">{turn.text}</div>
+                  ) : (
+                    <div className="web-ai-model-msg">
+                      <div
+                        className="web-ai-md"
+                        onClick={(e) => {
+                          const anchor = (e.target as HTMLElement).closest('a');
+                          if (!anchor) return;
+                          const href = anchor.getAttribute('href');
+                          if (href && /^https?:/i.test(href)) {
+                            e.preventDefault();
+                            useWeb.getState().open(href);
+                            useStore.getState().go('web');
+                          }
+                        }}
+                        dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(turn.text) }}
+                      />
+                      <div className="web-ai-msg-acts">
+                        <button className="web-ai-mini-btn" onClick={() => copyTurn(turn)}>
+                          {copiedId === turn.id ? <><Check size={12} />Copiado</> : <><Copy size={12} />Copiar</>}
+                        </button>
+                        {turn.isInitial && (
+                          <button className="web-ai-mini-btn" onClick={retryLast} disabled={loading}>
+                            <RotateCw size={12} />Refazer
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              {loading && (
+                <div className="web-ai-loading" role="status">
+                  <span className="spin" />
+                  <span>Explicando com o Gemini…</span>
+                </div>
+              )}
+
+              {error && !loading && (
+                <div className="web-ai-error" role="alert">
+                  <p>{error}</p>
+                  <div className="web-ai-error-acts">
+                    <button className="btn" onClick={retryLast}>
+                      <RotateCw size={13} />Tentar de novo
+                    </button>
+                    <button className="btn ghost" onClick={openInTab}>
+                      <ExternalLink size={13} />Abrir no Modo IA
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {hasAnswer && !loading && (
+                <div className="web-ai-chips" aria-label="Ações rápidas">
+                  {QUICK_PROMPTS.map((item) => (
+                    <button
+                      key={item.label}
+                      className="web-ai-chip"
+                      onClick={() => sendQuestion(item.prompt)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <form
+              className="web-ai-foot"
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendQuestion(followUp);
+              }}
             >
-              <Send size={14} />
-            </button>
-          </form>
-        </>
-      )}
-    </aside>
+              <input
+                ref={inputRef}
+                className="web-ai-input"
+                value={followUp}
+                onChange={(e) => setFollowUp(e.target.value)}
+                placeholder={excerpt ? 'Perguntar mais sobre esse trecho…' : 'Digite um trecho ou dúvida para o Gemini…'}
+                disabled={loading}
+                aria-label="Perguntar ao Gemini"
+              />
+              <button
+                type="submit"
+                className="web-ai-send"
+                disabled={loading || !followUp.trim()}
+                aria-label="Enviar pergunta"
+                title="Enviar"
+              >
+                <Send size={14} />
+              </button>
+            </form>
+          </>
+        )}
+      </aside>
+    </>
   );
 }

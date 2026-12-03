@@ -15,6 +15,7 @@ import { fmtClock } from './lib/util';
 import type { View } from './lib/types';
 import { Logo, Modal, Range } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
+import BrowserAiWidget from './components/BrowserAiWidget';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -180,6 +181,7 @@ export default function App() {
         <Browser visible={view === 'web'} />
       </div>
       <Tasks />
+      <BrowserAiWidget />
       <ToastHost />
       <PlaylistHost />
       <ConfirmHost />

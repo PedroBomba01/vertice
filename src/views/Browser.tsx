@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, ExternalLink, FileText, Globe, Maximize2, NotebookText, Plus, RotateCw, Sparkles, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
-import { bridge, type WebAskAiPayload } from '../lib/bridge';
+import { bridge } from '../lib/bridge';
+import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
 import { hostOf } from '../lib/util';
 import { AppIcon, useMenu } from '../components/ui';
-import BrowserAiWidget from '../components/BrowserAiWidget';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
 
@@ -52,13 +52,11 @@ export default function Browser({ visible }: { visible: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [dragTab, setDragTab] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
   const [suppressTabAnim, setSuppressTabAnim] = useState(false);
-  const [aiRequest, setAiRequest] = useState<(WebAskAiPayload & { id: number }) | null>(null);
+  const aiOpen = useAiWidget((s) => Boolean(s.request));
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
   const addrRef = useRef<HTMLInputElement>(null);
   const editing = useRef(false);
-  const aiSeqRef = useRef(1);
   const tabAnimTimerRef = useRef<number | null>(null);
   const frameOrderRef = useRef<string[]>([]);
   const pdfMenu = useMenu();
@@ -76,10 +74,6 @@ export default function Browser({ visible }: { visible: boolean }) {
     frameOrderRef.current = nextOrder;
     return nextOrder.map((id) => byId.get(id)!).filter(Boolean);
   }, [liveTabs]);
-
-  const askAi = useCallback((payload: WebAskAiPayload) => {
-    setAiRequest({ ...payload, id: aiSeqRef.current++ });
-  }, []);
 
   const triggerReorder = useCallback((fromId: string, toId: string, after: boolean) => {
     if (fromId === toId) return;
@@ -102,11 +96,10 @@ export default function Browser({ visible }: { visible: boolean }) {
     const offAskAi = bridge.onWebAskAi((payload) => {
       if (!payload?.text?.trim()) return;
       useStore.getState().go('web');
-      setAiRequest({
+      openAiWidget({
         text: payload.text.trim(),
         url: payload.url,
         title: payload.title,
-        id: aiSeqRef.current++,
       });
     });
     return () => { offOpen?.(); offKey?.(); offAskAi?.(); };
@@ -203,7 +196,7 @@ export default function Browser({ visible }: { visible: boolean }) {
       {
         label: 'Perguntar à IA',
         icon: <Sparkles />,
-        onClick: () => askAi({
+        onClick: () => openAiWidget({
           text: selected,
           url: tab && tab.current !== NEW ? tab.current : undefined,
           title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
@@ -218,12 +211,12 @@ export default function Browser({ visible }: { visible: boolean }) {
   };
 
   const toggleAiWidget = () => {
-    if (aiRequest) {
-      setAiRequest(null);
+    if (aiOpen) {
+      closeAiWidget();
       return;
     }
     const selected = window.getSelection()?.toString().trim() || '';
-    askAi({
+    openAiWidget({
       text: selected,
       url: tab && tab.current !== NEW ? tab.current : undefined,
       title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
@@ -337,9 +330,9 @@ export default function Browser({ visible }: { visible: boolean }) {
             spellCheck={false} aria-label="Endereço" />
         </form>
         <button
-          className={`web-pdf-btn${aiRequest ? ' on' : ''}`}
+          className={`web-pdf-btn${aiOpen ? ' on' : ''}`}
           onClick={toggleAiWidget}
-          title={aiRequest ? 'Fechar explicação da IA' : 'Perguntar à IA (Gemini) sobre um trecho'}
+          title={aiOpen ? 'Fechar explicação da IA' : 'Perguntar à IA (Gemini) sobre um trecho'}
           aria-label="Perguntar à IA"
         >
           <Sparkles size={14} />
@@ -372,7 +365,6 @@ export default function Browser({ visible }: { visible: boolean }) {
         style={hasSide ? { gridTemplateColumns: `calc(${(splitRatio * 100).toFixed(2)}% - 3px) 6px minmax(0, 1fr)` } : undefined}
       >
         <div
-          ref={stageRef}
           className="web-stage"
           onMouseDown={() => setPaneFocus('web')}
           onContextMenu={handleStageContextMenu}
@@ -381,7 +373,6 @@ export default function Browser({ visible }: { visible: boolean }) {
             ? (t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null)
             : <Frame key={t.id + t.url} tab={t} active={t.id === active} />))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
-          <BrowserAiWidget request={aiRequest} stageRef={stageRef} onClose={() => setAiRequest(null)} />
         </div>
         {hasSide && (
           <>

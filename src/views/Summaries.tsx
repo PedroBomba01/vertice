@@ -39,6 +39,7 @@ import {
 import { useStore } from '../lib/store';
 import { bridge, type SummaryAssetFile, type SummaryImportResult } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
+import { openAiWidget } from '../lib/aiWidget';
 import { HL_COLORS } from '../lib/pdf';
 import type { Subject, Summary, SummaryHighlight, SummarySource, SummaryStatus, Topic } from '../lib/types';
 import {
@@ -78,10 +79,6 @@ function readSavedFont(): number {
 
 function googleSearchUrl(text: string): string {
   return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
-}
-
-function googleAiModeUrl(text: string): string {
-  return 'https://www.google.com/search?udm=50&q=' + encodeURIComponent(text.trim());
 }
 
 function insertImageMarkdown(current: string, assets: SummaryAssetFile[]): string {
@@ -1203,11 +1200,11 @@ export function SummaryReader({
           label: 'Perguntar à IA',
           icon: <Sparkles />,
           onClick: () => {
-            useWeb.getState().open(googleAiModeUrl(selectedText), { title: `Modo IA · ${short}` });
-            if (!inBrowser) {
-              openWebSummary(summary.id);
-              go('web');
-            }
+            openAiWidget({
+              text: selectedText,
+              title: summary.title,
+              sourceLabel: summary.title,
+            });
           },
         },
         {
@@ -1239,11 +1236,11 @@ export function SummaryReader({
             label: 'Perguntar à IA',
             icon: <Sparkles />,
             onClick: () => {
-              useWeb.getState().open(googleAiModeUrl(hl.text), { title: `Modo IA · ${short}` });
-              if (!inBrowser) {
-                openWebSummary(summary.id);
-                go('web');
-              }
+              openAiWidget({
+                text: hl.text,
+                title: summary.title,
+                sourceLabel: summary.title,
+              });
             },
           },
           {
