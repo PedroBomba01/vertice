@@ -34,7 +34,8 @@ const SAMPLE: NewsItem[] = [
   { title: 'Prefeitura de Guaratinguetá - SP abre concurso público com salários de até R$ 18.540,71', date: dayAgoBr(3), time: '13:20', image: sampleBadge('PMG', '#374151') },
 ].map((it) => ({ ...it, url: 'https://www.pciconcursos.com.br/noticias/' }));
 
-interface Feed { items: NewsItem[]; fetchedAt: number }
+const FEED_VERSION = 2;
+interface Feed { items: NewsItem[]; fetchedAt: number; v?: number }
 interface NewsState {
   region: string;
   feeds: Record<string, Feed>;
@@ -121,6 +122,7 @@ const stripDataImages = (feeds: Record<string, Feed>): Record<string, Feed> => {
     if (!f || !Array.isArray(f.items)) continue;
     out[k] = {
       fetchedAt: f.fetchedAt,
+      v: f.v,
       items: f.items.map((i) => (i.image && i.image.startsWith('data:') ? { ...i, image: undefined } : i)),
     };
   }
@@ -159,19 +161,19 @@ export const useNews = create<NewsState>((set, get) => ({
     const { feeds } = get();
     const cur = feeds[region];
     const hasMeta = cur?.items?.some((i) => Boolean(i.date && i.time));
-    if (!force && cur && hasMeta && Date.now() - cur.fetchedAt < 15 * 60000) {
+    if (!force && cur && cur.v === FEED_VERSION && hasMeta && Date.now() - cur.fetchedAt < 15 * 60000) {
       if (!quiet) set({ status: 'ok' });
       return;
     }
     if (!bridge.native) {
-      set({ status: 'web', feeds: { ...feeds, [region]: { items: SAMPLE, fetchedAt: Date.now() } } });
+      set({ status: 'web', feeds: { ...feeds, [region]: { items: SAMPLE, fetchedAt: Date.now(), v: FEED_VERSION } } });
       return;
     }
     if (!quiet) set({ status: 'loading' });
     const r = await bridge.newsPci(region);
     if (r.ok) {
       const state = get();
-      const next = { ...state.feeds, [region]: { items: r.items, fetchedAt: r.fetchedAt } };
+      const next = { ...state.feeds, [region]: { items: r.items, fetchedAt: r.fetchedAt, v: FEED_VERSION } };
       let nextBaseline = state.baseline;
       let baselineChanged = false;
       let nextSeen = state.seen;
