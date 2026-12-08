@@ -29,10 +29,12 @@ export default function Shortcuts({ embedded = false }: { embedded?: boolean }) 
 
   // Sites sem ícone salvo buscam o favicon uma vez
   useEffect(() => {
+    let alive = true;
     shortcuts.filter((s) => s.kind === 'site' && !s.icon).forEach(async (s) => {
       const icon = await bridge.favicon(s.target);
-      if (icon) updateShortcut(s.id, { icon });
+      if (alive && icon) updateShortcut(s.id, { icon });
     });
+    return () => { alive = false; };
   }, []);
 
   const more = (e: React.MouseEvent, s: Shortcut) => menu.open(e, [

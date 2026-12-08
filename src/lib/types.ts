@@ -5,7 +5,6 @@ export interface Topic {
   title: string;
   level: number; // 0 = tópico, 1 = subtópico, 2 = item
   done: boolean;
-  revisions?: number;
   notes: string;
   doneAt?: number;
   tecUrl?: string;
@@ -218,7 +217,6 @@ export interface Summary {
   content: string;
   status: SummaryStatus;
   order?: number;
-  updatedLawAt?: string; // AAAA-MM-DD (legado)
   checkNotes?: string;
   highlights?: SummaryHighlight[];
   createdAt: number;
@@ -255,7 +253,7 @@ export interface Data {
 }
 
 export type TimerMode = 'focus' | 'short' | 'long';
-export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'atalhos' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes' | 'resumos';
+export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
 
 export interface PdfExcerpt {
   id: string;

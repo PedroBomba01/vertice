@@ -138,6 +138,8 @@ export const siteName = (url: string) => {
   const core = h.length > 2 && h[0].length <= 3 ? h[1] : h[0];
   return core.charAt(0).toUpperCase() + core.slice(1);
 };
+export const googleSearchUrl = (text: string) =>
+  'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
 
 export function parseJsonFromAiResponse(raw: string): any | null {
   const trimmed = raw.trim();

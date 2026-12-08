@@ -5,6 +5,7 @@ import { bridge } from '../lib/bridge';
 import { HL_COLORS, extractHighlightText, loadPdf, type Note } from '../lib/pdf';
 import { useWeb, normalizeUrl } from '../lib/web';
 import { ask } from '../lib/confirm';
+import { googleSearchUrl } from '../lib/util';
 import type { PdfDoc, Subject, Summary, SummaryHighlight, Topic } from '../lib/types';
 import { Empty, Mark, inkVar } from '../components/ui';
 
@@ -42,15 +43,11 @@ type HighlightEntry =
 const UNLINKED_SUBJ = '__none__';
 const GENERAL_TOPIC = '__general__';
 
-function googleSearchUrl(text: string): string {
-  return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
-}
-
 export default function Highlights() {
   const subjects = useStore((s) => s.data.subjects);
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
-  const { openPdf, openWebPdf, updatePdf, openSummary, openWebSummary, updateSummary, go, notify } = useStore.getState();
+  const { openPdf, openWebPdf, updatePdf, openSummary, openWebSummary, updateSummary, go, openSummaries, notify } = useStore.getState();
 
   const [notesByPdf, setNotesByPdf] = useState<Record<string, Note[]>>({});
   const [loading, setLoading] = useState(true);
@@ -61,6 +58,23 @@ export default function Highlights() {
   const [docFilter, setDocFilter] = useState('all');
   const [colorFilter, setColorFilter] = useState('all');
   const [reloadSeq, setReloadSeq] = useState(0);
+
+  useEffect(() => {
+    const hasFilter = Boolean(q) || sourceKind !== 'all' || subjectFilter !== 'all' || docFilter !== 'all' || colorFilter !== 'all';
+    if (!hasFilter) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('.overlay')) return;
+      const target = e.target as HTMLElement | null;
+      if (target && /INPUT|TEXTAREA|SELECT/.test(target.tagName)) return;
+      setQ('');
+      setSourceKind('all');
+      setSubjectFilter('all');
+      setDocFilter('all');
+      setColorFilter('all');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [q, sourceKind, subjectFilter, docFilter, colorFilter]);
 
   // Carrega marcações salvas de todos os PDFs e extrai texto de highlights antigos que ainda não tinham texto salvo
   useEffect(() => {
@@ -372,7 +386,7 @@ export default function Highlights() {
           <button className="btn" onClick={() => { openPdf(null); go('pdf'); }}>
             <ArrowLeft />Arquivos
           </button>
-          <button className="btn" onClick={() => go('resumos')}>
+          <button className="btn" onClick={() => openSummaries()}>
             <NotebookText />Resumos
           </button>
           {extracting && <span className="faint" style={{ fontSize: 12.5, alignSelf: 'center', marginRight: 6 }}>Lendo textos dos PDFs…</span>}
@@ -394,7 +408,7 @@ export default function Highlights() {
           text="Abra um PDF ou resumo, use a ferramenta Marca-texto (H) para destacar trechos importantes e eles aparecerão organizados aqui."
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn primary" onClick={() => go('resumos')}><NotebookText />Ir para Resumos</button>
+            <button className="btn primary" onClick={() => openSummaries()}><NotebookText />Ir para Resumos</button>
             <button className="btn" onClick={() => openPdf(null)}><FileText />Ir para Arquivos</button>
           </div>
         </Empty>

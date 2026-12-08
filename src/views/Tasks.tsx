@@ -62,8 +62,16 @@ export default function Tasks() {
   const [due, setDue] = useState<string>(today);
   const [subjectId, setSubjectId] = useState('');
   const [priority, setPriority] = useState<0 | 1 | 2>(0);
+  const lastDayRef = useRef(today);
   const rectRef = useRef(rect);
   rectRef.current = rect;
+
+  useEffect(() => {
+    if (today !== lastDayRef.current) {
+      setDue((cur) => (cur === lastDayRef.current ? today : cur));
+      lastDayRef.current = today;
+    }
+  }, [today, tasksOpen]);
 
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(rect)); } catch {}

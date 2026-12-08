@@ -48,6 +48,8 @@ interface NewsState {
   fetchRegion(region: string, force?: boolean, quiet?: boolean): Promise<void>;
   open(item: NewsItem): void;
   markAllSeen(): void;
+  reloadFromStorage(): void;
+  reset(): void;
 }
 
 const MAX_SEEN = 6000;
@@ -71,10 +73,29 @@ const saveCritical = (k: string, v: unknown) => {
   }
 };
 
-const extractSlug = (url: string): string => {
+export const extractNewsSlug = (url: string): string => {
   const m = /\/noticias\/([a-z0-9-]+)\/?(?:[?#].*)?$/i.exec(String(url || '').trim());
   return m ? m[1].toLowerCase().replace(/-+$/, '') : '';
 };
+
+export const newsSortTimestamp = (item: Pick<NewsItem, 'publishedAt' | 'date' | 'time'>): number => {
+  if (typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt) && item.publishedAt > 0) {
+    return item.publishedAt;
+  }
+  const dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(item.date || '');
+  if (!dm) return 0;
+  const tm = /^(\d{2}):(\d{2})$/.exec(item.time || '');
+  const iso = `${dm[3]}-${dm[2]}-${dm[1]}T${tm ? `${tm[1]}:${tm[2]}` : '00:00'}:00-03:00`;
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) ? ts : 0;
+};
+
+export const sortNewsItems = <T extends Pick<NewsItem, 'id' | 'publishedAt' | 'date' | 'time'>>(items: T[]): T[] =>
+  [...items].sort((a, b) => {
+    const diff = newsSortTimestamp(b) - newsSortTimestamp(a);
+    if (diff !== 0) return diff;
+    return (Number(b.id) || 0) - (Number(a.id) || 0);
+  });
 
 const normalizeTitle = (title: string): string =>
   String(title || '')
@@ -88,14 +109,14 @@ const normalizeStoredKey = (raw: string): string => {
   const k = String(raw || '').trim();
   if (!k) return '';
   if (k.startsWith('id:') || k.startsWith('slug:') || k.startsWith('t:')) return k;
-  const slug = extractSlug(k);
+  const slug = extractNewsSlug(k);
   return slug ? `slug:${slug}` : k.toLowerCase().replace(/\/+$/, '');
 };
 
 const itemKeys = (item: Pick<NewsItem, 'id' | 'url' | 'title' | 'date'>): string[] => {
   const keys: string[] = [];
   if (item.id) keys.push(`id:${String(item.id).trim()}`);
-  const slug = extractSlug(item.url);
+  const slug = extractNewsSlug(item.url);
   if (slug) keys.push(`slug:${slug}`);
   const normTitle = normalizeTitle(item.title);
   if (item.date && normTitle.length >= 18) keys.push(`t:${item.date}|${normTitle}`);
@@ -224,6 +245,26 @@ export const useNews = create<NewsState>((set, get) => ({
     const trimmed = trimSet(seen);
     set({ seen: trimmed });
     saveCritical(KEY_SEEN, [...trimmed]);
+  },
+  reloadFromStorage() {
+    set({
+      region: load(KEY_REGION, ''),
+      feeds: stripDataImages(load<Record<string, Feed>>(KEY_FEEDS, {})),
+      seen: trimSet(loadKeySet(KEY_SEEN)),
+      baseline: loadKeySet(KEY_BASELINE),
+      selected: null,
+      status: 'idle',
+    });
+  },
+  reset() {
+    set({
+      region: '',
+      feeds: {},
+      seen: new Set<string>(),
+      baseline: new Set<string>(),
+      selected: null,
+      status: 'idle',
+    });
   },
 }));
 

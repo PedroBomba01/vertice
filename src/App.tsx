@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, FolderOpen, ListChecks, Moon, Pause, PenTool, Play, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, FolderOpen, ListChecks, Moon, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
@@ -16,6 +16,7 @@ import type { View } from './lib/types';
 import { Logo, Modal, Range } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
+import CommandPalette from './components/CommandPalette';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -132,7 +133,12 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-9,]$/.test(e.key)) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        useStore.getState().toggleCommand();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-8,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
         const v = e.key === ',' ? 'ajustes' : NAV.find((n) => n.key === e.key)?.id;
@@ -181,6 +187,7 @@ export default function App() {
         <Browser visible={view === 'web'} />
       </div>
       <Tasks />
+      <CommandPalette />
       <BrowserAiWidget />
       <ToastHost />
       <PlaylistHost />
@@ -246,9 +253,19 @@ function Sidebar() {
           {isLight ? <Moon /> : <Sun />}
         </button>
       </div>
+      <button
+        type="button"
+        className="side-search"
+        onClick={() => useStore.getState().toggleCommand(true)}
+        title={`Busca global (${mod}K)`}
+      >
+        <Search size={14} />
+        <span>Buscar…</span>
+        <kbd>{mod}K</kbd>
+      </button>
       <nav className="nav" aria-label="Seções">
         {NAV_TOP.map((n) => {
-          const isCurrent = n.id === 'pdf' ? view === 'pdf' || view === 'resumos' || view === 'marcacoes' : view === n.id;
+          const isCurrent = n.id === 'pdf' ? view === 'pdf' || view === 'marcacoes' : view === n.id;
           return (
             <button
               key={n.id}

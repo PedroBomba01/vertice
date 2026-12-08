@@ -9,15 +9,11 @@ import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
 import { openAiWidget } from '../lib/aiWidget';
-import { uid } from '../lib/util';
+import { googleSearchUrl, uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 import Summaries from './Summaries';
-
-function googleSearchUrl(text: string): string {
-  return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
-}
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
 const GAP = 18;

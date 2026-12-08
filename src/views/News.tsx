@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AppWindow, CheckCheck, ExternalLink, Newspaper, RotateCw, Search } from 'lucide-react';
-import { useNews, REGIONS, isNew, isSeen, todayBr, type NewsItem } from '../lib/news';
+import { useNews, REGIONS, isNew, isSeen, sortNewsItems, todayBr, type NewsItem } from '../lib/news';
 import { useWeb } from '../lib/web';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
@@ -15,26 +15,20 @@ export default function News() {
 
   const feed = feeds[region];
   const items = useMemo(() => {
-    const sortKey = (item: NewsItem) => {
-      if (typeof item.publishedAt === 'number' && Number.isFinite(item.publishedAt) && item.publishedAt > 0) {
-        return item.publishedAt;
-      }
-      const dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(item.date || '');
-      if (!dm) return 0;
-      const tm = /^(\d{2}):(\d{2})$/.exec(item.time || '');
-      const iso = `${dm[3]}-${dm[2]}-${dm[1]}T${tm ? `${tm[1]}:${tm[2]}` : '00:00'}:00-03:00`;
-      const ts = Date.parse(iso);
-      return Number.isFinite(ts) ? ts : 0;
-    };
-    const list = [...(feed?.items || [])].sort((a, b) => {
-      const diff = sortKey(b) - sortKey(a);
-      if (diff !== 0) return diff;
-      return (Number(b.id) || 0) - (Number(a.id) || 0);
-    });
+    const list = sortNewsItems(feed?.items || []);
     if (!q.trim()) return list;
     const nq = fold(q.trim());
     return list.filter((i) => fold(i.title).includes(nq));
   }, [feed, q]);
+
+  useEffect(() => {
+    if (!q) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQ('');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [q]);
   const fresh = items.filter((i) => isNew(st, i)).length;
   const time = feed ? new Date(feed.fetchedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
   const today = todayBr();
@@ -131,8 +125,7 @@ function Article({ item }: { item: NewsItem | null }) {
       </div>
       {bridge.native ? (
         <div className="news-frame-wrap">
-          {/* @ts-expect-error webview é um elemento do Electron */}
-          <webview key={item.url} className="news-frame" src={item.url} partition="persist:vertice-web" allowpopups="true" />
+          <webview key={item.url} className="news-frame" src={item.url} partition="persist:vertice-web" allowpopups />
         </div>
       ) : (
         <div className="news-article empty" style={{ border: 0 }}>

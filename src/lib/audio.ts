@@ -1,34 +1,115 @@
 import type { Station } from './types';
 
-const soma = (id: string) => [
-  `https://ice4.somafm.com/${id}-128-mp3`,
-  `https://ice2.somafm.com/${id}-128-mp3`,
-  `https://ice6.somafm.com/${id}-128-mp3`,
-  `https://ice5.somafm.com/${id}-128-mp3`,
-  `https://ice1.somafm.com/${id}-128-mp3`,
-];
-
 export const STATIONS: Station[] = [
   {
-    id: 'rsc',
-    name: 'Swiss Classic',
+    id: 'veniceclassic',
+    name: 'Venice Classic Radio',
     genre: 'Clássica',
-    description: 'Orquestra e música de câmara',
-    urls: ['https://stream.srg-ssr.ch/srgssr/rsc_de/mp3/128', 'https://stream.srg-ssr.ch/m/rsc_de/mp3_128'],
+    description: 'Clássica contínua, 100% música sem locução',
+    urls: [
+      'https://uk2.streamingpulse.com/ssl/vcr1',
+      'https://de2.streamingpulse.com/ssl/vcr1',
+      'https://uk2.streamingpulse.com/ssl/vcr2',
+    ],
   },
   {
     id: 'classiqueplus',
     name: 'France Musique Classique',
     genre: 'Clássica',
     description: 'Grandes obras clássicas, sem locução',
-    urls: ['https://icecast.radiofrance.fr/francemusiqueclassiqueplus-midfi.mp3', 'https://icecast.radiofrance.fr/francemusiqueclassiqueplus-hifi.aac'],
+    urls: [
+      'https://icecast.radiofrance.fr/francemusiqueclassiqueplus-midfi.mp3',
+      'https://icecast.radiofrance.fr/francemusiqueclassiqueplus-hifi.aac',
+    ],
+  },
+  {
+    id: 'baroque',
+    name: 'France Musique La Baroque',
+    genre: 'Clássica',
+    description: 'Música barroca contínua, sem locução',
+    urls: [
+      'https://icecast.radiofrance.fr/francemusiquebaroque-midfi.mp3',
+      'https://icecast.radiofrance.fr/francemusiquebaroque-hifi.aac',
+    ],
+  },
+  {
+    id: 'yourclassicalrelax',
+    name: 'YourClassical Relax',
+    genre: 'Clássica',
+    description: 'Clássica calma e contínua para foco',
+    urls: [
+      'https://relax.stream.publicradio.org/relax.mp3',
+      'https://relax.stream.publicradio.org/relax.aac',
+    ],
   },
   {
     id: 'peacefulpiano',
     name: 'Peaceful Piano',
     genre: 'Clássica',
     description: 'Piano clássico suave para leitura e foco',
-    urls: ['https://peacefulpiano.stream.publicradio.org/peacefulpiano.mp3', 'https://cms.stream.publicradio.org/cms.mp3'],
+    urls: [
+      'https://peacefulpiano.stream.publicradio.org/peacefulpiano.mp3',
+      'https://peacefulpiano.stream.publicradio.org/peacefulpiano.aac',
+    ],
+  },
+  {
+    id: 'fluxfmchillhop',
+    name: 'FluxFM Chillhop',
+    genre: 'Lo-fi',
+    description: 'Beats chillhop e lo-fi contínuos',
+    urls: [
+      'https://streams.fluxfm.de/Chillhop/mp3-320/streams.fluxfm.de/',
+      'https://streams.fluxfm.de/Chillhop/mp3-128/streams.fluxfm.de/',
+    ],
+  },
+  {
+    id: 'reyfmlofi',
+    name: 'REYFM Lo-Fi',
+    genre: 'Lo-fi',
+    description: 'Lo-fi instrumental para estudar',
+    urls: [
+      'https://listen.reyfm.de/lofi_320kbps.mp3',
+      'https://listen.reyfm.de/lofi_192kbps.mp3',
+    ],
+  },
+  {
+    id: 'hunterlofi',
+    name: 'Hunter.FM Lo-Fi',
+    genre: 'Lo-fi',
+    description: 'Batidas lo-fi suaves, 24h',
+    urls: [
+      'https://live.hunter.fm/lofi_high',
+      'https://live.hunter.fm/lofi_normal',
+    ],
+  },
+  {
+    id: 'huntergospel',
+    name: 'Hunter.FM Gospel',
+    genre: 'Gospel',
+    description: 'Louvores em português, sem locução',
+    urls: [
+      'https://live.hunter.fm/gospel_high',
+      'https://live.hunter.fm/gospel_normal',
+    ],
+  },
+  {
+    id: 'mgtgospel',
+    name: 'MGT Gospel',
+    genre: 'Gospel',
+    description: 'Louvor e adoração contínuos, sem locução',
+    urls: [
+      'https://cast.mgtradio.net/radio/8040/aac',
+      'https://cast.mgtradio.net/radio/8040/mp3',
+    ],
+  },
+  {
+    id: 'teomidiainstr',
+    name: 'Teomidia Instrumental',
+    genre: 'Gospel',
+    description: 'Louvores instrumentais para foco',
+    urls: [
+      'https://usa3.fastcast4u.com/proxy/teomidiainstr?mp=/1',
+    ],
   },
   {
     id: 'rsj',
@@ -38,11 +119,14 @@ export const STATIONS: Station[] = [
     urls: ['https://stream.srg-ssr.ch/srgssr/rsj/mp3/128', 'https://stream.srg-ssr.ch/m/rsj/mp3_128'],
   },
   {
-    id: 'sonicuniverse',
-    name: 'Sonic Universe',
+    id: 'fipjazz',
+    name: 'FIP Jazz',
     genre: 'Jazz',
-    description: 'Jazz moderno e experimental',
-    urls: soma('sonicuniverse'),
+    description: 'Jazz moderno e instrumental, sem locução',
+    urls: [
+      'https://icecast.radiofrance.fr/fipjazz-midfi.mp3',
+      'https://icecast.radiofrance.fr/fipjazz-hifi.aac',
+    ],
   },
 ];
 

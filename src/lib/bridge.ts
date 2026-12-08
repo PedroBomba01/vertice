@@ -3,6 +3,7 @@
 
 import JSZip from 'jszip';
 import { DEMO_SUMMARY_ASSETS } from './demo';
+import { restoreLocalPrefs, snapshotLocalPrefs } from './localPrefs';
 
 type Found = { path: string; name: string; icon: string | null };
 export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'disabled'; version: string | null; notes: string; progress: number; error: string | null; current: string; enabled?: boolean; checkedAt: number }
@@ -272,9 +273,16 @@ async function buildSummaryZip(fileName: string, markdown: string, assets: Recor
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function buildBackupZip(json: string, allAssets: Record<string, Record<string, string>>): Promise<Uint8Array> {
+async function buildBackupZip(
+  json: string,
+  allAssets: Record<string, Record<string, string>>,
+  localPrefs?: Record<string, string>,
+): Promise<Uint8Array> {
   const zip = new JSZip();
   zip.file('vertice-data.json', json);
+  if (localPrefs && Object.keys(localPrefs).length > 0) {
+    zip.file('vertice-prefs.json', JSON.stringify(localPrefs, null, 2));
+  }
   for (const [summaryId, map] of Object.entries(allAssets)) {
     if (!VALID_SUMMARY_ID.test(summaryId)) continue;
     for (const [relPath, dataUrl] of Object.entries(map)) {
@@ -287,12 +295,22 @@ async function buildBackupZip(json: string, allAssets: Record<string, Record<str
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function unpackBackupZip(bytes: Uint8Array): Promise<{ json: string; allAssets: Record<string, Record<string, string>> } | null> {
+async function unpackBackupZip(
+  bytes: Uint8Array,
+): Promise<{ json: string; allAssets: Record<string, Record<string, string>>; localPrefs?: Record<string, string> } | null> {
   try {
     const zip = await JSZip.loadAsync(bytes);
-    const dataEntry = zip.file('vertice-data.json') || Object.values(zip.files).find((f) => !f.dir && /\.json$/i.test(f.name));
+    const dataEntry = zip.file('vertice-data.json') || Object.values(zip.files).find((f) => !f.dir && /\.json$/i.test(f.name) && f.name !== 'vertice-prefs.json');
     if (!dataEntry) return null;
     const json = await dataEntry.async('string');
+    let localPrefs: Record<string, string> | undefined;
+    const prefsEntry = zip.file('vertice-prefs.json');
+    if (prefsEntry) {
+      try {
+        const parsed = JSON.parse(await prefsEntry.async('string'));
+        if (parsed && typeof parsed === 'object') localPrefs = parsed;
+      } catch {}
+    }
     const allAssets: Record<string, Record<string, string>> = {};
     let count = 0;
     let totalBytes = 0;
@@ -314,10 +332,22 @@ async function unpackBackupZip(bytes: Uint8Array): Promise<{ json: string; allAs
       allAssets[summaryId] = allAssets[summaryId] || {};
       allAssets[summaryId][rel] = `data:${mime};base64,${bytesToBase64(buf)}`;
     }
-    return { json, allAssets };
+    return { json, allAssets, localPrefs };
   } catch {
     return null;
   }
+}
+
+function openExternalUrlSafe(raw: string) {
+  const href = /^https?:/i.test(raw) ? raw : 'https://' + raw;
+  const a = document.createElement('a');
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -440,9 +470,10 @@ const web: Bridge = {
   async exportBackup(json) {
     const stamp = new Date().toISOString().slice(0, 10);
     const allAssets = webLoadAllSummaryAssets();
-    const hasAssets = Object.values(allAssets).some((m) => Object.keys(m).length > 0);
-    if (hasAssets) {
-      const bytes = await buildBackupZip(json, allAssets);
+    const prefs = snapshotLocalPrefs();
+    const hasExtra = Object.values(allAssets).some((m) => Object.keys(m).length > 0) || Object.keys(prefs).length > 0;
+    if (hasExtra) {
+      const bytes = await buildBackupZip(json, allAssets, prefs);
       downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `vertice-backup-${stamp}.zip`);
     } else {
       downloadBlob(new Blob([json], { type: 'application/json' }), `vertice-backup-${stamp}.json`);
@@ -456,12 +487,13 @@ const web: Bridge = {
       const unpacked = await unpackBackupZip(new Uint8Array(await f.arrayBuffer()));
       if (!unpacked) return null;
       webRestoreAllSummaryAssets(unpacked.allAssets);
+      if (unpacked.localPrefs) restoreLocalPrefs(unpacked.localPrefs);
       return unpacked.json;
     }
     return f.text();
   },
   async open(kind, target) {
-    if (kind === 'site') { window.open(/^https?:/i.test(target) ? target : 'https://' + target, '_blank'); return { ok: true }; }
+    if (kind === 'site') { openExternalUrlSafe(target); return { ok: true }; }
     return { ok: false, error: 'Na prévia do navegador não dá para abrir programas. No app instalado, este atalho abre direto.' };
   },
   async pickApp() { return null; },
@@ -481,7 +513,7 @@ const web: Bridge = {
     } catch {}
     return true;
   },
-  async external(url) { window.open(url, '_blank'); return true; },
+  async external(url) { openExternalUrlSafe(url); return true; },
   async clearWebData() { return true; },
   async updateCheck() { return false; },
   async updateGet() { return { state: 'disabled', version: null, notes: '', progress: 0, error: null, current: 'prévia', enabled: false, checkedAt: 0 }; },
@@ -719,9 +751,10 @@ export const bridge: Bridge = w.vertice
       async pdfFromDrop(f: File) { const p = w.vertice.pathForFile(f); return p && p.toLowerCase().endsWith('.pdf') ? p : null; },
       async exportBackup(json: string) {
         const allAssets: Record<string, Record<string, string>> = (await w.vertice.summaryLoadAllAssets?.()) || {};
-        const hasAssets = Object.values(allAssets).some((m) => Object.keys(m).length > 0);
-        if (hasAssets) {
-          const bytes = await buildBackupZip(json, allAssets);
+        const prefs = snapshotLocalPrefs();
+        const hasExtra = Object.values(allAssets).some((m) => Object.keys(m).length > 0) || Object.keys(prefs).length > 0;
+        if (hasExtra) {
+          const bytes = await buildBackupZip(json, allAssets, prefs);
           return w.vertice.exportBackup({ ext: 'zip', bytes });
         }
         return w.vertice.exportBackup({ ext: 'json', text: json });
@@ -736,6 +769,7 @@ export const bridge: Bridge = w.vertice
           if (Object.keys(unpacked.allAssets).length > 0) {
             await w.vertice.summaryRestoreAllAssets?.(unpacked.allAssets);
           }
+          if (unpacked.localPrefs) restoreLocalPrefs(unpacked.localPrefs);
           return unpacked.json;
         }
         return typeof res.text === 'string' ? res.text : null;

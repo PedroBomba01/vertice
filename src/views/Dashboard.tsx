@@ -1,41 +1,175 @@
-import { useMemo, useState } from 'react';
-import { Flame } from 'lucide-react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Flame, Pencil, Plus, RotateCcw } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
-import { addDays, dayKey, diffDays, fmtMinutes, greeting, longDate, pct, relDay, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
+import type { Session } from '../lib/types';
+import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
 import { AppIcon, Check, Mark, inkVar } from '../components/ui';
+import { SessionModal } from '../components/SessionModal';
+
+const NO_SUBJECT_ID = '_';
+const RANGE_STORAGE_KEY = 'vertice-dash-range-v1';
+type RangeDays = 14 | 30 | 90;
+
+function loadSavedRange(): RangeDays {
+  try {
+    const v = Number(localStorage.getItem(RANGE_STORAGE_KEY));
+    if (v === 14 || v === 30 || v === 90) return v;
+  } catch {}
+  return 14;
+}
 
 export default function Dashboard() {
-  const data = useStore((s) => s.data);
-  const { go, selectSubject, updateTask, openShortcut, toggleTasks } = useStore.getState();
-  const { subjects, sessions, tasks, shortcuts, settings } = data;
+  const subjects = useStore((s) => s.data.subjects);
+  const sessions = useStore((s) => s.data.sessions);
+  const tasks = useStore((s) => s.data.tasks);
+  const shortcuts = useStore((s) => s.data.shortcuts);
+  const settings = useStore((s) => s.data.settings);
+  const questions = useStore((s) => s.data.questions) || [];
+  const { go, openShortcuts, selectSubject, updateTask, openShortcut, toggleTasks } = useStore.getState();
   const today = todayKey();
 
-  const byDay = useMemo(() => {
+  const [rangeDays, setRangeDays] = useState<RangeDays>(loadSavedRange);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [filterSubject, setFilterSubject] = useState<string | null>(null);
+  const [sessionModal, setSessionModal] = useState<{ session?: Session | null; date?: string } | null>(null);
+
+  const changeRange = (next: RangeDays) => {
+    setRangeDays(next);
+    try { localStorage.setItem(RANGE_STORAGE_KEY, String(next)); } catch {}
+  };
+
+  const days = useMemo(() => Array.from({ length: rangeDays }, (_, i) => addDays(today, i - (rangeDays - 1))), [today, rangeDays]);
+  const activeDay = selectedDay && days.includes(selectedDay) ? selectedDay : today;
+  const isInspectingDay = selectedDay !== null && days.includes(selectedDay);
+
+  // Tecla Escape limpa filtro de dia/matéria; setas navegam entre os dias quando um dia está selecionado
+  useEffect(() => {
+    if (!isInspectingDay && !filterSubject) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (sessionModal || document.querySelector('.overlay')) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable)) return;
+      if (e.key === 'Escape') {
+        setSelectedDay(null);
+        setFilterSubject(null);
+      } else if (isInspectingDay && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        const idx = days.indexOf(activeDay);
+        if (idx < 0) return;
+        const nextIdx = e.key === 'ArrowLeft' ? Math.max(0, idx - 1) : Math.min(days.length - 1, idx + 1);
+        setSelectedDay(days[nextIdx]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isInspectingDay, filterSubject, activeDay, days, sessionModal]);
+
+  const filteredSessions = useMemo(() => {
+    if (!filterSubject) return sessions;
+    return sessions.filter((s) => (s.subjectId || NO_SUBJECT_ID) === filterSubject);
+  }, [sessions, filterSubject]);
+
+  const byDayAll = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const s of sessions) { const k = dayKey(s.start); m[k] = (m[k] || 0) + s.minutes; }
+    for (const s of sessions) {
+      const k = dayKey(s.start);
+      m[k] = (m[k] || 0) + s.minutes;
+    }
     return m;
   }, [sessions]);
 
-  const todayMin = byDay[today] || 0;
-  const week = Array.from({ length: 7 }, (_, i) => byDay[addDays(today, -i)] || 0).reduce((a, b) => a + b, 0);
-  const lastWeek = Array.from({ length: 7 }, (_, i) => byDay[addDays(today, -7 - i)] || 0).reduce((a, b) => a + b, 0);
-  let streak = 0;
-  for (let i = byDay[today] ? 0 : 1; byDay[addDays(today, -i)]; i++) streak++;
+  const byDay = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const s of filteredSessions) {
+      const k = dayKey(s.start);
+      m[k] = (m[k] || 0) + s.minutes;
+    }
+    return m;
+  }, [filteredSessions]);
 
-  const allTopics = subjects.flatMap((s) => s.topics);
-  const doneTopics = allTopics.filter((t) => t.done).length;
+  const sessionsOnActiveDay = useMemo(
+    () =>
+      filteredSessions
+        .filter((s) => dayKey(s.start) === activeDay)
+        .sort((a, b) => b.start - a.start),
+    [filteredSessions, activeDay],
+  );
+  const sessionsCountOnDay = sessionsOnActiveDay.length;
+
+  const activeMin = byDay[activeDay] || 0;
+  const week = Array.from({ length: 7 }, (_, i) => byDay[addDays(activeDay, -i)] || 0).reduce((a, b) => a + b, 0);
+  const lastWeek = Array.from({ length: 7 }, (_, i) => byDay[addDays(activeDay, -7 - i)] || 0).reduce((a, b) => a + b, 0);
+
+  let streak = 0;
+  for (let i = byDayAll[today] ? 0 : 1; byDayAll[addDays(today, -i)]; i++) streak++;
+
+  const allTopics = useMemo(() => subjects.flatMap((s) => s.topics), [subjects]);
+  const doneTopics = useMemo(() => allTopics.filter((t) => t.done).length, [allTopics]);
   const subjectsPct = pct(doneTopics, allTopics.length);
-  const studyColor = todayStudyColor(todayMin);
-  const weekColor = weekStudyColor(week);
+
+  // Atividades registradas no dia selecionado (tópicos marcados, tarefas concluídas e questões resolvidas)
+  const dayActivity = useMemo(() => {
+    let topicsDone = 0;
+    const topicsBySubject: Record<string, number> = {};
+    for (const s of subjects) {
+      let c = 0;
+      for (const t of s.topics) {
+        if (t.done && t.doneAt && dayKey(t.doneAt) === activeDay) c++;
+      }
+      if (c > 0) {
+        topicsBySubject[s.id] = c;
+        topicsDone += c;
+      }
+    }
+    const tasksDone = tasks.filter((t) => t.done && t.doneAt && dayKey(t.doneAt) === activeDay).length;
+    let qTotal = 0;
+    let qCorrect = 0;
+    for (const q of questions) {
+      for (const a of q.attempts || []) {
+        if (dayKey(a.answeredAt) === activeDay) {
+          qTotal++;
+          if (a.correct) qCorrect++;
+        }
+      }
+    }
+    return { topicsDone, topicsBySubject, tasksDone, qTotal, qCorrect };
+  }, [subjects, tasks, questions, activeDay]);
+
+  const filterSubjectMeta = useMemo(() => {
+    if (!filterSubject) return null;
+    if (filterSubject === ANKI_SUBJECT_ID) return { name: 'Anki', color: 'var(--water)' };
+    if (filterSubject === NO_SUBJECT_ID) return { name: 'Sem matéria', color: 'var(--text-2)' };
+    const s = subjects.find((x) => x.id === filterSubject);
+    return s ? { name: s.name, color: inkHex(s.ink) } : null;
+  }, [filterSubject, subjects]);
+
+  const studyColor = filterSubjectMeta ? filterSubjectMeta.color : todayStudyColor(activeMin);
+  const weekColor = filterSubjectMeta ? filterSubjectMeta.color : weekStudyColor(week);
   const matColor = subjectPctColor(subjectsPct);
 
-  const days = Array.from({ length: 14 }, (_, i) => addDays(today, i - 13));
+  // "Por matéria" muda automaticamente para o dia selecionado ou acompanha o período escolhido
   const perSubject = useMemo(() => {
-    const since = addDays(today, -6);
     const m: Record<string, number> = {};
-    for (const s of sessions) if (dayKey(s.start) >= since) m[s.subjectId || '_'] = (m[s.subjectId || '_'] || 0) + s.minutes;
+    if (isInspectingDay) {
+      for (const s of sessions) {
+        if (dayKey(s.start) === activeDay) {
+          const id = s.subjectId || NO_SUBJECT_ID;
+          m[id] = (m[id] || 0) + s.minutes;
+        }
+      }
+    } else {
+      const span = rangeDays === 14 ? 7 : rangeDays;
+      const since = addDays(today, -(span - 1));
+      for (const s of sessions) {
+        if (dayKey(s.start) >= since) {
+          const id = s.subjectId || NO_SUBJECT_ID;
+          m[id] = (m[id] || 0) + s.minutes;
+        }
+      }
+    }
     return m;
-  }, [sessions, today]);
+  }, [sessions, today, isInspectingDay, activeDay, rangeDays]);
+
   const splitTotal = Object.values(perSubject).reduce((a, b) => a + b, 0);
   const splitItems = useMemo(() => {
     const items = subjects
@@ -44,16 +178,70 @@ export default function Dashboard() {
     if (perSubject[ANKI_SUBJECT_ID]) {
       items.push({ id: ANKI_SUBJECT_ID, name: 'Anki', minutes: perSubject[ANKI_SUBJECT_ID], style: inkVar('azul') });
     }
+    if (perSubject[NO_SUBJECT_ID]) {
+      items.push({ id: NO_SUBJECT_ID, name: 'Sem matéria', minutes: perSubject[NO_SUBJECT_ID], style: { '--ink': 'var(--text-3)' } as CSSProperties });
+    }
     return items.sort((a, b) => b.minutes - a.minutes);
   }, [subjects, perSubject]);
 
-  const open = tasks
-    .filter((t) => !t.done || (t.doneAt && dayKey(t.doneAt) === today))
-    .sort((a, b) => Number(a.done) - Number(b.done) || (a.due || '9999').localeCompare(b.due || '9999') || b.priority - a.priority)
-    .slice(0, 6);
+  // Tarefas exibidas: padrão = próximas abertas + concluídas hoje; dia selecionado != hoje = concluídas ou agendadas nesse dia
+  const displayedTasks = useMemo(() => {
+    if (isInspectingDay && activeDay !== today) {
+      return tasks
+        .filter((t) => (t.doneAt && dayKey(t.doneAt) === activeDay) || t.due === activeDay)
+        .sort((a, b) => Number(b.done) - Number(a.done) || b.priority - a.priority)
+        .slice(0, 8);
+    }
+    return tasks
+      .filter((t) => !t.done || (t.doneAt && dayKey(t.doneAt) === today))
+      .sort((a, b) => Number(a.done) - Number(b.done) || (a.due || '9999').localeCompare(b.due || '9999') || b.priority - a.priority)
+      .slice(0, 6);
+  }, [tasks, isInspectingDay, activeDay, today]);
 
   const dock = (shortcuts.some((s) => s.pinned) ? shortcuts.filter((s) => s.pinned) : shortcuts).slice(0, 9);
   const examIn = settings.examDate ? diffDays(settings.examDate, today) : null;
+
+  const activeDayLabel = activeDay === today ? 'hoje' : activeDay === addDays(today, -1) ? 'ontem' : shortDate(activeDay);
+  const kpi1Title = isInspectingDay
+    ? (activeDay === today ? 'Estudado hoje' : activeDay === addDays(today, -1) ? 'Estudado ontem' : `Estudado em ${shortDate(activeDay)}`)
+    : 'Estudado hoje';
+  const kpi2Title = isInspectingDay && activeDay !== today ? `7 dias até ${shortDate(activeDay)}` : 'Últimos 7 dias';
+
+  const kpi1Sub = (() => {
+    if (isInspectingDay) {
+      if (activeMin === 0) return filterSubjectMeta ? `Sem sessões de ${filterSubjectMeta.name} nesse dia` : 'Nenhuma sessão registrada nesse dia';
+      const sessTxt = `${sessionsCountOnDay} ${sessionsCountOnDay === 1 ? 'sessão' : 'sessões'}`;
+      if (!filterSubjectMeta && activeMin >= settings.goalMinutes) return `${sessTxt} · meta cumprida`;
+      return filterSubjectMeta ? `${sessTxt} em ${filterSubjectMeta.name}` : `${sessTxt} nesse dia`;
+    }
+    if (filterSubjectMeta) {
+      return activeMin
+        ? `${sessionsCountOnDay} ${sessionsCountOnDay === 1 ? 'sessão' : 'sessões'} de ${filterSubjectMeta.name} hoje`
+        : `Sem sessões de ${filterSubjectMeta.name} hoje`;
+    }
+    if (streak > 1) return <span className="streak"><Flame />{streak} dias seguidos estudando</span>;
+    if (activeMin >= settings.goalMinutes) return 'Meta do dia cumprida';
+    if (activeMin) return 'Bom começo';
+    return 'Inicie um foco para registrar o dia';
+  })();
+
+  const dayActivitySummary = useMemo(() => {
+    const parts: string[] = [];
+    if (dayActivity.tasksDone > 0) parts.push(`${dayActivity.tasksDone} ${dayActivity.tasksDone === 1 ? 'tarefa' : 'tarefas'}`);
+    if (dayActivity.qTotal > 0) parts.push(`${dayActivity.qTotal} ${dayActivity.qTotal === 1 ? 'questão' : 'questões'} (${pct(dayActivity.qCorrect, dayActivity.qTotal)}%)`);
+    if (parts.length) return parts.join(' · ');
+    return `Edital geral: ${subjectsPct}% (${doneTopics}/${allTopics.length})`;
+  }, [dayActivity, subjectsPct, doneTopics, allTopics.length]);
+
+  const toggleDay = (d: string) => setSelectedDay((cur) => (cur === d ? null : d));
+  const toggleSubjectFilter = (id: string) => setFilterSubject((cur) => (cur === id ? null : id));
+
+  const subjectLabelFor = (id?: string) => {
+    if (!id) return { name: 'Sem matéria', style: { '--ink': 'var(--text-3)' } as CSSProperties };
+    if (id === ANKI_SUBJECT_ID) return { name: 'Anki', style: inkVar('azul') };
+    const s = subjects.find((x) => x.id === id);
+    return s ? { name: s.name, style: inkVar(s.ink) } : { name: 'Matéria removida', style: { '--ink': 'var(--text-3)' } as CSSProperties };
+  };
 
   return (
     <div className="page">
@@ -67,46 +255,189 @@ export default function Dashboard() {
         )}
       </section>
 
-      <section className="kpis" aria-label="Resumo">
+      <section className={`kpis${isInspectingDay || filterSubject ? ' filtered' : ''}`} aria-label="Resumo">
         <div className="kpi">
-          <div className="k-label">Estudado hoje</div>
-          <div className="k-value num"><span style={{ color: studyColor }}>{fmtMinutes(todayMin)}</span><small>de {fmtMinutes(settings.goalMinutes)}</small></div>
-          <div className="goal"><i style={{ width: `${Math.min(100, pct(todayMin, settings.goalMinutes))}%`, background: studyColor }} /></div>
-          <div className="k-sub">{streak > 1 ? <span className="streak"><Flame />{streak} dias seguidos estudando</span> : todayMin >= settings.goalMinutes ? 'Meta do dia cumprida' : todayMin ? 'Bom começo' : 'Inicie um foco para registrar o dia'}</div>
+          <div className="k-label">
+            <span>{kpi1Title}</span>
+            {filterSubjectMeta && <span className="k-tag"> · {filterSubjectMeta.name}</span>}
+          </div>
+          <div className="k-value num">
+            <span style={{ color: studyColor }}>{fmtMinutes(activeMin)}</span>
+            {!filterSubjectMeta && <small>de {fmtMinutes(settings.goalMinutes)}</small>}
+          </div>
+          {!filterSubjectMeta && (
+            <div className="goal"><i style={{ width: `${Math.min(100, pct(activeMin, settings.goalMinutes))}%`, background: studyColor }} /></div>
+          )}
+          <div className="k-sub">{kpi1Sub}</div>
         </div>
         <div className="kpi">
-          <div className="k-label">Últimos 7 dias</div>
+          <div className="k-label">
+            <span>{kpi2Title}</span>
+            {filterSubjectMeta && <span className="k-tag"> · {filterSubjectMeta.name}</span>}
+          </div>
           <div className="k-value num" style={{ color: weekColor }}>{fmtMinutes(week)}</div>
           <div className="k-sub">{lastWeek ? `${week >= lastWeek ? '+' : '−'}${Math.abs(pct(week - lastWeek, lastWeek))}% sobre a semana anterior` : 'Sem semana anterior'}</div>
         </div>
         <div className="kpi">
-          <div className="k-label">Edital</div>
-          <div className="k-value num" style={{ color: matColor }}>{subjectsPct}<small style={{ color: 'inherit' }}>%</small></div>
-          <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
+          {isInspectingDay ? (
+            <>
+              <div className="k-label">Concluídos em {activeDayLabel}</div>
+              <div className="k-value num" style={{ color: dayActivity.topicsDone > 0 ? 'var(--go)' : 'var(--text-2)' }}>
+                {dayActivity.topicsDone}
+                <small>{dayActivity.topicsDone === 1 ? 'tópico' : 'tópicos'}</small>
+              </div>
+              <div className="k-sub">{dayActivitySummary}</div>
+            </>
+          ) : (
+            <>
+              <div className="k-label">Edital</div>
+              <div className="k-value num" style={{ color: matColor }}>{subjectsPct}<small style={{ color: 'inherit' }}>%</small></div>
+              <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
+            </>
+          )}
         </div>
       </section>
 
       <section className="grid-2">
         <div>
-          <div className="sec-row"><h2 className="sec">Tempo de estudo</h2><span className="aside">últimos 14 dias, linha na meta diária</span></div>
-          <BarChart days={days} byDay={byDay} goal={settings.goalMinutes} />
+          <div className="sec-row dash-chart-head">
+            <h2 className="sec">Tempo de estudo</h2>
+            <div className="dash-chart-tools">
+              <div className="seg sm" role="group" aria-label="Período do gráfico">
+                {([14, 30, 90] as const).map((r) => (
+                  <button key={r} aria-pressed={rangeDays === r} onClick={() => changeRange(r)}>{r}d</button>
+                ))}
+              </div>
+              <button
+                className="dash-add-sess"
+                onClick={() => setSessionModal({ date: isInspectingDay ? activeDay : today })}
+                title="Registrar sessão de estudo manual"
+              >
+                <Plus size={13} />Registrar
+              </button>
+            </div>
+          </div>
+          {(isInspectingDay || filterSubject) && (
+            <div className="dash-filter-row">
+              <button
+                className="dash-reset"
+                onClick={() => { setSelectedDay(null); setFilterSubject(null); }}
+                title="Voltar para a visão geral (Esc)"
+              >
+                <RotateCcw size={12} />
+                {isInspectingDay && filterSubjectMeta
+                  ? `${relDay(activeDay)} · ${filterSubjectMeta.name} — limpar`
+                  : isInspectingDay
+                    ? `${relDay(activeDay)} — voltar para hoje`
+                    : `${filterSubjectMeta?.name} — todas`}
+              </button>
+            </div>
+          )}
+          <BarChart
+            days={days}
+            byDay={byDay}
+            goal={filterSubjectMeta ? undefined : settings.goalMinutes}
+            selectedDay={isInspectingDay ? activeDay : null}
+            onSelectDay={toggleDay}
+            accentColor={filterSubjectMeta?.color}
+          />
         </div>
         <div>
-          <div className="sec-row"><h2 className="sec">Por matéria</h2><span className="aside">7 dias</span></div>
+          <div className="sec-row">
+            <h2 className="sec">Por matéria</h2>
+            <span className="aside">{isInspectingDay ? relDay(activeDay) : `${rangeDays === 14 ? 7 : rangeDays} dias`}</span>
+          </div>
           {splitTotal ? (
             <>
               <div className="split">
-                {splitItems.map((it) => <i key={it.id} style={{ ...it.style, flexGrow: it.minutes }} title={it.name} />)}
-                {perSubject._ ? <i style={{ background: 'var(--text-3)', flexGrow: perSubject._ }} title="Sem matéria" /> : null}
+                {splitItems.map((it) => {
+                  const isSel = filterSubject === it.id;
+                  const dimmed = Boolean(filterSubject && !isSel);
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      className={`split-seg${isSel ? ' on' : ''}${dimmed ? ' dim' : ''}`}
+                      style={{ ...it.style, flexGrow: it.minutes }}
+                      title={`${it.name}: ${fmtMinutes(it.minutes)} (${pct(it.minutes, splitTotal)}%) — clique para filtrar`}
+                      aria-pressed={isSel}
+                      onClick={() => toggleSubjectFilter(it.id)}
+                    />
+                  );
+                })}
               </div>
               <div className="legend">
-                {splitItems.map((it) => (
-                  <div key={it.id}><i className="dot" style={it.style} /><span>{it.name}</span><b className="num">{fmtMinutes(it.minutes)}</b></div>
-                ))}
-                {perSubject._ ? <div><i className="dot" style={{ background: 'var(--text-3)' }} /><span>Sem matéria</span><b className="num">{fmtMinutes(perSubject._)}</b></div> : null}
+                {splitItems.map((it) => {
+                  const isSel = filterSubject === it.id;
+                  const dimmed = Boolean(filterSubject && !isSel);
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      className={`legend-btn${isSel ? ' on' : ''}${dimmed ? ' dim' : ''}`}
+                      aria-pressed={isSel}
+                      onClick={() => toggleSubjectFilter(it.id)}
+                      title={`Filtrar gráfico por ${it.name}`}
+                    >
+                      <i className="dot" style={it.style} />
+                      <span>{it.name}</span>
+                      <b className="num">
+                        {fmtMinutes(it.minutes)}
+                        {isInspectingDay && <small className="leg-pct"> {pct(it.minutes, splitTotal)}%</small>}
+                      </b>
+                    </button>
+                  );
+                })}
               </div>
             </>
-          ) : <p className="faint" style={{ margin: 0 }}>Escolha a matéria no pomodoro e o tempo aparece aqui.</p>}
+          ) : (
+            <p className="faint" style={{ margin: 0 }}>
+              {isInspectingDay
+                ? `Nenhuma sessão registrada em ${activeDayLabel}.`
+                : 'Escolha a matéria no pomodoro ou clique em Registrar para somar o tempo.'}
+            </p>
+          )}
+
+          {isInspectingDay && (
+            <div className="day-sessions">
+              <div className="sec-row" style={{ marginBottom: 8 }}>
+                <span className="day-sess-title">Sessões em {activeDayLabel}</span>
+                <button
+                  className="link"
+                  onClick={() => setSessionModal({ date: activeDay })}
+                >
+                  Adicionar sessão
+                </button>
+              </div>
+              {sessionsOnActiveDay.length > 0 ? (
+                <div className="day-sess-list">
+                  {sessionsOnActiveDay.map((sess) => {
+                    const meta = subjectLabelFor(sess.subjectId);
+                    const hour = new Date(sess.start).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                    return (
+                      <button
+                        key={sess.id}
+                        type="button"
+                        className="day-sess-item"
+                        onClick={() => setSessionModal({ session: sess })}
+                        title="Clique para editar ou excluir esta sessão"
+                      >
+                        <i className="dot" style={meta.style} />
+                        <span className="n">{meta.name}</span>
+                        <span className="t num">{hour}</span>
+                        <b className="m num">{fmtMinutes(sess.minutes)}</b>
+                        <Pencil size={12} className="ed" />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="faint" style={{ margin: 0, fontSize: 12.5 }}>
+                  Sem sessões registradas nesse dia.
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -118,10 +449,17 @@ export default function Dashboard() {
               {subjects.map((s) => {
                 const st = subjectStats(s);
                 const p = Math.round(st.progress * 100);
+                const dayMin = isInspectingDay ? (perSubject[s.id] || 0) : 0;
+                const dayTops = isInspectingDay ? (dayActivity.topicsBySubject[s.id] || 0) : 0;
+                const highlighted = isInspectingDay && (dayMin > 0 || dayTops > 0);
                 return (
-                  <button key={s.id} className="subj-row" onClick={() => { selectSubject(s.id); go('edital'); }}>
+                  <button key={s.id} className={`subj-row${highlighted ? ' day-hit' : ''}`} onClick={() => { selectSubject(s.id); go('edital'); }}>
                     <span className="name"><Mark ink={s.ink} progress={st.progress}>{s.name}</Mark></span>
-                    <span className="meta num">{st.done}/{st.total} tópicos</span>
+                    <span className="meta num">
+                      {highlighted
+                        ? [dayMin ? fmtMinutes(dayMin) : '', dayTops ? `+${dayTops} ${dayTops === 1 ? 'tópico' : 'tópicos'}` : ''].filter(Boolean).join(' · ')
+                        : `${st.done}/${st.total} tópicos`}
+                    </span>
                     <span className="p num" style={{ color: subjectPctColor(p) }}>{p}%</span>
                   </button>
                 );
@@ -130,10 +468,13 @@ export default function Dashboard() {
           ) : <p className="faint">Adicione as matérias do seu edital para acompanhar o progresso.</p>}
         </div>
         <div>
-          <div className="sec-row"><h2 className="sec">Próximas tarefas</h2><button className="link" onClick={() => toggleTasks(true)}>Ver todas</button></div>
-          {open.length ? (
+          <div className="sec-row">
+            <h2 className="sec">{isInspectingDay && activeDay !== today ? `Tarefas em ${activeDayLabel}` : 'Próximas tarefas'}</h2>
+            <button className="link" onClick={() => toggleTasks(true)}>Ver todas</button>
+          </div>
+          {displayedTasks.length ? (
             <div className="task-mini">
-              {open.map((t) => {
+              {displayedTasks.map((t) => {
                 const s = subjects.find((x) => x.id === t.subjectId);
                 const late = !t.done && t.due && t.due < today;
                 return (
@@ -145,13 +486,19 @@ export default function Dashboard() {
                 );
               })}
             </div>
-          ) : <p className="faint">Nada pendente. Crie tarefas para organizar a semana.</p>}
+          ) : (
+            <p className="faint">
+              {isInspectingDay && activeDay !== today
+                ? `Nenhuma tarefa concluída ou agendada para ${activeDayLabel}.`
+                : 'Nada pendente. Crie tarefas para organizar a semana.'}
+            </p>
+          )}
         </div>
       </section>
 
       {dock.length > 0 && (
         <section>
-          <div className="sec-row"><h2 className="sec">Atalhos</h2><button className="link" onClick={() => go('atalhos')}>Gerenciar atalhos</button></div>
+          <div className="sec-row"><h2 className="sec">Atalhos</h2><button className="link" onClick={openShortcuts}>Gerenciar atalhos</button></div>
           <div className="dock">
             {dock.map((s) => (
               <button key={s.id} onClick={() => openShortcut(s)} title={`Abrir ${s.name}`}>
@@ -161,20 +508,52 @@ export default function Dashboard() {
           </div>
         </section>
       )}
+
+      {sessionModal && (
+        <SessionModal
+          session={sessionModal.session}
+          defaultDate={sessionModal.date}
+          defaultSubjectId={filterSubject && filterSubject !== NO_SUBJECT_ID ? filterSubject : undefined}
+          onClose={() => setSessionModal(null)}
+        />
+      )}
     </div>
   );
 }
 
-function BarChart({ days, byDay, goal, fmt = fmtMinutes, label = 'Minutos estudados por dia' }: { days: string[]; byDay: Record<string, number>; goal?: number; fmt?: (n: number) => string; label?: string }) {
+function BarChart({
+  days,
+  byDay,
+  goal,
+  selectedDay,
+  onSelectDay,
+  accentColor,
+  fmt = fmtMinutes,
+  label = 'Minutos estudados por dia',
+}: {
+  days: string[];
+  byDay: Record<string, number>;
+  goal?: number;
+  selectedDay: string | null;
+  onSelectDay: (day: string) => void;
+  accentColor?: string;
+  fmt?: (n: number) => string;
+  label?: string;
+}) {
   const [hover, setHover] = useState<number | null>(null);
-  const W = 640, H = 200, padB = 26, gap = 10;
-  const max = Math.max(goal ? goal * 1.15 : 0, ...days.map((d) => byDay[d] || 0), goal ? 60 : 10) * (goal ? 1 : 1.08);
-  const bw = (W - gap * (days.length - 1)) / days.length;
-  const y = (v: number) => (H - padB) - (v / max) * (H - padB - 8);
+  const count = days.length;
+  const W = 640, H = 200, padB = 26;
+  const gap = count <= 14 ? 10 : count <= 30 ? 4 : 1.5;
+  const max = Math.max(goal ? goal * 1.15 : 0, ...days.map((d) => byDay[d] || 0), goal ? 60 : 30) * (goal ? 1 : 1.12);
+  const bw = Math.max(2, (W - gap * (count - 1)) / count);
+  const rx = count <= 14 ? 3 : count <= 30 ? 2 : 1;
+  const y = (v: number) => (H - padB) - (v / max) * (H - padB - 10);
   const today = todayKey();
+  const labelEvery = count <= 14 ? 2 : count <= 30 ? 5 : 15;
+
   return (
     <div className="chart" onMouseLeave={() => setHover(null)}>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="group" aria-label={label}>
         {goal ? <line x1={0} x2={W} y1={y(goal)} y2={y(goal)} stroke="var(--amber)" strokeOpacity="0.65" strokeDasharray="2 4" /> : null}
         <line x1={0} x2={W} y1={H - padB} y2={H - padB} stroke="var(--line-2)" />
         {days.map((d, i) => {
@@ -182,21 +561,105 @@ function BarChart({ days, byDay, goal, fmt = fmtMinutes, label = 'Minutos estuda
           const x = i * (bw + gap);
           const h = Math.max(v ? 3 : 0, H - padB - y(v));
           const isToday = d === today;
-          const barColor = todayStudyColor(v);
-          const fill = hover === i || isToday ? barColor : `color-mix(in srgb, ${barColor} 82%, transparent)`;
+          const isSelected = selectedDay === d;
+          const isHovered = hover === i;
+          const dimmed = Boolean(selectedDay && !isSelected && !isHovered);
+          const barColor = accentColor || todayStudyColor(v);
+          const fill = isSelected || isHovered || (!selectedDay && isToday)
+            ? barColor
+            : dimmed
+              ? `color-mix(in srgb, ${barColor} 38%, transparent)`
+              : `color-mix(in srgb, ${barColor} 82%, transparent)`;
+          const zeroColor = accentColor || 'var(--red)';
+          const zeroFill = isSelected || isHovered || (!selectedDay && isToday)
+            ? zeroColor
+            : dimmed
+              ? `color-mix(in srgb, ${zeroColor} 25%, transparent)`
+              : `color-mix(in srgb, ${zeroColor} 55%, transparent)`;
+
+          let axisLabel = '';
+          if (isSelected) {
+            axisLabel = isToday ? 'hoje' : shortDate(d);
+          } else if (isToday) {
+            axisLabel = 'hoje';
+          } else if (count <= 14) {
+            axisLabel = i % 2 === 1 ? weekdayShort(d) : '';
+          } else if (i === 0 || (count - 1 - i) % labelEvery === 0) {
+            // evita colidir com "hoje" ou rótulo selecionado muito perto
+            const selIdx = selectedDay ? days.indexOf(selectedDay) : -1;
+            const nearToday = count - 1 - i < Math.max(2, Math.floor(labelEvery / 2));
+            const nearSel = selIdx >= 0 && Math.abs(selIdx - i) < Math.max(2, Math.floor(labelEvery / 2));
+            if (!nearToday && !nearSel) axisLabel = shortDate(d);
+          }
+
           return (
-            <g key={d} onMouseEnter={() => setHover(i)}>
+            <g
+              key={d}
+              className={`chart-col${isSelected ? ' selected' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-pressed={isSelected}
+              aria-label={`${relDay(d)}: ${fmt(v)}`}
+              onMouseEnter={() => setHover(i)}
+              onFocus={() => setHover(i)}
+              onBlur={() => setHover((cur) => (cur === i ? null : cur))}
+              onClick={() => onSelectDay(d)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectDay(d);
+                }
+              }}
+            >
+              {isSelected && (
+                <rect
+                  x={x - Math.min(3, gap / 2 + 1)}
+                  y={2}
+                  width={bw + Math.min(6, gap + 2)}
+                  height={H - padB - 2}
+                  rx={4}
+                  fill="var(--raise-2)"
+                />
+              )}
               <rect x={x - gap / 2} y={0} width={bw + gap} height={H} fill="transparent" />
-              {v === 0 && <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill={hover === i || isToday ? 'var(--red)' : 'color-mix(in srgb, var(--red) 55%, transparent)'} />}
-              <rect x={x} y={H - padB - h} width={bw} height={h} rx={3} fill={fill} style={{ transition: 'fill .15s' }} />
-              <text x={x + bw / 2} y={H - 6} textAnchor="middle" fontSize="11" fill={isToday ? barColor : 'var(--text-3)'} fontWeight={isToday ? '600' : '400'} fontFamily="Geist">
-                {isToday ? 'hoje' : i % 2 === 1 ? weekdayShort(d) : ''}
-              </text>
+              {v === 0 && (
+                <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill={zeroFill} style={{ transition: 'fill .18s' }} />
+              )}
+              <rect
+                x={x}
+                y={H - padB - h}
+                width={bw}
+                height={h}
+                rx={rx}
+                fill={fill}
+                style={{ transition: 'fill .18s, height .24s var(--ease), y .24s var(--ease)' }}
+              />
+              {isSelected && (
+                <circle
+                  cx={x + bw / 2}
+                  cy={Math.max(6, (v > 0 ? H - padB - h : H - padB - 2) - 7)}
+                  r={count > 30 ? 2 : 2.5}
+                  fill={v > 0 ? barColor : zeroColor}
+                />
+              )}
+              {axisLabel && (
+                <text
+                  x={Math.max(20, Math.min(W - 20, x + bw / 2))}
+                  y={H - 6}
+                  textAnchor="middle"
+                  fontSize="11"
+                  fill={isSelected ? (v > 0 ? barColor : 'var(--white)') : isToday && !selectedDay ? barColor : 'var(--text-3)'}
+                  fontWeight={isSelected || (isToday && !selectedDay) ? '600' : '400'}
+                  fontFamily="Geist"
+                >
+                  {axisLabel}
+                </text>
+              )}
             </g>
           );
         })}
       </svg>
-      {hover !== null && (
+      {hover !== null && days[hover] && (
         <div className="tip num" style={{ left: `${((hover * (bw + gap) + bw / 2) / W) * 100}%`, top: `${(y(byDay[days[hover]] || 0) / H) * 100}%` }}>
           {relDay(days[hover])}: {fmt(byDay[days[hover]] || 0)}
         </div>

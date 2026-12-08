@@ -158,6 +158,7 @@ Responda APENAS com um bloco JSON válido (sem texto antes ou depois) seguindo e
 export default function Questions() {
   const questions = useStore((s) => s.data.questions) || [];
   const subjects = useStore((s) => s.data.subjects);
+  const questionJump = useStore((s) => s.questionJump);
   const { addQuestions, answerQuestion, updateQuestion, removeQuestion, resetQuestionAttempts, notify } = useStore.getState();
 
   const [genOpen, setGenOpen] = useState(false);
@@ -236,10 +237,68 @@ export default function Questions() {
   }, [questions, statusFilter, subjectFilter, bancaFilter, aiFilter, q]);
 
   useEffect(() => {
+    if (!questionJump) return;
+    const targetIdx = questions.findIndex((x) => x.id === questionJump.id);
+    if (targetIdx < 0) return;
+    setStatusFilter('all');
+    setSubjectFilter('all');
+    setBancaFilter('all');
+    setAiFilter('all');
+    setQ('');
+    setViewMode('caderno');
+    setActiveIndex(targetIdx);
+  }, [questionJump, questions]);
+
+  useEffect(() => {
+    const hasFilter = statusFilter !== 'all' || subjectFilter !== 'all' || bancaFilter !== 'all' || aiFilter !== 'all' || Boolean(q);
+    if (!hasFilter) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || genOpen || document.querySelector('.overlay')) return;
+      const target = e.target as HTMLElement | null;
+      if (target && /INPUT|TEXTAREA|SELECT/.test(target.tagName)) return;
+      setStatusFilter('all');
+      setSubjectFilter('all');
+      setBancaFilter('all');
+      setAiFilter('all');
+      setQ('');
+      setActiveIndex(0);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [statusFilter, subjectFilter, bancaFilter, aiFilter, q, genOpen]);
+
+  useEffect(() => {
     if (activeIndex >= filtered.length) {
       setActiveIndex(Math.max(0, filtered.length - 1));
     }
   }, [filtered.length, activeIndex]);
+
+  const subjectBreakdown = useMemo(() => {
+    const map = new Map<string, { key: string; name: string; ink?: typeof subjects[number]['ink']; total: number; resolved: number; hits: number; attempts: number }>();
+    for (const item of questions) {
+      const subj = item.subjectId ? subjects.find((s) => s.id === item.subjectId) : undefined;
+      const key = subj ? subj.id : item.customSubject ? `custom:${item.customSubject}` : '';
+      if (!key) continue;
+      const cur = map.get(key) || {
+        key,
+        name: subj ? subj.name : item.customSubject!,
+        ink: subj?.ink,
+        total: 0,
+        resolved: 0,
+        hits: 0,
+        attempts: 0,
+      };
+      cur.total++;
+      const atts = item.attempts || [];
+      if (atts.length > 0) cur.resolved++;
+      for (const a of atts) {
+        cur.attempts++;
+        if (a.correct) cur.hits++;
+      }
+      map.set(key, cur);
+    }
+    return [...map.values()].sort((a, b) => b.total - a.total);
+  }, [questions, subjects]);
 
   const customSubjectsList = useMemo(() => {
     const s = new Set<string>();
@@ -355,6 +414,49 @@ export default function Questions() {
         </Empty>
       ) : (
         <div className="q-workspace">
+          {subjectBreakdown.length > 1 && (
+            <section className="q-subj-strip" aria-label="Desempenho por matéria">
+              <div className="sec-row" style={{ marginBottom: 8 }}>
+                <span className="q-subj-strip-title">Desempenho por matéria</span>
+                <span className="aside">
+                  {subjectFilter !== 'all' ? 'clique novamente para limpar (Esc)' : 'clique numa matéria para filtrar o caderno'}
+                </span>
+              </div>
+              <div className="q-subj-cards">
+                {subjectBreakdown.map((sb) => {
+                  const rate = sb.attempts > 0 ? pct(sb.hits, sb.attempts) : null;
+                  const on = subjectFilter === sb.key;
+                  const dim = subjectFilter !== 'all' && !on;
+                  return (
+                    <button
+                      key={sb.key}
+                      type="button"
+                      className={`q-subj-card${on ? ' on' : ''}${dim ? ' dim' : ''}`}
+                      aria-pressed={on}
+                      onClick={() => {
+                        setSubjectFilter((cur) => (cur === sb.key ? 'all' : sb.key));
+                        setActiveIndex(0);
+                      }}
+                    >
+                      <div className="q-subj-card-top">
+                        <i className="dot" style={sb.ink ? inkVar(sb.ink) : undefined} />
+                        <span className="q-subj-card-name">{sb.name}</span>
+                        <b className="num" style={{ color: rate !== null ? subjectPctColor(rate) : 'var(--text-3)' }}>
+                          {rate !== null ? `${rate}%` : '—'}
+                        </b>
+                      </div>
+                      <div className="q-subj-bar">
+                        <i style={{ width: `${rate ?? 0}%`, background: rate !== null ? subjectPctColor(rate) : 'var(--line-2)' }} />
+                      </div>
+                      <div className="q-subj-card-sub num">
+                        {sb.resolved}/{sb.total} {sb.total === 1 ? 'questão' : 'questões'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {/* Barra de filtros estilo plataforma de questões */}
           <div className="q-filter-bar">
             <div className="seg q-status-seg" role="group" aria-label="Status das questões">

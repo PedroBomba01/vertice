@@ -2,6 +2,9 @@ import { Download, FolderOpen, Upload } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { defaultSettings, emptyData } from '../lib/demo';
+import { clearAllLocalPrefs } from '../lib/localPrefs';
+import { useWeb } from '../lib/web';
+import { useNews } from '../lib/news';
 import { fmtMinutes } from '../lib/util';
 import type { Settings } from '../lib/types';
 import { Toggle } from '../components/ui';
@@ -21,12 +24,14 @@ function Stepper({ value, onChange, min, max, step = 1, fmt }: { value: number; 
 
 export default function SettingsView() {
   const s = useStore((x) => x.data.settings);
-  const data = useStore((x) => x.data);
   const { updateSettings, replaceData, notify, loadDemo, setSettingsTab } = useStore.getState();
   const tab = useStore((x) => x.settingsTab);
   const set = (p: Partial<Settings>) => updateSettings(p);
 
-  const exportBackup = async () => { if (await bridge.exportBackup(JSON.stringify(data, null, 2))) notify('Backup exportado.'); };
+  const exportBackup = async () => {
+    const currentData = useStore.getState().data;
+    if (await bridge.exportBackup(JSON.stringify(currentData, null, 2))) notify('Backup completo exportado.');
+  };
   const importBackup = async () => {
     const json = await bridge.importBackup();
     if (!json) return;
@@ -34,7 +39,12 @@ export default function SettingsView() {
       const d = JSON.parse(json);
       if (!d || typeof d !== 'object' || !Array.isArray(d.subjects)) throw new Error();
       const merged = { ...emptyData(), ...d, settings: { ...defaultSettings, ...(d.settings || {}) } };
-      if (await ask('Restaurar este backup?', { text: 'Os dados atuais serão substituídos pelos do arquivo.', action: 'Restaurar backup' })) { replaceData(merged); notify('Backup restaurado.'); }
+      if (await ask('Restaurar este backup?', { text: 'Os dados atuais serão substituídos pelos do arquivo.', action: 'Restaurar backup' })) {
+        replaceData(merged);
+        useWeb.getState().reloadFromStorage();
+        useNews.getState().reloadFromStorage();
+        notify('Backup restaurado.');
+      }
     } catch { notify('Esse arquivo não é um backup do Vértice.'); }
   };
 
@@ -93,13 +103,13 @@ export default function SettingsView() {
 
         <section className="set-group">
           <h2 className="sec">Dados</h2>
-          <p>Tudo fica salvo neste computador. O backup exporta um arquivo .zip com seus dados e as imagens dos resumos.</p>
-          <div className="set-row"><div><div className="t">Backup</div><div className="d">Matérias, arquivos, questões, resumos (com imagens), redações, tarefas, atalhos e histórico de estudo.</div></div><div className="c"><button className="btn" onClick={exportBackup}><Download />Exportar</button><button className="btn" onClick={importBackup}><Upload />Importar</button></div></div>
+          <p>Tudo fica salvo neste computador. O backup exporta um arquivo .zip com seus dados, preferências locais (abas, rascunhos, zoom) e imagens dos resumos.</p>
+          <div className="set-row"><div><div className="t">Backup</div><div className="d">Matérias, arquivos, questões, resumos (com imagens), redações, tarefas, atalhos, preferências e histórico de estudo.</div></div><div className="c"><button className="btn" onClick={exportBackup}><Download />Exportar</button><button className="btn" onClick={importBackup}><Upload />Importar</button></div></div>
           {bridge.native && <div className="set-row"><div><div className="t">Pasta dos dados</div></div><div className="c"><button className="btn" onClick={() => bridge.openDataFolder()}><FolderOpen />Abrir pasta</button></div></div>}
           <div className="set-row"><div><div className="t">Dados de exemplo</div><div className="d">Substitui tudo por um edital fictício para explorar.</div></div><div className="c"><button className="btn" onClick={async () => { if (await ask('Carregar dados de exemplo?', { text: 'Suas matérias, arquivos, questões, resumos, redações, tarefas e histórico serão substituídos. Exporte um backup antes se quiser guardar.', action: 'Carregar exemplo' })) loadDemo(); }}>Carregar exemplo</button></div></div>
-          <div className="set-row"><div><div className="t">Apagar tudo</div><div className="d">Remove matérias, arquivos, questões, resumos, redações, tarefas, atalhos e histórico.</div></div><div className="c"><button className="btn danger" onClick={async () => { if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, questões, resumos, redações, tarefas, atalhos e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) { for (const pdf of data.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); } for (const sum of data.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); } for (const tr of data.trash || []) { if (tr.kind === 'pdf' && tr.doc.path) bridge.pdfNotesSet(tr.doc.path, []).catch(() => {}); if (tr.kind === 'summary') bridge.summaryDeleteAssets(tr.summary.id).catch(() => {}); } replaceData({ version: 1, subjects: [], tasks: [], shortcuts: [], sessions: [], stations: [], pdfs: [], openPdfIds: [], editalPdfId: undefined, playlists: [], essays: [], essayThemes: [], questions: [], summaries: [], trash: [], settings: s, seeded: true, welcomed: true }); } }}>Apagar dados</button></div></div>
+          <div className="set-row"><div><div className="t">Apagar tudo</div><div className="d">Remove matérias, arquivos, questões, resumos, redações, tarefas, atalhos, abas, preferências e histórico.</div></div><div className="c"><button className="btn danger" onClick={async () => { if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, questões, resumos, redações, tarefas, atalhos, abas e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) { const cur = useStore.getState().data; for (const pdf of cur.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); } for (const sum of cur.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); } for (const tr of cur.trash || []) { if (tr.kind === 'pdf' && tr.doc.path) bridge.pdfNotesSet(tr.doc.path, []).catch(() => {}); if (tr.kind === 'summary') bridge.summaryDeleteAssets(tr.summary.id).catch(() => {}); } clearAllLocalPrefs(); useWeb.getState().reset(); useNews.getState().reset(); replaceData({ version: 1, subjects: [], tasks: [], shortcuts: [], sessions: [], stations: [], pdfs: [], openPdfIds: [], editalPdfId: undefined, playlists: [], essays: [], essayThemes: [], questions: [], summaries: [], trash: [], settings: s, seeded: true, welcomed: true }); notify('Todos os dados foram apagados.'); } }}>Apagar dados</button></div></div>
         </section>
-        <p className="faint" style={{ fontSize: 12 }}>Rádios: Radio Swiss, France Musique, YourClassical e SomaFM. Atalhos de teclado: Ctrl+1 a Ctrl+8 trocam de seção e Ctrl+vírgula abre os Ajustes. No navegador: Ctrl+T, Ctrl+W, Ctrl+L.</p>
+        <p className="faint" style={{ fontSize: 12 }}>Rádios: Venice Classic, France Musique, FIP Jazz, YourClassical, FluxFM, REYFM, Hunter.FM, MGT Gospel, Teomidia e Radio Swiss. Atalhos: Ctrl+K busca global, Ctrl+1 a Ctrl+8 trocam de seção e Ctrl+vírgula abre os Ajustes. No navegador: Ctrl+T, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab, Ctrl+L.</p>
       </div>
       )}
     </div>

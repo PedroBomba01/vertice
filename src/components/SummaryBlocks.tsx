@@ -29,7 +29,9 @@ import type { SummaryAssetFile } from '../lib/bridge';
 import type { SummaryHighlight } from '../lib/types';
 import {
   applyHighlightsToSegments,
+  detectGabaritoTone,
   detectHiddenQuestionAnswers,
+  hasMultipleChoiceAlternatives,
   htmlToInlineMarkdown,
   renderInlineMarkdown,
   renderSummaryMarkdown,
@@ -925,9 +927,10 @@ export default function SummaryBlockEditor({
       const open = Boolean(expandedQa[block.id]);
       const editingQ = isEditingThis && activeEdit.subKey === 'q';
       const editingA = isEditingThis && activeEdit.subKey === 'a';
+      const wrong = detectGabaritoTone(block.answer, hasMultipleChoiceAlternatives(block.question)) === 'wrong';
       return (
         <div
-          className={`sum-qa-card${open ? ' open' : ''}`}
+          className={`sum-qa-card${open ? ' open' : ''}${wrong ? ' is-wrong' : ''}`}
           onClick={(e) => handleQaCardClick(e, block.id)}
         >
           <div className="sum-qa-head">
@@ -1113,10 +1116,15 @@ export default function SummaryBlockEditor({
                 );
               }
 
+              const isMc =
+                children.length >= 2 ||
+                hasMultipleChoiceAlternatives([root.text, ...children.map((c) => c.item.text)].join('\n'));
+              const wrong = detectGabaritoTone(ans, isMc) === 'wrong';
+
               return (
                 <div
                   key={root.id}
-                  className={`sum-qa-card${open ? ' open' : ''}`}
+                  className={`sum-qa-card${open ? ' open' : ''}${wrong ? ' is-wrong' : ''}`}
                   onClick={(e) => handleQaCardClick(e, rootKey)}
                 >
                   <div className="sum-qa-body">
@@ -1509,9 +1517,17 @@ export default function SummaryBlockEditor({
                   const members = foldedGroup.memberBlockIds
                     .map((mid) => blockById.get(mid))
                     .filter((b): b is SummaryBlock => Boolean(b));
+                  const blockPlain = (b: SummaryBlock) =>
+                    b.type === 'list' ? b.items.map((it) => it.text).join('\n')
+                    : 'text' in b && typeof b.text === 'string' ? b.text
+                    : '';
+                  const isMc =
+                    members.some((m) => m.type === 'list' && m.items.length >= 2) ||
+                    hasMultipleChoiceAlternatives([blockPlain(block), ...members.map(blockPlain)].join('\n'));
+                  const wrong = detectGabaritoTone(foldedGroup.answerMd, isMc) === 'wrong';
                   return (
                     <div
-                      className={`sum-qa-card${open ? ' open' : ''}`}
+                      className={`sum-qa-card${open ? ' open' : ''}${wrong ? ' is-wrong' : ''}`}
                       onClick={(e) => handleQaCardClick(e, block.id)}
                     >
                       <div className="sum-qa-body">

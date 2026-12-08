@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, ExternalLink, FileText, Globe, Maximize2, NotebookText, Plus, RotateCw, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, ExternalLink, FileText, Globe, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, Sparkles, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
@@ -19,13 +19,13 @@ export function openNewTab() {
 }
 
 export default function Browser({ visible }: { visible: boolean }) {
-  const { tabs, active, activate, close, patch, move } = useWeb();
+  const { tabs, active, closedHistory, activate, close, closeOthers, reopenClosed, duplicate, togglePin, cycleTab, patch, move } = useWeb();
   const webPdfId = useStore((s) => s.webPdfId);
   const webSummaryId = useStore((s) => s.webSummaryId);
   const pdfsRaw = useStore((s) => s.data.pdfs);
   const summariesRaw = useStore((s) => s.data.summaries);
   const subjects = useStore((s) => s.data.subjects);
-  const { openWebPdf, openWebSummary, openSummary, addPdfs, go: goView } = useStore.getState();
+  const { openWebPdf, openWebSummary, openSummary, openSummaries, addPdfs } = useStore.getState();
 
   const pdfs = useMemo(() => [...(pdfsRaw || [])].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), [pdfsRaw]);
   const summaries = useMemo(
@@ -61,6 +61,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   const frameOrderRef = useRef<string[]>([]);
   const pdfMenu = useMenu();
   const sumMenu = useMenu();
+  const tabCtxMenu = useMenu();
   const stageCtxMenu = useMenu();
 
   // Mantém a ordem de montagem dos <webview> estável para que arrastar abas nunca recarregue a página
@@ -107,9 +108,23 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
-      if (useStore.getState().view !== 'web' && e.key.toLowerCase() !== 't') return;
-      if (['t', 'w', 'l', 'r'].includes(e.key.toLowerCase())) { e.preventDefault(); handleKey(e.key.toLowerCase()); }
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (e.shiftKey && key === 't') {
+        if (useStore.getState().view === 'web' || useWeb.getState().closedHistory.length > 0) {
+          e.preventDefault();
+          handleKey('shift+t');
+        }
+        return;
+      }
+      if (key === 'tab' && useStore.getState().view === 'web') {
+        e.preventDefault();
+        handleKey(e.shiftKey ? 'shift+tab' : 'tab');
+        return;
+      }
+      if (e.shiftKey) return;
+      if (useStore.getState().view !== 'web' && key !== 't') return;
+      if (['t', 'w', 'l', 'r'].includes(key)) { e.preventDefault(); handleKey(key); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -118,7 +133,15 @@ export default function Browser({ visible }: { visible: boolean }) {
   function handleKey(k: string) {
     const w = useWeb.getState();
     const s = useStore.getState();
-    if (/^[1-9,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
+    if (k === 'k') { s.toggleCommand(); return; }
+    if (/^[1-8,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
+    if (k === 'shift+t') {
+      const id = w.reopenClosed();
+      if (id) s.go('web');
+      return;
+    }
+    if (k === 'tab' && s.view === 'web') { w.cycleTab(1); return; }
+    if (k === 'shift+tab' && s.view === 'web') { w.cycleTab(-1); return; }
     if (k === 't') openNewTab();
     if (k === 'w' && s.view === 'web' && w.active) w.close(w.active);
     if (k === 'l' && s.view === 'web') { addrRef.current?.focus(); addrRef.current?.select(); }
@@ -170,7 +193,7 @@ export default function Browser({ visible }: { visible: boolean }) {
     sumMenu.open(e, [
       ...(webSummary ? [
         { label: `Mover navegador para a ${pdfSide === 'left' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
-        { label: 'Abrir em tela cheia', icon: <Maximize2 />, onClick: () => { openSummary(webSummary.id); goView('resumos'); } },
+        { label: 'Abrir em tela cheia', icon: <Maximize2 />, onClick: () => { openSummary(webSummary.id); openSummaries(); } },
         { label: 'Fechar resumo lateral', icon: <X />, danger: true, onClick: () => openWebSummary(null) },
         'sep' as const,
       ] : []),
@@ -181,8 +204,51 @@ export default function Browser({ visible }: { visible: boolean }) {
             onClick: () => openWebSummary(s.id),
           }))
         : [
-            { label: 'Ir para Resumos', icon: <NotebookText />, onClick: () => goView('resumos') },
+            { label: 'Ir para Resumos', icon: <NotebookText />, onClick: () => openSummaries() },
           ]),
+    ]);
+  };
+
+  const openTabMenu = (e: React.MouseEvent, t: WebTab) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const otherClosable = liveTabs.some((x) => x.id !== t.id && !x.pinned);
+    tabCtxMenu.open(e, [
+      {
+        label: t.pinned ? 'Desafixar aba' : 'Fixar aba',
+        icon: t.pinned ? <PinOff /> : <Pin />,
+        onClick: () => togglePin(t.id),
+      },
+      {
+        label: 'Duplicar aba',
+        icon: <Copy />,
+        onClick: () => duplicate(t.id),
+      },
+      ...(t.current !== NEW ? [{
+        label: 'Recarregar',
+        icon: <RotateCw />,
+        onClick: () => frames.get(t.id)?.reload?.(),
+      }] : []),
+      ...(closedHistory.length > 0 ? [
+        'sep' as const,
+        {
+          label: 'Reabrir aba fechada (Ctrl+Shift+T)',
+          icon: <RotateCcw />,
+          onClick: () => reopenClosed(),
+        },
+      ] : []),
+      'sep' as const,
+      ...(otherClosable ? [{
+        label: 'Fechar outras abas',
+        icon: <X />,
+        onClick: () => closeOthers(t.id),
+      }] : []),
+      {
+        label: 'Fechar aba',
+        icon: <X />,
+        danger: true,
+        onClick: () => close(t.id, true),
+      },
     ]);
   };
 
@@ -304,18 +370,35 @@ export default function Browser({ visible }: { visible: boolean }) {
                 setDragTab(null);
               }}
               onDragEnd={() => setDragTab(null)}
-              className={`web-tab${t.id === active ? ' on' : ''}${t.closing ? ' closing' : ''}${isDragging ? ' tab-dragging' : ''}${isDropTarget ? (dragTab.after ? ' tab-drop-right' : ' tab-drop-left') : ''}`}
+              className={`web-tab${t.pinned ? ' pinned' : ''}${t.id === active ? ' on' : ''}${t.closing ? ' closing' : ''}${isDragging ? ' tab-dragging' : ''}${isDropTarget ? (dragTab.after ? ' tab-drop-right' : ' tab-drop-left') : ''}`}
               onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); close(t.id); } }}
+              onContextMenu={(e) => openTabMenu(e, t)}
               onClick={() => !t.closing && activate(t.id)}
-              title={`${t.title || t.current} — arraste para mover a aba`}
+              title={`${t.title || t.current}${t.pinned ? ' (aba fixada)' : ''} — clique direito para fixar ou gerenciar`}
             >
               {t.loading ? <span className="spin" /> : t.favicon ? <img src={t.favicon} alt="" draggable={false} onError={(e) => ((e.target as HTMLImageElement).style.visibility = 'hidden')} /> : <Globe size={14} />}
-              <span className="tl">{t.current === NEW ? 'Nova aba' : t.title || hostOf(t.current)}</span>
-              <button className="x" onClick={(e) => { e.stopPropagation(); close(t.id); }} aria-label="Fechar aba"><X size={12} /></button>
+              {t.pinned ? (
+                <Pin size={10} className="pin-mark" aria-label="Fixada" />
+              ) : (
+                <>
+                  <span className="tl">{t.current === NEW ? 'Nova aba' : t.title || hostOf(t.current)}</span>
+                  <button className="x" onClick={(e) => { e.stopPropagation(); close(t.id); }} aria-label="Fechar aba"><X size={12} /></button>
+                </>
+              )}
             </div>
           );
         })}
         <button className="web-new" onClick={openNewTab} aria-label="Nova aba" title="Nova aba (Ctrl+T)"><Plus size={15} /></button>
+        {closedHistory.length > 0 && (
+          <button
+            className="web-new web-reopen"
+            onClick={() => reopenClosed()}
+            aria-label="Reabrir última aba fechada"
+            title="Reabrir última aba fechada (Ctrl+Shift+T)"
+          >
+            <RotateCcw size={13} />
+          </button>
+        )}
       </div>
 
       <div className="web-bar">
@@ -412,6 +495,7 @@ export default function Browser({ visible }: { visible: boolean }) {
       </div>
       {pdfMenu.node}
       {sumMenu.node}
+      {tabCtxMenu.node}
       {stageCtxMenu.node}
     </div>
   );
@@ -451,8 +535,7 @@ function Frame({ tab, active }: { tab: WebTab; active: boolean }) {
       </div>
     );
   }
-  // @ts-expect-error webview é um elemento do Electron
-  return <webview ref={ref} className={`web-frame${active ? ' on' : ''}`} src={tab.url} partition="persist:vertice-web" allowpopups="true" />;
+  return <webview ref={ref} className={`web-frame${active ? ' on' : ''}`} src={tab.url} partition="persist:vertice-web" allowpopups />;
 }
 
 function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: string) => void }) {
@@ -473,7 +556,9 @@ function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: st
           ))}
         </div>
       )}
-      <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>Ctrl+T nova aba, Ctrl+W fecha, Ctrl+L vai para o endereço. Arraste as abas para mudar a ordem.</p>
+      <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>
+        Ctrl+T nova aba, Ctrl+W fecha, Ctrl+Shift+T reabre fechada, Ctrl+Tab alterna, Ctrl+L endereço. Clique direito numa aba para fixar.
+      </p>
     </div>
   );
 }

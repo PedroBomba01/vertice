@@ -44,16 +44,6 @@ export function slugifyFileName(s: string): string {
   return clean || 'resumo';
 }
 
-export function normalizeLawDate(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const s = raw.trim().replace(/^["']|["']$/g, '');
-  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
-  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
-  const br = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
-  if (br) return `${br[3]}-${br[2].padStart(2, '0')}-${br[1].padStart(2, '0')}`;
-  return undefined;
-}
-
 export interface ParsedFrontmatter {
   hasFrontmatter: boolean;
   title?: string;
@@ -61,7 +51,6 @@ export interface ParsedFrontmatter {
   topicNames: string[];
   source?: SummarySource;
   sourceLabel?: string;
-  updatedLawAt?: string;
   body: string;
 }
 
@@ -166,7 +155,6 @@ export function parseSummaryFrontmatter(raw: string): ParsedFrontmatter {
     ? parseListValue(topicsRaw)
     : (listFields.topicos ?? listFields.topics ?? listFields.assuntos ?? []);
   const sourceRaw = fields.fonte ?? fields.source;
-  const updatedRaw = fields.atualizado_em ?? fields.atualizado ?? fields.updated_law_at ?? fields.atualizado_ate;
 
   const parsedSource = sourceRaw ? parseSourceFromHeader(sourceRaw) : undefined;
 
@@ -177,7 +165,6 @@ export function parseSummaryFrontmatter(raw: string): ParsedFrontmatter {
     topicNames: topicsArr,
     source: parsedSource?.source,
     sourceLabel: parsedSource?.sourceLabel,
-    updatedLawAt: normalizeLawDate(updatedRaw),
     body,
   };
 }
@@ -1129,6 +1116,65 @@ export function detectHiddenQuestionAnswers(blocks: SummaryBlock[]): HiddenAnswe
     groupedMemberIds,
     hiddenBlockIds,
   };
+}
+
+/** Verifica se o texto da pergunta contém alternativas de múltipla escolha (ex.: a), b), c), d), e)). */
+export function hasMultipleChoiceAlternatives(text: string): boolean {
+  const lines = String(text || '').split(/\r?\n/);
+  const letters = new Set<string>();
+  for (const raw of lines) {
+    const clean = raw
+      .replace(/^\s*(?:[-*+]\s+)?(?:\*{1,2}|_{1,2})?/, '')
+      .trim();
+    const m = /^(?:\(([a-e])\)|([a-e])[).:-])\s+\S/i.exec(clean);
+    if (m) letters.add((m[1] || m[2]).toLowerCase());
+  }
+  return letters.size >= 2;
+}
+
+/**
+ * Classifica o gabarito de uma questão nos Resumos como 'wrong' (Errado/Incorreto/Falso)
+ * ou 'correct' (Certo/Correto/Verdadeiro ou alternativa de múltipla escolha).
+ */
+export function detectGabaritoTone(answerMd: string, isMultipleChoice = false): 'correct' | 'wrong' {
+  const raw = String(answerMd || '').trim();
+  if (!raw) return 'correct';
+
+  // Sinais explícitos por símbolo no início
+  if (/^\s*(?:❌|✗|✘|🔴)/.test(raw)) return 'wrong';
+  if (/^\s*(?:✅|✔|🟢)/.test(raw)) return 'correct';
+
+  // Remove formatação markdown e prefixo opcional "Gabarito:" / "Resposta:"
+  let plain = raw
+    .replace(/[*_`~]/g, '')
+    .replace(/^[\s>•\-–—]+/, '')
+    .trim();
+  plain = plain.replace(/^(?:gabarito(?:\s+comentado)?|resposta(?:\s+comentada)?)\s*[:\-–—]\s*/i, '').trim();
+
+  const folded = plain
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  // Palavras explícitas de errado/falso/incorreto
+  if (/^(?:errad[oa]|incorret[oa]|fals[oa]|nao\s+procede|(?:afirmativa|item|assertiva|proposicao|questao)\s+(?:errad[oa]|incorret[oa]|fals[oa]))\b/.test(folded)) {
+    return 'wrong';
+  }
+  // Palavras explícitas de certo/correto/verdadeiro
+  if (/^(?:cert[oa]|corret[oa]|verdadeir[oa]|(?:afirmativa|item|assertiva|proposicao|questao)\s+(?:cert[oa]|corret[oa]|verdadeir[oa]))\b/.test(folded)) {
+    return 'correct';
+  }
+
+  // Abreviações de Verdadeiro/Falso (V / F) nunca são alternativas A-E
+  if (/^(?:\(\s*f\s*\)|\[\s*f\s*\]|f(?:\s*[.):\-–—]|$))/.test(folded)) return 'wrong';
+  if (/^(?:\(\s*v\s*\)|\[\s*v\s*\]|v(?:\s*[.):\-–—]|$))/.test(folded)) return 'correct';
+
+  // Abreviação "E." / "(E)" / "E -" / "E:" / "E" em questões de Certo/Errado (não múltipla escolha)
+  if (!isMultipleChoice && /^(?:\(\s*e\s*\)|\[\s*e\s*\]|e(?:\s*[.):\-–—]|$))/.test(folded)) {
+    return 'wrong';
+  }
+
+  return 'correct';
 }
 
 export function buildTocFromBlocks(

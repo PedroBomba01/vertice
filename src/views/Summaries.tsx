@@ -62,7 +62,7 @@ import {
 import SummaryBlockEditor, { type SummaryTool } from '../components/SummaryBlocks';
 import { Empty, Mark, Modal, inkVar, useMenu, type MenuItem } from '../components/ui';
 import { ask } from '../lib/confirm';
-import { uid } from '../lib/util';
+import { googleSearchUrl, uid } from '../lib/util';
 
 const FONT_STORAGE_KEY = 'vertice-summary-font';
 const MIN_FONT = 13;
@@ -75,10 +75,6 @@ function readSavedFont(): number {
     if (Number.isFinite(v) && v >= MIN_FONT && v <= MAX_FONT) return v;
   } catch {}
   return DEFAULT_FONT;
-}
-
-function googleSearchUrl(text: string): string {
-  return 'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
 }
 
 function insertImageMarkdown(current: string, assets: SummaryAssetFile[]): string {
@@ -766,7 +762,7 @@ export function SummaryReader({
   onCloseSplit?: () => void;
 }) {
   const summaryJump = useStore((s) => s.summaryJump);
-  const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, notify } = useStore.getState();
+  const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, openSummaries, notify } = useStore.getState();
 
   const [assets, setAssets] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);
@@ -1603,7 +1599,7 @@ export function SummaryReader({
             </button>
             <button
               className="icon-btn sm"
-              onClick={() => { openSummary(summary.id); go('resumos'); }}
+              onClick={() => { openSummary(summary.id); openSummaries(); }}
               title="Abrir resumo em tela cheia"
               aria-label="Abrir resumo em tela cheia"
             >

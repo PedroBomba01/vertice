@@ -7,9 +7,10 @@ import { ANKI_SUBJECT_ID, useStore, durationOf } from '../lib/store';
 import { AMBIENTS, STATIONS } from '../lib/audio';
 import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
-import type { Playlist, PlaylistTrack, Station, TimerMode } from '../lib/types';
+import type { Playlist, PlaylistTrack, Session, Station, TimerMode } from '../lib/types';
 import { dayKey, fmtClock, fmtMinutes, todayKey } from '../lib/util';
 import { Modal, Range } from '../components/ui';
+import { SessionModal } from '../components/SessionModal';
 
 const MODES: { id: TimerMode; label: string }[] = [
   { id: 'focus', label: 'Foco' },
@@ -37,6 +38,7 @@ export default function Focus() {
   const todayMin = todays.reduce((a, b) => a + b.minutes, 0);
   const subjMin = selectedId ? todays.filter((s) => s.subjectId === selectedId).reduce((a, b) => a + b.minutes, 0) : 0;
   const inCycle = timer.completed % settings.longEvery;
+  const [sessionModal, setSessionModal] = useState<{ session?: Session | null; date?: string } | null>(null);
 
   const handleResetWithoutCounting = async () => {
     const hasProgress = timer.running || timer.startedAt !== null || timer.accrued > 0 || timer.remaining < total;
@@ -122,12 +124,51 @@ export default function Focus() {
             <div><b className="num">{fmtMinutes(todayMin)}</b><span>de foco hoje</span></div>
             <div><b className="num">{todays.length}</b><span>{todays.length === 1 ? 'sessão' : 'sessões'} hoje</span></div>
             {selectedLabel && <div><b className="num">{fmtMinutes(subjMin)}</b><span>em {selectedLabel} hoje</span></div>}
+            <button
+              className="btn sm focus-log-btn"
+              onClick={() => setSessionModal({ date: today })}
+              title="Registrar estudo feito fora do cronômetro"
+            >
+              <Plus />Registrar estudo manual
+            </button>
           </div>
+          {todays.length > 0 && (
+            <div className="focus-sess-strip" aria-label="Sessões de hoje">
+              {[...todays].sort((a, b) => b.start - a.start).map((s) => {
+                const name = s.subjectId === ANKI_SUBJECT_ID
+                  ? 'Anki'
+                  : (subjects.find((x) => x.id === s.subjectId)?.name || 'Sem matéria');
+                const hh = new Date(s.start).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="focus-sess-chip"
+                    onClick={() => setSessionModal({ session: s })}
+                    title="Clique para editar ou excluir esta sessão"
+                  >
+                    <span>{name}</span>
+                    <b className="num">{fmtMinutes(s.minutes)}</b>
+                    <small className="num">{hh}</small>
+                    <Pencil size={11} />
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <AmbientPanel />
         </section>
 
         <SoundPanel />
       </div>
+      {sessionModal && (
+        <SessionModal
+          session={sessionModal.session}
+          defaultDate={sessionModal.date}
+          defaultSubjectId={selectedId}
+          onClose={() => setSessionModal(null)}
+        />
+      )}
     </div>
   );
 }
