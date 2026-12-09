@@ -230,6 +230,31 @@ export type TrashItem =
   | { id: string; kind: 'summary'; deletedAt: number; summary: Summary }
   | { id: string; kind: 'essay'; deletedAt: number; essay: Essay };
 
+export interface VideoLesson {
+  id: string;
+  subjectId: string;
+  topicId?: string;
+  kind: 'local' | 'youtube';
+  title: string;
+  source: string; // caminho absoluto local ou YouTube videoId (11 chars)
+  url?: string;
+  watched: boolean;
+  watchedAt?: number;
+  positionSec?: number;
+  durationSec?: number;
+  order?: number;
+  addedAt: number;
+}
+
+export interface LastStudied {
+  subjectId: string;
+  topicId?: string;
+  kind: 'topic' | 'video' | 'pdf' | 'summary';
+  itemId?: string;
+  title: string;
+  at: number;
+}
+
 export interface Data {
   version: 1;
   subjects: Subject[];
@@ -243,6 +268,8 @@ export interface Data {
   pdfs?: PdfDoc[];
   openPdfIds?: string[];
   editalPdfId?: string;
+  videos?: VideoLesson[];
+  lastStudied?: LastStudied;
   essays?: Essay[];
   essayThemes?: EssayThemeItem[];
   questions?: StudyQuestion[];

@@ -2,9 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   fmtMinutes,
+  fmtSeconds,
   googleSearchUrl,
   parseEdital,
   parseJsonFromAiResponse,
+  parseYoutubePlaylistId,
+  parseYoutubeVideoId,
   subjectPctColor,
   todayStudyColor,
   weekStudyColor,
@@ -52,12 +55,35 @@ describe('parseEdital', () => {
   });
 });
 
-describe('utilitários de tempo, cores e busca', () => {
+describe('utilitários de tempo, cores, vídeos e busca', () => {
   it('formata minutos em horas e minutos', () => {
     assert.equal(fmtMinutes(0), '0 min');
     assert.equal(fmtMinutes(45), '45 min');
     assert.equal(fmtMinutes(60), '1h');
     assert.equal(fmtMinutes(125), '2h 05');
+  });
+
+  it('formata segundos de videoaula em mm:ss ou h:mm:ss', () => {
+    assert.equal(fmtSeconds(0), '00:00');
+    assert.equal(fmtSeconds(65), '01:05');
+    assert.equal(fmtSeconds(3661), '1:01:01');
+  });
+
+  it('extrai ID de vídeo e playlist do YouTube', () => {
+    assert.equal(parseYoutubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+    assert.equal(parseYoutubeVideoId('https://youtu.be/dQw4w9WgXcQ?t=42'), 'dQw4w9WgXcQ');
+    assert.equal(parseYoutubeVideoId('https://www.youtube.com/shorts/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
+    assert.equal(parseYoutubeVideoId('https://example.com/video'), null);
+
+    assert.equal(
+      parseYoutubePlaylistId('https://www.youtube.com/playlist?list=PL1234567890abcdef'),
+      'PL1234567890abcdef',
+    );
+    assert.equal(
+      parseYoutubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL_abc-12345678'),
+      'PL_abc-12345678',
+    );
+    assert.equal(parseYoutubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), null);
   });
 
   it('aplica faixas semânticas de estudo diário, semanal e progresso', () => {

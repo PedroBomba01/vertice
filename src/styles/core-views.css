@@ -22,7 +22,7 @@
 .chart svg { display: block; width: 100%; overflow: visible; }
 .chart-col { cursor: pointer; outline: none; }
 .chart-col:focus-visible rect:first-of-type { stroke: var(--fire); stroke-width: 1; }
-.chart .tip { position: absolute; transform: translate(-50%, -100%); padding: 6px 9px; border-radius: 7px; background: #f2f2f2; color: #000; font-size: 12px; font-weight: 500; pointer-events: none; white-space: nowrap; margin-top: -8px; }
+.chart .tip { position: absolute; transform: translate(-50%, -100%); padding: 6px 9px; border-radius: 7px; background: #f2f2f2; color: #000; font-size: 12px; font-weight: 500; pointer-events: none; white-space: nowrap; margin-top: -8px; animation: inlineBarIn 0.14s var(--ease) both; }
 
 .dash-reset { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--line-2); background: var(--raise); color: var(--text-2); font-size: 12px; transition: background-color 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease); }
 .dash-reset:hover { background: var(--raise-2); color: var(--white); border-color: var(--fire); }
@@ -543,7 +543,8 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .reader-pane { display: grid; grid-template-rows: 48px minmax(0, 1fr); min-height: 0; min-width: 0; position: relative; background: #0b0b0c; }
 .reader-body { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; min-width: 0; position: relative; }
 .reader-body.with-excerpts:not(.split-body) { grid-template-columns: 292px minmax(0, 1fr); }
-.excerpts-panel { display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-right: 1px solid var(--line); z-index: 6; animation: paneFade 0.18s var(--ease) both; }
+.excerpts-panel { display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-right: 1px solid var(--line); z-index: 6; animation: slideLeftIn 0.2s var(--ease) both; }
+.excerpts-panel.closing { animation: slideLeftOut 0.17s var(--ease) forwards; pointer-events: none; }
 .reader-body.split-body .excerpts-panel { position: absolute; left: 0; top: 0; bottom: 0; width: min(292px, 85%); box-shadow: 12px 0 32px rgba(0, 0, 0, 0.55); }
 .excerpts-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 14px 12px 12px 14px; border-bottom: 1px solid var(--line); }
 .excerpts-head h3 { margin: 0; font-size: 14px; font-weight: 550; color: var(--text); }
@@ -606,7 +607,8 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .page-input { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 0 4px; }
 .page-input input { width: 46px; height: 28px; text-align: center; border-radius: 6px; border: 1px solid var(--line); background: transparent; outline: none; font-size: 12.5px; user-select: text; }
 .page-input input:focus { border-color: var(--line-2); background: var(--raise-2); }
-.pdf-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--raise); color: var(--text-3); font-size: 12px; }
+.pdf-search { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--raise); color: var(--text-3); font-size: 12px; animation: searchIn 0.16s var(--ease) both; }
+.pdf-search.closing { animation: searchOut 0.14s var(--ease) forwards; pointer-events: none; }
 .pdf-search input { width: 170px; background: transparent; border: 0; outline: none; color: var(--text); font-size: 13px; user-select: text; }
 
 .pdf-stage { overflow: auto; position: relative; min-height: 0; }
@@ -647,7 +649,7 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .pdf-text-wrap { position: absolute; z-index: 5; display: flex; flex-direction: column; align-items: flex-start; }
 .pdf-text-wrap .pdf-text.editing { position: relative; left: auto; top: auto; background: rgba(255, 255, 255, 0.96); border: 1.5px solid #2457d6; border-radius: 4px; outline: none; resize: none; overflow: hidden; min-width: 140px; padding: 2px 4px; margin: -3px 0 0 -5px; user-select: text; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22); }
 .pdf-text-wrap .pdf-text.editing::placeholder { color: rgba(27, 27, 31, 0.4); }
-.pdf-text-bar { display: inline-flex; align-items: center; gap: 3px; margin-top: 4px; padding: 3px; border-radius: 7px; background: #141416; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45); white-space: nowrap; }
+.pdf-text-bar { display: inline-flex; align-items: center; gap: 3px; margin-top: 4px; padding: 3px; border-radius: 7px; background: #141416; border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45); white-space: nowrap; animation: menuIn 0.15s var(--ease) both; }
 .pdf-text-bar.above { position: absolute; bottom: calc(100% + 6px); left: 0; margin-top: 0; }
 .pdf-tb-btn { height: 24px; min-width: 26px; padding: 0 6px; border-radius: 5px; font-size: 11.5px; font-weight: 550; color: #d4d4d8; display: inline-flex; align-items: center; justify-content: center; transition: background 0.12s, color 0.12s; }
 .pdf-tb-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }

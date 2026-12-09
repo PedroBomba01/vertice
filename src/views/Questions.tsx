@@ -14,7 +14,7 @@ import type {
   EssayBanca, QuestionDifficulty, QuestionFormat,
   QuestionOption, StudyQuestion,
 } from '../lib/types';
-import { Empty, Mark, Modal, inkVar } from '../components/ui';
+import { Collapse, Empty, Mark, Modal, inkVar } from '../components/ui';
 
 /* ================= constantes ================= */
 
@@ -155,11 +155,30 @@ Responda APENAS com um bloco JSON válido (sem texto antes ou depois) seguindo e
 
 /* ================= componente principal: Questões ================= */
 
-export default function Questions() {
-  const questions = useStore((s) => s.data.questions) || [];
+export default function Questions({
+  embedded = false,
+  scopeSubjectId,
+  scopeTopicId,
+}: {
+  embedded?: boolean;
+  scopeSubjectId?: string;
+  scopeTopicId?: string;
+} = {}) {
+  const allQuestions = useStore((s) => s.data.questions) || [];
   const subjects = useStore((s) => s.data.subjects);
   const questionJump = useStore((s) => s.questionJump);
   const { addQuestions, answerQuestion, updateQuestion, removeQuestion, resetQuestionAttempts, notify } = useStore.getState();
+
+  const isTopicScoped = Boolean(scopeSubjectId && scopeTopicId);
+  const questions = useMemo(() => {
+    if (scopeSubjectId && scopeTopicId) {
+      return allQuestions.filter((item) => item.subjectId === scopeSubjectId && item.topicId === scopeTopicId);
+    }
+    if (scopeSubjectId) {
+      return allQuestions.filter((item) => item.subjectId === scopeSubjectId);
+    }
+    return allQuestions;
+  }, [allQuestions, scopeSubjectId, scopeTopicId]);
 
   const [genOpen, setGenOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'caderno' | 'lista'>('caderno');
@@ -311,32 +330,69 @@ export default function Questions() {
   const currentQuestion = filtered[activeIndex] || null;
 
   return (
-    <div className="page q-page">
-      <div className="page-head">
-        <div>
-          <h1>Questões</h1>
-          <p>Envie qualquer lei seca, norma técnica ou PDF como fonte para o Gemini ou o Claude criarem questões interativas com explicação alternativa por alternativa.</p>
-        </div>
-        <div className="actions">
-          {stats.lastWrongCount > 0 && (
-            <button
-              className={`btn${statusFilter === 'wrong' ? ' primary' : ''}`}
-              onClick={() => {
-                setStatusFilter(statusFilter === 'wrong' ? 'all' : 'wrong');
-                setActiveIndex(0);
-              }}
-              title="Filtrar apenas questões que você errou na última tentativa"
-            >
-              <XCircle />Caderno de erros ({stats.lastWrongCount})
+    <div className={embedded ? 'q-page q-embedded' : 'page q-page'}>
+      {embedded ? (
+        <div className="q-emb-bar">
+          <div className="q-emb-meta num">
+            <span><b>{stats.total}</b> {stats.total === 1 ? 'questão' : 'questões'}</span>
+            {stats.totalAttempts > 0 && (
+              <>
+                <span className="sep">·</span>
+                <span style={{ color: subjectPctColor(stats.hitRate) }}><b>{stats.hitRate}%</b> acerto</span>
+              </>
+            )}
+            {stats.unanswered > 0 && (
+              <>
+                <span className="sep">·</span>
+                <span>{stats.unanswered} {stats.unanswered === 1 ? 'inédita' : 'inéditas'}</span>
+              </>
+            )}
+          </div>
+          <div className="actions">
+            {stats.lastWrongCount > 0 && (
+              <button
+                className={`btn sm${statusFilter === 'wrong' ? ' primary' : ''}`}
+                onClick={() => {
+                  setStatusFilter(statusFilter === 'wrong' ? 'all' : 'wrong');
+                  setActiveIndex(0);
+                }}
+              >
+                <XCircle />Caderno de erros ({stats.lastWrongCount})
+              </button>
+            )}
+            <button className="btn sm primary" onClick={() => setGenOpen(true)}>
+              <Sparkles />Gerar questões
             </button>
-          )}
-          <button className="btn primary" onClick={() => setGenOpen(true)}>
-            <Sparkles />Gerar questões pela fonte
-          </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="page-head">
+          <div>
+            <h1>Questões</h1>
+            <p>Envie qualquer lei seca, norma técnica ou PDF como fonte para o Gemini ou o Claude criarem questões interativas com explicação alternativa por alternativa.</p>
+          </div>
+          <div className="actions">
+            {stats.lastWrongCount > 0 && (
+              <button
+                className={`btn${statusFilter === 'wrong' ? ' primary' : ''}`}
+                onClick={() => {
+                  setStatusFilter(statusFilter === 'wrong' ? 'all' : 'wrong');
+                  setActiveIndex(0);
+                }}
+                title="Filtrar apenas questões que você errou na última tentativa"
+              >
+                <XCircle />Caderno de erros ({stats.lastWrongCount})
+              </button>
+            )}
+            <button className="btn primary" onClick={() => setGenOpen(true)}>
+              <Sparkles />Gerar questões pela fonte
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* KPIs de histórico de questões */}
+      {!isTopicScoped && (
       <section className="kpis q-kpis" aria-label="Histórico e desempenho em questões">
         <div className="kpi">
           <div className="k-label">Questões no banco</div>
@@ -401,12 +457,15 @@ export default function Questions() {
           </div>
         </div>
       </section>
+      )}
 
       {questions.length === 0 ? (
         <Empty
           icon={<HelpCircle size={20} />}
-          title="Seu banco de questões está vazio"
-          text="Tem uma matéria, lei estadual ou norma de bombeiros com poucas questões nos sites? Cole o texto ou extraia páginas de um PDF do Vértice e gere questões comentadas pelo Gemini ou pelo Claude."
+          title={isTopicScoped ? 'Nenhuma questão neste assunto ainda' : 'Seu banco de questões está vazio'}
+          text={isTopicScoped
+            ? 'Gere questões comentadas pelo Gemini ou Claude usando um resumo, lei seca ou páginas de um PDF — elas já ficam vinculadas direto a este assunto.'
+            : 'Tem uma matéria, lei estadual ou norma de bombeiros com poucas questões nos sites? Cole o texto ou extraia páginas de um PDF do Vértice e gere questões comentadas pelo Gemini ou pelo Claude.'}
         >
           <button className="btn primary" onClick={() => setGenOpen(true)}>
             <Sparkles />Gerar questões com Gemini ou Claude
@@ -414,7 +473,7 @@ export default function Questions() {
         </Empty>
       ) : (
         <div className="q-workspace">
-          {subjectBreakdown.length > 1 && (
+          {!isTopicScoped && subjectBreakdown.length > 1 && (
             <section className="q-subj-strip" aria-label="Desempenho por matéria">
               <div className="sec-row" style={{ marginBottom: 8 }}>
                 <span className="q-subj-strip-title">Desempenho por matéria</span>
@@ -623,6 +682,8 @@ export default function Questions() {
 
       {genOpen && (
         <GenerateQuestionsModal
+          defaultSubjectId={scopeSubjectId}
+          defaultTopicId={scopeTopicId}
           onCreated={(items) => {
             addQuestions(items);
             setStatusFilter('all');
@@ -771,12 +832,12 @@ function QuestionRunnerCard({
       </header>
 
       {/* Gaveta com o trecho exato da fonte enviado à IA */}
-      {showSource && question.sourceExcerpt && (
+      <Collapse open={Boolean(showSource && question.sourceExcerpt)}>
         <div className="q-source-drawer">
           <b>Trecho da fonte-base ({question.sourceTitle || 'Fonte'}):</b>
           <p>{question.sourceExcerpt}</p>
         </div>
-      )}
+      </Collapse>
 
       {/* Enunciado da questão */}
       <div className="q-stem">
@@ -873,7 +934,7 @@ function QuestionRunnerCard({
       </div>
 
       {/* Campo de anotação pessoal do aluno na questão */}
-      {showNote && (
+      <Collapse open={showNote}>
         <div className="q-note-box">
           <label className="label">Minha anotação / mnemônico nesta questão</label>
           <textarea
@@ -885,10 +946,10 @@ function QuestionRunnerCard({
             placeholder="Anote aqui o artigo, pegadinha ou resumo para não esquecer…"
           />
         </div>
-      )}
+      </Collapse>
 
       {/* Gabarito comentado e explicação detalhada de CADA alternativa */}
-      {showExplanations && (
+      <Collapse open={showExplanations}>
         <div className="q-explanations">
           {submittedResult ? (
             <div className={`q-result-banner ${submittedResult.correct ? 'hit' : 'miss'}`}>
@@ -954,7 +1015,7 @@ function QuestionRunnerCard({
             })}
           </div>
         </div>
-      )}
+      </Collapse>
     </article>
   );
 }
@@ -962,9 +1023,13 @@ function QuestionRunnerCard({
 /* ================= modal: gerador de questões pela fonte (Gemini & Claude) ================= */
 
 function GenerateQuestionsModal({
+  defaultSubjectId,
+  defaultTopicId,
   onCreated,
   onClose,
 }: {
+  defaultSubjectId?: string;
+  defaultTopicId?: string;
   onCreated: (items: Omit<StudyQuestion, 'id' | 'createdAt' | 'attempts'>[]) => void;
   onClose: () => void;
 }) {
@@ -973,8 +1038,8 @@ function GenerateQuestionsModal({
   const { go, notify } = useStore.getState();
 
   const [aiSource, setAiSource] = useState<'gemini' | 'claude'>('gemini');
-  const [subjectId, setSubjectId] = useState<string>(subjects[0]?.id || '');
-  const [topicId, setTopicId] = useState<string>('');
+  const [subjectId, setSubjectId] = useState<string>(defaultSubjectId || subjects[0]?.id || '');
+  const [topicId, setTopicId] = useState<string>(defaultTopicId || '');
   const [customSubject, setCustomSubject] = useState<string>('');
   const [sourceTitle, setSourceTitle] = useState<string>('');
   const [sourceText, setSourceText] = useState<string>('');
@@ -1155,14 +1220,14 @@ function GenerateQuestionsModal({
       title="Gerar questões inéditas a partir da sua fonte"
       onClose={onClose}
       wide
-      footer={
+      footer={(close) => (
         <>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
           <button className="btn primary" disabled={!aiReply.trim()} onClick={handleImportAiResponse}>
             <Check />Importar e resolver questões ({aiName})
           </button>
         </>
-      }
+      )}
     >
       <div className="claude-flow">
         {/* Escolha da IA: Gemini ou Claude */}
@@ -1205,7 +1270,7 @@ function GenerateQuestionsModal({
             )}
           </div>
 
-          {showPdfPicker && pdfs.length > 0 && (
+          <Collapse open={showPdfPicker && pdfs.length > 0}>
             <div className="q-pdf-extractor">
               <div style={{ flex: 1, minWidth: 180 }}>
                 <label className="label">Arquivo PDF</label>
@@ -1240,7 +1305,7 @@ function GenerateQuestionsModal({
                 {extractingPdf ? 'Extraindo…' : 'Puxar páginas'}
               </button>
             </div>
-          )}
+          </Collapse>
 
           <div className="q-gen-grid">
             <div>

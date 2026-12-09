@@ -8,10 +8,11 @@ import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
-import { openAiWidget } from '../lib/aiWidget';
+import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
 import { googleSearchUrl, uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
+import { usePresence } from '../lib/motion';
 import { ask } from '../lib/confirm';
 import Summaries from './Summaries';
 
@@ -21,11 +22,37 @@ const GAP = 18;
 function PdfTabBar() {
   const openId = useStore((s) => s.pdfOpen);
   const splitId = useStore((s) => s.pdfSplit);
+  const returnTopic = useStore((s) => s.returnTopic);
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const openPdfIds = useStore((s) => s.data.openPdfIds) || [];
   const subjects = useStore((s) => s.data.subjects);
-  const { openPdf, openPdfSplit, closePdfSplit, closePdfTab, movePdfTab, addPdfs } = useStore.getState();
+  const { openPdf, openPdfSplit, closePdfSplit, closePdfTab, movePdfTab, addPdfs, openLibrary, returnToTopic } = useStore.getState();
   const [dragTab, setDragTab] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
+  const [closingIds, setClosingIds] = useState<string[]>([]);
+  const closeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => () => {
+    closeTimersRef.current.forEach((t) => clearTimeout(t));
+    closeTimersRef.current.clear();
+  }, []);
+
+  const requestCloseTab = useCallback((id: string) => {
+    if (closeTimersRef.current.has(id)) return;
+    setClosingIds((cur) => (cur.includes(id) ? cur : [...cur, id]));
+    const t = setTimeout(() => {
+      closeTimersRef.current.delete(id);
+      setClosingIds((cur) => cur.filter((x) => x !== id));
+      closePdfTab(id);
+    }, 200);
+    closeTimersRef.current.set(id, t);
+  }, [closePdfTab]);
+
+  const returnTopicTitle = useMemo(() => {
+    if (!returnTopic) return null;
+    const s = subjects.find((x) => x.id === returnTopic.subjectId);
+    const t = s?.topics.find((x) => x.id === returnTopic.topicId);
+    return t ? t.title : s?.name || null;
+  }, [returnTopic, subjects]);
 
   const tabIds = useMemo(() => {
     const valid = openPdfIds.filter((id) => pdfs.some((p) => p.id === id));
@@ -43,12 +70,23 @@ function PdfTabBar() {
 
   return (
     <div className="web-tabs pdf-tabs" role="tablist" aria-label="Abas de PDF">
+      {returnTopicTitle && (
+        <button
+          type="button"
+          className="web-tab pdf-return-tab"
+          onClick={returnToTopic}
+          title={`Voltar para o assunto: ${returnTopicTitle}`}
+        >
+          <ArrowLeft size={13} />
+          <span className="tl">{returnTopicTitle}</span>
+        </button>
+      )}
       <div
         role="tab"
         aria-selected={openId === null}
         className={`web-tab pdf-lib-tab${openId === null ? ' on' : ''}`}
-        onClick={() => openPdf(null)}
-        title="Biblioteca de PDFs"
+        onClick={() => openLibrary('arquivos')}
+        title="Biblioteca geral de PDFs"
       >
         <LibraryIcon size={14} />
         <span className="tl">Biblioteca</span>
@@ -95,9 +133,9 @@ function PdfTabBar() {
               setDragTab(null);
             }}
             onDragEnd={() => setDragTab(null)}
-            className={`web-tab${activeLeft ? ' on' : ''}${activeRight ? ' on split-tab' : ''}${isDragging ? ' tab-dragging' : ''}${isDropTarget ? (dragTab.after ? ' tab-drop-right' : ' tab-drop-left') : ''}`}
-            onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closePdfTab(p.id); } }}
-            onClick={() => openPdf(p.id)}
+            className={`web-tab${activeLeft ? ' on' : ''}${activeRight ? ' on split-tab' : ''}${closingIds.includes(p.id) ? ' closing' : ''}${isDragging ? ' tab-dragging' : ''}${isDropTarget ? (dragTab.after ? ' tab-drop-right' : ' tab-drop-left') : ''}`}
+            onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); requestCloseTab(p.id); } }}
+            onClick={() => !closingIds.includes(p.id) && openPdf(p.id)}
             title={activeRight ? `${p.name} (aberto ao lado)` : `${p.name} — arraste para mover a aba`}
           >
             {s ? <i className="dot" style={inkVar(s.ink)} /> : <FileText size={14} />}
@@ -116,7 +154,7 @@ function PdfTabBar() {
                 <Columns2 size={12} />
               </button>
             )}
-            <button className="x" onClick={(e) => { e.stopPropagation(); closePdfTab(p.id); }} aria-label="Fechar aba">
+            <button className="x" onClick={(e) => { e.stopPropagation(); requestCloseTab(p.id); }} aria-label="Fechar aba">
               <X size={12} />
             </button>
           </div>
@@ -142,20 +180,20 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
   const subject = subjects.find((s) => s.id === subjectId);
   const excerpts = liveDoc.excerpts || [];
 
-  const save = () => {
+  const save = (close: () => void) => {
     updatePdf(liveDoc.id, {
       subjectId: subjectId || undefined,
       topicId: subjectId && topicId ? topicId : undefined,
     });
     notify(subjectId ? 'PDF vinculado à matéria.' : 'Vínculo removido do PDF.');
-    onClose();
+    close();
   };
 
   return (
     <Modal
       title="Vincular PDF a matéria"
       onClose={onClose}
-      footer={
+      footer={(close) => (
         <>
           {liveDoc.subjectId && (
             <button
@@ -163,16 +201,16 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
               onClick={() => {
                 updatePdf(liveDoc.id, { subjectId: undefined, topicId: undefined });
                 notify('Vínculo removido.');
-                onClose();
+                close();
               }}
             >
               Desvincular
             </button>
           )}
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
-          <button className="btn primary" onClick={save}>Salvar vínculo</button>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
+          <button className="btn primary" onClick={() => save(close)}>Salvar vínculo</button>
         </>
-      }
+      )}
     >
       <div>
         <span className="label">Arquivo</span>
@@ -308,7 +346,7 @@ function fmtDeletedAt(ts: number): string {
   return `Excluído em ${dd}/${mo} às ${hh}:${mm}`;
 }
 
-function TrashView({ tabsNode }: { tabsNode: ReactNode }) {
+export function TrashView({ tabsNode, embedded = false }: { tabsNode?: ReactNode; embedded?: boolean }) {
   const trashRaw = useStore((s) => s.data.trash) || [];
   const subjects = useStore((s) => s.data.subjects);
   const { restoreTrashItem, purgeTrashItem, emptyTrash, notify } = useStore.getState();
@@ -356,10 +394,25 @@ function TrashView({ tabsNode }: { tabsNode: ReactNode }) {
     notify('Lixeira esvaziada.');
   };
 
-  return (
-    <div className="pdf-shell">
-      <main className="main">
-        <div className="page">
+  const inner = (
+    <>
+      {embedded ? (
+        <div className="q-emb-bar">
+          <div className="q-emb-meta">
+            {items.length === 0
+              ? 'Arquivos, resumos e redações excluídos ficam guardados aqui.'
+              : `${items.length} ${items.length === 1 ? 'item na lixeira' : 'itens na lixeira'}`}
+          </div>
+          {items.length > 0 && (
+            <div className="actions">
+              <button className="btn sm danger" onClick={handleEmpty}>
+                <Trash2 />Esvaziar lixeira
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
           <div className="page-head">
             <div>
               <h1>Materiais</h1>
@@ -378,54 +431,63 @@ function TrashView({ tabsNode }: { tabsNode: ReactNode }) {
             )}
           </div>
           {tabsNode}
+        </>
+      )}
 
-          {items.length === 0 ? (
-            <Empty
-              icon={<Trash2 size={20} />}
-              title="A lixeira está vazia"
-              text="Quando você excluir um PDF, resumo ou redação, ele vem para cá antes de ser apagado de vez."
-            />
-          ) : (
-            <div className="trash-list">
-              {items.map((it) => {
-                const info = labelFor(it);
-                const subj = info.subjectId ? subjects.find((s) => s.id === info.subjectId) : undefined;
-                return (
-                  <div key={it.id} className="trash-row">
-                    <span className="trash-ico">{info.icon}</span>
-                    <div className="trash-meta">
-                      <span className="n">{info.title}</span>
-                      <span className="d">
-                        <span className="trash-kind">{info.kind}</span>
-                        {subj && (
-                          <span className="trash-subj">
-                            <i className="dot" style={inkVar(subj.ink)} />
-                            {subj.name}
-                          </span>
-                        )}
-                        <span>{fmtDeletedAt(it.deletedAt)}</span>
+      {items.length === 0 ? (
+        <Empty
+          icon={<Trash2 size={20} />}
+          title="A lixeira está vazia"
+          text="Quando você excluir um PDF, resumo ou redação, ele vem para cá antes de ser apagado de vez."
+        />
+      ) : (
+        <div className="trash-list">
+          {items.map((it) => {
+            const info = labelFor(it);
+            const subj = info.subjectId ? subjects.find((s) => s.id === info.subjectId) : undefined;
+            return (
+              <div key={it.id} className="trash-row">
+                <span className="trash-ico">{info.icon}</span>
+                <div className="trash-meta">
+                  <span className="n">{info.title}</span>
+                  <span className="d">
+                    <span className="trash-kind">{info.kind}</span>
+                    {subj && (
+                      <span className="trash-subj">
+                        <i className="dot" style={inkVar(subj.ink)} />
+                        {subj.name}
                       </span>
-                    </div>
-                    <div className="trash-actions">
-                      <button type="button" className="btn sm" onClick={() => handleRestore(it)}>
-                        <RotateCcw size={13} />Restaurar
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn sm"
-                        onClick={() => handlePurge(it)}
-                        title="Excluir permanentemente"
-                        aria-label="Excluir permanentemente"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                    )}
+                    <span>{fmtDeletedAt(it.deletedAt)}</span>
+                  </span>
+                </div>
+                <div className="trash-actions">
+                  <button type="button" className="btn sm" onClick={() => handleRestore(it)}>
+                    <RotateCcw size={13} />Restaurar
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onClick={() => handlePurge(it)}
+                    title="Excluir permanentemente"
+                    aria-label="Excluir permanentemente"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
+      )}
+    </>
+  );
+
+  if (embedded) return <div className="lib-embedded">{inner}</div>;
+  return (
+    <div className="pdf-shell">
+      <main className="main">
+        <div className="page">{inner}</div>
       </main>
     </div>
   );
@@ -454,7 +516,7 @@ export default function Pdfs() {
     return <TrashView tabsNode={<MaterialsTabs />} />;
   }
 
-  if (!doc) return <Library tabsNode={<MaterialsTabs />} />;
+  if (!doc) return <PdfLibrary tabsNode={<MaterialsTabs />} />;
 
   return (
     <div className="reader-shell">
@@ -485,7 +547,7 @@ export default function Pdfs() {
 
 /* ================= biblioteca ================= */
 
-function Library({ tabsNode }: { tabsNode: ReactNode }) {
+export function PdfLibrary({ tabsNode, embedded = false }: { tabsNode?: ReactNode; embedded?: boolean }) {
   const pdfsRaw = useStore((s) => s.data.pdfs);
   const openPdfIds = useStore((s) => s.data.openPdfIds) || [];
   const subjects = useStore((s) => s.data.subjects);
@@ -530,19 +592,45 @@ function Library({ tabsNode }: { tabsNode: ReactNode }) {
     },
   ]);
 
-  return (
-    <div className={`pdf-shell${hasTabs ? ' with-tabs' : ''}`}>
-      {hasTabs && <PdfTabBar />}
-      <div className="main"><div className="page">
-        <div className="page-head">
-          <div><h1>Materiais</h1><p>Leia, marque e rabisque seus PDFs sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
+  const content = (
+    <>
+      {embedded ? (
+        <div className="q-emb-bar">
+          <div className="q-emb-meta num">
+            <span><b>{pdfs.length}</b> {pdfs.length === 1 ? 'arquivo PDF' : 'arquivos PDF'}</span>
+            {hasTabs && (
+              <>
+                <span className="sep">·</span>
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => {
+                    const first = openPdfIds.find((id) => pdfs.some((p) => p.id === id));
+                    if (first) openPdf(first);
+                  }}
+                >
+                  Voltar às abas abertas ({openPdfIds.filter((id) => pdfs.some((p) => p.id === id)).length})
+                </button>
+              </>
+            )}
+          </div>
           <div className="actions">
-            <button className="btn" onClick={() => go('marcacoes')}><Highlighter />Marcações</button>
-            <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
+            <button className="btn sm primary" onClick={pick}><Plus />Abrir PDF</button>
           </div>
         </div>
-        {tabsNode}
-        {pdfs.length === 0 ? (
+      ) : (
+        <>
+          <div className="page-head">
+            <div><h1>Materiais</h1><p>Leia, marque e rabisque seus PDFs sem sair do Vértice. Arraste arquivos para a janela para abrir em abas.</p></div>
+            <div className="actions">
+              <button className="btn" onClick={() => useStore.getState().openLibrary('marcacoes')}><Highlighter />Marcações</button>
+              <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
+            </div>
+          </div>
+          {tabsNode}
+        </>
+      )}
+      {pdfs.length === 0 ? (
           <Empty icon={<FileText size={20} />} title="Nenhum PDF por aqui" text="Abra apostilas, leis secas e resumos. O Vértice lembra onde você parou em cada um.">
             <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
           </Empty>
@@ -598,7 +686,14 @@ function Library({ tabsNode }: { tabsNode: ReactNode }) {
         )}
         {linking && <LinkPdfModal doc={linking} onClose={() => setLinking(null)} />}
         {menu.node}
-      </div></div>
+    </>
+  );
+
+  if (embedded) return <div className="lib-embedded">{content}</div>;
+  return (
+    <div className={hasTabs ? 'reader-shell' : 'pdf-shell'}>
+      {hasTabs && <PdfTabBar />}
+      <div className="main"><div className="page">{content}</div></div>
     </div>
   );
 }
@@ -668,9 +763,11 @@ export function PdfReader({
 }) {
   const subjects = useStore((s) => s.data.subjects);
   const pdfJump = useStore((s) => s.pdfJump);
+  const aiOpen = useAiWidget((s) => !!s.request);
   const { openPdf, openWebPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
+  const { mounted: excerptsMounted, closing: excerptsClosing } = usePresence(excerptsOpen, 175);
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState('');
   const [sizes, setSizes] = useState<Size[]>([]);
@@ -685,6 +782,7 @@ export function PdfReader({
   const [jumpBack, setJumpBack] = useState<number[]>([]);
   const [night, setNight] = useState(() => { try { return localStorage.getItem('vertice-pdf-night') === '1'; } catch { return false; } });
   const [search, setSearch] = useState<{ open: boolean; q: string; hits: number[]; i: number }>({ open: false, q: '', hits: [], i: 0 });
+  const { mounted: searchMounted, closing: searchClosing } = usePresence(search.open, 145);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const bytes = useRef<Uint8Array | null>(null);
@@ -1188,6 +1286,29 @@ export function PdfReader({
     ]);
   };
 
+  const toggleAiWidget = () => {
+    const sel = window.getSelection();
+    const raw = sel && sel.rangeCount && stage.current?.contains(sel.anchorNode) ? sel.toString() : '';
+    const text = cleanPdfCopyText(raw);
+    if (text) {
+      openAiWidget({
+        text,
+        title: doc.name,
+        sourceLabel: `${doc.name} · p. ${page}`,
+      });
+      return;
+    }
+    if (aiOpen) {
+      closeAiWidget();
+      return;
+    }
+    openAiWidget({
+      text: '',
+      title: doc.name,
+      sourceLabel: `${doc.name} · p. ${page}`,
+    });
+  };
+
   const setZoomSaved = useCallback((z: number | 'fit') => { setZoom(z); try { localStorage.setItem('vertice-pdf-zoom', String(z)); } catch {} }, []);
   const zoomBy = useCallback((f: number) => setZoomSaved(Math.round(Math.max(0.4, Math.min(4, scale * f)) * 100) / 100), [scale, setZoomSaved]);
   const onWheel = (e: React.WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); zoomBy(e.deltaY < 0 ? 1.08 : 1 / 1.08); } };
@@ -1349,6 +1470,18 @@ export function PdfReader({
           <span>Trechos{excerptsCount ? ` (${excerptsCount})` : ''}</span>
         </button>
 
+        <button
+          className={`pdf-link-chip${aiOpen ? ' on' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={toggleAiWidget}
+          title={aiOpen ? 'Fechar Perguntar à IA' : 'Perguntar à IA sobre este PDF ou o trecho selecionado'}
+          aria-pressed={aiOpen}
+          aria-label="Perguntar à IA"
+        >
+          <Sparkles size={13} />
+          <span>{isSplit || inBrowser ? 'IA' : 'Perguntar à IA'}</span>
+        </button>
+
         <div className="reader-right">
           {jumpBack.length > 0 && (
             <button className="pdf-back-btn" onClick={goBackLink} title={`Voltar para a página ${jumpBack[jumpBack.length - 1]}`}>
@@ -1356,8 +1489,8 @@ export function PdfReader({
               <span className="num">p. {jumpBack[jumpBack.length - 1]}</span>
             </button>
           )}
-          {search.open ? (
-            <div className="pdf-search">
+          {searchMounted ? (
+            <div className={`pdf-search${searchClosing ? ' closing' : ''}`}>
               <Search size={14} />
               <input ref={searchInputRef} autoFocus placeholder="Buscar no PDF" value={search.q} onChange={(e) => setSearch((s) => ({ ...s, q: e.target.value }))}
                 onKeyDown={(e) => { if (e.key === 'Enter') { if (search.hits.length && fold(search.q) === lastQ.current) stepSearch(e.shiftKey ? -1 : 1); else { lastQ.current = fold(search.q); runSearch(search.q); } } if (e.key === 'Escape') setSearch({ open: false, q: '', hits: [], i: 0 }); }} />
@@ -1396,12 +1529,13 @@ export function PdfReader({
         </div>
       </div>
 
-      <div className={`reader-body${excerptsOpen ? ' with-excerpts' : ''}${isSplit ? ' split-body' : ''}`}>
-        {excerptsOpen && (
+      <div className={`reader-body${excerptsMounted ? ' with-excerpts' : ''}${isSplit ? ' split-body' : ''}`}>
+        {excerptsMounted && (
           <ExcerptsPanel
             doc={doc}
             currentPage={page}
             totalPages={sizes.length || doc.pages || 1}
+            closing={excerptsClosing}
             onGo={(p) => goTo(p, true)}
             onClose={() => setExcerptsOpen(false)}
           />
@@ -1444,12 +1578,14 @@ function ExcerptsPanel({
   doc,
   currentPage,
   totalPages,
+  closing,
   onGo,
   onClose,
 }: {
   doc: PdfDoc;
   currentPage: number;
   totalPages: number;
+  closing?: boolean;
   onGo: (page: number) => void;
   onClose: () => void;
 }) {
@@ -1517,7 +1653,7 @@ function ExcerptsPanel({
   };
 
   return (
-    <aside className="excerpts-panel" aria-label="Trechos vinculados">
+    <aside className={`excerpts-panel${closing ? ' closing' : ''}`} aria-label="Trechos vinculados">
       <div className="excerpts-head">
         <div>
           <h3>Trechos do PDF</h3>

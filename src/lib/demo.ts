@@ -27,6 +27,7 @@ export const emptyData = (): Data => ({
   pdfs: [],
   openPdfIds: [],
   editalPdfId: undefined,
+  videos: [],
   playlists: [],
   essays: [],
   essayThemes: [],

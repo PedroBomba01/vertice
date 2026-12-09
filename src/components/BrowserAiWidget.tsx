@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify';
 import { Check, Copy, ExternalLink, GripHorizontal, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
 import { bridge, type AiExplainTurn } from '../lib/bridge';
 import { useAiWidget } from '../lib/aiWidget';
+import { useDelayedUnmount } from '../lib/motion';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { hostOf } from '../lib/util';
@@ -105,6 +106,7 @@ const QUICK_PROMPTS = [
 export default function BrowserAiWidget() {
   const request = useAiWidget((s) => s.request);
   const onClose = useAiWidget((s) => s.close);
+  const { rendered: activeRequest, closing } = useDelayedUnmount(request, 185);
 
   const [turns, setTurns] = useState<AiTurn[]>([]);
   const [loading, setLoading] = useState(false);
@@ -113,6 +115,7 @@ export default function BrowserAiWidget() {
   const [followUp, setFollowUp] = useState('');
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [boundsAnim, setBoundsAnim] = useState(false);
   const [excerptOpen, setExcerptOpen] = useState(false);
   const [rect, setRect] = useState<WidgetRect | null>(null);
   const [interaction, setInteraction] = useState<{ kind: 'drag' | 'resize'; cursor: string } | null>(null);
@@ -121,21 +124,22 @@ export default function BrowserAiWidget() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const boundsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reqSeqRef = useRef(0);
   const turnSeqRef = useRef(1);
   const rectRef = useRef<WidgetRect | null>(null);
   const prevRectRef = useRef<WidgetRect | null>(null);
   rectRef.current = rect;
 
-  const excerpt = request?.text?.trim() || '';
-  const pageTitle = request?.title?.trim() || '';
-  const pageUrl = request?.url?.trim() || '';
+  const excerpt = activeRequest?.text?.trim() || '';
+  const pageTitle = activeRequest?.title?.trim() || '';
+  const pageUrl = activeRequest?.url?.trim() || '';
   const sourceBadge = useMemo(() => {
-    if (request?.sourceLabel?.trim()) return request.sourceLabel.trim();
+    if (activeRequest?.sourceLabel?.trim()) return activeRequest.sourceLabel.trim();
     if (pageUrl && /^https?:/i.test(pageUrl)) return hostOf(pageUrl);
     if (pageTitle) return pageTitle;
     return '';
-  }, [request?.sourceLabel, pageUrl, pageTitle]);
+  }, [activeRequest?.sourceLabel, pageUrl, pageTitle]);
 
   // Inicializa posição e tamanho dentro da janela ao abrir o widget
   useEffect(() => {
@@ -150,11 +154,16 @@ export default function BrowserAiWidget() {
 
   // Mantém o widget dentro dos limites quando a janela do app mudar de tamanho
   useEffect(() => {
-    if (!request) return;
+    if (!activeRequest) return;
     const onResize = () => setRect((cur) => (cur ? clampRect(cur) : cur));
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [request]);
+  }, [activeRequest]);
+
+  // Limpa timer de animação de redimensionamento ao desmontar
+  useEffect(() => () => {
+    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current);
+  }, []);
 
   // Evita conflito com regiões arrastáveis da janela do Electron durante drag/resize
   useEffect(() => {
@@ -207,7 +216,11 @@ export default function BrowserAiWidget() {
 
   // Dispara nova explicação sempre que um novo trecho chegar
   useEffect(() => {
-    if (!request) return;
+    if (!request) {
+      abortRef.current?.abort();
+      setInteraction(null);
+      return;
+    }
     abortRef.current?.abort();
     setTurns([]);
     setError(null);
@@ -231,11 +244,11 @@ export default function BrowserAiWidget() {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [turns.length, loading]);
 
-  if (!request) return null;
+  if (!activeRequest) return null;
 
   const sendQuestion = (rawQ: string) => {
     const q = rawQ.trim();
-    if (!q || loading) return;
+    if (!q || loading || closing) return;
     setFollowUp('');
     const history: AiExplainTurn[] = turns.map((t) => ({ role: t.role, text: t.text }));
     setTurns((prev) => [...prev, { id: turnSeqRef.current++, role: 'user', text: q }]);
@@ -364,6 +377,13 @@ export default function BrowserAiWidget() {
     const vh = window.innerHeight;
     const cur = currentRect();
 
+    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current);
+    setBoundsAnim(true);
+    boundsTimerRef.current = setTimeout(() => {
+      boundsTimerRef.current = null;
+      setBoundsAnim(false);
+    }, 260);
+
     if (!expanded) {
       prevRectRef.current = cur;
       const targetW = Math.min(Math.max(580, Math.round(vw * 0.52)), vw - PAD * 2);
@@ -405,7 +425,7 @@ export default function BrowserAiWidget() {
       )}
       <aside
         ref={widgetRef}
-        className={`web-ai-widget${interacting ? ' dragging' : ''}`}
+        className={`web-ai-widget${interacting ? ' dragging' : ''}${boundsAnim && !interacting ? ' bounds-anim' : ''}${closing ? ' closing' : ''}`}
         style={rect ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, right: 'auto' } : undefined}
         role="dialog"
         aria-label="Explicação da IA (Gemini)"

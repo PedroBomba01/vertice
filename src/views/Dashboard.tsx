@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { Flame, Pencil, Plus, RotateCcw } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, FileText, Flame, NotebookText, Pencil, PlayCircle, Plus, RotateCcw } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
-import { AppIcon, Check, Mark, inkVar } from '../components/ui';
+import { AppIcon, Check, Collapse, Mark, inkVar } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 
 const NO_SUBJECT_ID = '_';
@@ -25,7 +25,11 @@ export default function Dashboard() {
   const shortcuts = useStore((s) => s.data.shortcuts);
   const settings = useStore((s) => s.data.settings);
   const questions = useStore((s) => s.data.questions) || [];
-  const { go, openShortcuts, selectSubject, updateTask, openShortcut, toggleTasks } = useStore.getState();
+  const videos = useStore((s) => s.data.videos) || [];
+  const pdfs = useStore((s) => s.data.pdfs) || [];
+  const summaries = useStore((s) => s.data.summaries) || [];
+  const lastStudied = useStore((s) => s.data.lastStudied);
+  const { go, openShortcuts, selectSubject, openTopic, openPdf, openSummary, setCourseTab, updateTask, openShortcut, toggleTasks } = useStore.getState();
   const today = todayKey();
 
   const [rangeDays, setRangeDays] = useState<RangeDays>(loadSavedRange);
@@ -230,8 +234,66 @@ export default function Dashboard() {
     if (dayActivity.tasksDone > 0) parts.push(`${dayActivity.tasksDone} ${dayActivity.tasksDone === 1 ? 'tarefa' : 'tarefas'}`);
     if (dayActivity.qTotal > 0) parts.push(`${dayActivity.qTotal} ${dayActivity.qTotal === 1 ? 'questão' : 'questões'} (${pct(dayActivity.qCorrect, dayActivity.qTotal)}%)`);
     if (parts.length) return parts.join(' · ');
-    return `Edital geral: ${subjectsPct}% (${doneTopics}/${allTopics.length})`;
+    return `Matérias: ${subjectsPct}% (${doneTopics}/${allTopics.length})`;
   }, [dayActivity, subjectsPct, doneTopics, allTopics.length]);
+
+  const continueCard = useMemo(() => {
+    if (!lastStudied) return null;
+    if (lastStudied.kind === 'video' && lastStudied.itemId) {
+      const v = videos.find((x) => x.id === lastStudied.itemId);
+      const s = v ? subjects.find((x) => x.id === v.subjectId) : undefined;
+      const t = s && v?.topicId ? s.topics.find((x) => x.id === v.topicId) : undefined;
+      if (!v || !s || !t) return null;
+      return {
+        kindLabel: 'Videoaula',
+        title: v.title,
+        sub: `${s.name} · ${t.title}`,
+        ink: s.ink,
+        icon: <PlayCircle size={17} />,
+        run: () => openTopic(s.id, t.id, { tab: 'aulas', videoId: v.id }),
+      };
+    }
+    if (lastStudied.kind === 'topic' && lastStudied.subjectId && lastStudied.topicId) {
+      const s = subjects.find((x) => x.id === lastStudied.subjectId);
+      const t = s?.topics.find((x) => x.id === lastStudied.topicId);
+      if (!s || !t) return null;
+      return {
+        kindLabel: 'Assunto',
+        title: t.title,
+        sub: s.name,
+        ink: s.ink,
+        icon: <BookOpenCheck size={17} />,
+        run: () => openTopic(s.id, t.id),
+      };
+    }
+    if (lastStudied.kind === 'pdf' && lastStudied.itemId) {
+      const p = pdfs.find((x) => x.id === lastStudied.itemId);
+      if (!p) return null;
+      const s = p.subjectId ? subjects.find((x) => x.id === p.subjectId) : undefined;
+      return {
+        kindLabel: 'PDF',
+        title: p.name,
+        sub: [s?.name, p.pages ? `pág. ${p.lastPage || 1} de ${p.pages}` : ''].filter(Boolean).join(' · ') || 'Continuar leitura',
+        ink: s?.ink,
+        icon: <FileText size={17} />,
+        run: () => openPdf(p.id),
+      };
+    }
+    if (lastStudied.kind === 'summary' && lastStudied.itemId) {
+      const sum = summaries.find((x) => x.id === lastStudied.itemId);
+      if (!sum) return null;
+      const s = sum.subjectId ? subjects.find((x) => x.id === sum.subjectId) : undefined;
+      return {
+        kindLabel: 'Resumo',
+        title: sum.title,
+        sub: s?.name || 'Resumo em Markdown',
+        ink: s?.ink,
+        icon: <NotebookText size={17} />,
+        run: () => openSummary(sum.id),
+      };
+    }
+    return null;
+  }, [lastStudied, videos, subjects, pdfs, summaries, openTopic, openPdf, openSummary]);
 
   const toggleDay = (d: string) => setSelectedDay((cur) => (cur === d ? null : d));
   const toggleSubjectFilter = (id: string) => setFilterSubject((cur) => (cur === id ? null : id));
@@ -254,6 +316,25 @@ export default function Dashboard() {
           </p>
         )}
       </section>
+
+      {continueCard && (
+        <button
+          type="button"
+          className="dash-continue"
+          style={continueCard.ink ? inkVar(continueCard.ink) : undefined}
+          onClick={continueCard.run}
+        >
+          <span className="dash-continue-ic">{continueCard.icon}</span>
+          <span className="dash-continue-meta">
+            <span className="dash-continue-k">Continuar estudando · {continueCard.kindLabel}</span>
+            <strong className="dash-continue-t">{continueCard.title}</strong>
+            <span className="dash-continue-s">{continueCard.sub}</span>
+          </span>
+          <span className="dash-continue-go">
+            Retomar <ArrowRight size={14} />
+          </span>
+        </button>
+      )}
 
       <section className={`kpis${isInspectingDay || filterSubject ? ' filtered' : ''}`} aria-label="Resumo">
         <div className="kpi">
@@ -290,9 +371,9 @@ export default function Dashboard() {
             </>
           ) : (
             <>
-              <div className="k-label">Edital</div>
+              <div className="k-label">Matérias</div>
               <div className="k-value num" style={{ color: matColor }}>{subjectsPct}<small style={{ color: 'inherit' }}>%</small></div>
-              <div className="k-sub">{doneTopics} de {allTopics.length} tópicos</div>
+              <div className="k-sub">{doneTopics} de {allTopics.length} assuntos</div>
             </>
           )}
         </div>
@@ -317,7 +398,7 @@ export default function Dashboard() {
               </button>
             </div>
           </div>
-          {(isInspectingDay || filterSubject) && (
+          <Collapse open={Boolean(isInspectingDay || filterSubject)}>
             <div className="dash-filter-row">
               <button
                 className="dash-reset"
@@ -332,7 +413,7 @@ export default function Dashboard() {
                     : `${filterSubjectMeta?.name} — todas`}
               </button>
             </div>
-          )}
+          </Collapse>
           <BarChart
             days={days}
             byDay={byDay}
@@ -398,7 +479,7 @@ export default function Dashboard() {
             </p>
           )}
 
-          {isInspectingDay && (
+          <Collapse open={isInspectingDay}>
             <div className="day-sessions">
               <div className="sec-row" style={{ marginBottom: 8 }}>
                 <span className="day-sess-title">Sessões em {activeDayLabel}</span>
@@ -437,13 +518,13 @@ export default function Dashboard() {
                 </p>
               )}
             </div>
-          )}
+          </Collapse>
         </div>
       </section>
 
       <section className="grid-2">
         <div>
-          <div className="sec-row"><h2 className="sec">Progresso no edital</h2><button className="link" onClick={() => go('edital')}>Abrir edital</button></div>
+          <div className="sec-row"><h2 className="sec">Progresso nas matérias</h2><button className="link" onClick={() => { setCourseTab('materias'); go('edital'); }}>Abrir matérias</button></div>
           {subjects.length ? (
             <div className="subj-list">
               {subjects.map((s) => {
@@ -453,19 +534,19 @@ export default function Dashboard() {
                 const dayTops = isInspectingDay ? (dayActivity.topicsBySubject[s.id] || 0) : 0;
                 const highlighted = isInspectingDay && (dayMin > 0 || dayTops > 0);
                 return (
-                  <button key={s.id} className={`subj-row${highlighted ? ' day-hit' : ''}`} onClick={() => { selectSubject(s.id); go('edital'); }}>
+                  <button key={s.id} className={`subj-row${highlighted ? ' day-hit' : ''}`} onClick={() => { setCourseTab('materias'); selectSubject(s.id); go('edital'); }}>
                     <span className="name"><Mark ink={s.ink} progress={st.progress}>{s.name}</Mark></span>
                     <span className="meta num">
                       {highlighted
-                        ? [dayMin ? fmtMinutes(dayMin) : '', dayTops ? `+${dayTops} ${dayTops === 1 ? 'tópico' : 'tópicos'}` : ''].filter(Boolean).join(' · ')
-                        : `${st.done}/${st.total} tópicos`}
+                        ? [dayMin ? fmtMinutes(dayMin) : '', dayTops ? `+${dayTops} ${dayTops === 1 ? 'assunto' : 'assuntos'}` : ''].filter(Boolean).join(' · ')
+                        : `${st.done}/${st.total} assuntos`}
                     </span>
                     <span className="p num" style={{ color: subjectPctColor(p) }}>{p}%</span>
                   </button>
                 );
               })}
             </div>
-          ) : <p className="faint">Adicione as matérias do seu edital para acompanhar o progresso.</p>}
+          ) : <p className="faint">Adicione suas matérias para acompanhar o progresso.</p>}
         </div>
         <div>
           <div className="sec-row">

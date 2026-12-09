@@ -41,7 +41,8 @@ import {
   type SummaryListItem,
 } from '../lib/summary';
 import { uid } from '../lib/util';
-import { useMenu, type MenuItem } from './ui';
+import { useDelayedUnmount } from '../lib/motion';
+import { Collapse, useMenu, type MenuItem } from './ui';
 
 export type SummaryTool = 'select' | 'hl' | 'eraser';
 
@@ -521,6 +522,13 @@ export default function SummaryBlockEditor({
     );
   }, [slash]);
 
+  const activeSlashPayload = useMemo(
+    () => (slash && filteredSlashOptions.length > 0 ? { slash, options: filteredSlashOptions } : null),
+    [slash, filteredSlashOptions],
+  );
+  const { rendered: renderedSlash, closing: slashClosing } = useDelayedUnmount(activeSlashPayload, 135);
+  const { rendered: renderedFormatBar, closing: formatBarClosing } = useDelayedUnmount(formatBar, 135);
+
   const applySlashCommand = (kind: BlockKind) => {
     if (!slash) return;
     const targetId = slash.blockId;
@@ -983,7 +991,7 @@ export default function SummaryBlockEditor({
             </div>
           </div>
 
-          {open && (
+          <Collapse open={open}>
             <div className="sum-qa-answer" onClick={(e) => e.stopPropagation()}>
               <div className="sum-qa-answer-head">
                 <span className="sum-qa-answer-label">Gabarito</span>
@@ -1030,7 +1038,7 @@ export default function SummaryBlockEditor({
                 />
               )}
             </div>
-          )}
+          </Collapse>
         </div>
       );
     }
@@ -1155,7 +1163,7 @@ export default function SummaryBlockEditor({
                       </button>
                     )}
                   </div>
-                  {open && (
+                  <Collapse open={open}>
                     <div className="sum-qa-answer" onClick={(e) => e.stopPropagation()}>
                       <div className="sum-qa-answer-head">
                         <span className="sum-qa-answer-label">Gabarito</span>
@@ -1175,7 +1183,7 @@ export default function SummaryBlockEditor({
                         dangerouslySetInnerHTML={{ __html: highlightedHtml[`${rootKey}:ans`] || '' }}
                       />
                     </div>
-                  )}
+                  </Collapse>
                 </div>
               );
             })}
@@ -1562,7 +1570,7 @@ export default function SummaryBlockEditor({
                           </button>
                         )}
                       </div>
-                      {open && (
+                      <Collapse open={open}>
                         <div className="sum-qa-answer" onClick={(e) => e.stopPropagation()}>
                           <div className="sum-qa-answer-head">
                             <span className="sum-qa-answer-label">Gabarito</span>
@@ -1582,7 +1590,7 @@ export default function SummaryBlockEditor({
                             dangerouslySetInnerHTML={{ __html: highlightedHtml[`${block.id}:ans`] || '' }}
                           />
                         </div>
-                      )}
+                      </Collapse>
                     </div>
                   );
                 })() : renderBlockBody(block, false)}
@@ -1619,22 +1627,22 @@ export default function SummaryBlockEditor({
         </div>
       )}
 
-      {slash && filteredSlashOptions.length > 0 && (
+      {renderedSlash && (
         <div
-          className="sum-slash-menu"
-          style={{ left: slash.x, top: slash.y }}
+          className={`sum-slash-menu${slashClosing ? ' closing' : ''}`}
+          style={{ left: renderedSlash.slash.x, top: renderedSlash.slash.y }}
           role="listbox"
           aria-label="Inserir bloco"
           onMouseDown={(e) => e.preventDefault()}
         >
           <div className="sum-slash-head">Blocos</div>
-          {filteredSlashOptions.map((opt, idx) => (
+          {renderedSlash.options.map((opt, idx) => (
             <button
               key={opt.kind}
               type="button"
               role="option"
-              aria-selected={idx === slash.index}
-              className={`sum-slash-item${idx === slash.index ? ' on' : ''}`}
+              aria-selected={idx === renderedSlash.slash.index}
+              className={`sum-slash-item${idx === renderedSlash.slash.index ? ' on' : ''}`}
               onClick={() => applySlashCommand(opt.kind)}
             >
               <span className="sum-slash-ico"><opt.icon size={15} /></span>
@@ -1647,10 +1655,10 @@ export default function SummaryBlockEditor({
         </div>
       )}
 
-      {formatBar && (
+      {renderedFormatBar && (
         <div
-          className="sum-inline-bar"
-          style={{ left: formatBar.x, top: formatBar.y }}
+          className={`sum-inline-bar${formatBarClosing ? ' closing' : ''}`}
+          style={{ left: renderedFormatBar.x, top: renderedFormatBar.y }}
           onMouseDown={(e) => e.preventDefault()}
         >
           <button

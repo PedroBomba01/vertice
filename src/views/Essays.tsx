@@ -1194,7 +1194,7 @@ function StructureCheckModal({
     <Modal
       title="Checagem de estrutura"
       onClose={onClose}
-      footer={<button className="btn primary" onClick={onClose}>Fechar</button>}
+      footer={(close) => <button className="btn primary" onClick={close}>Fechar</button>}
     >
       <div className="review-criteria-list">
         <div className="review-crit-card">
@@ -1489,14 +1489,14 @@ function ClaudeCorrectionModal({
       title="Corrigir redação com sua assinatura do Claude"
       onClose={onClose}
       wide
-      footer={
+      footer={(close) => (
         <>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
           <button className="btn primary" disabled={!rawReply.trim()} onClick={importReply}>
             <Check />Salvar correção do Claude
           </button>
         </>
-      }
+      )}
     >
       <div className="claude-flow">
         <div className="claude-step">
@@ -1643,7 +1643,7 @@ function ThemeBankModal({
       title="Temas de Redação"
       onClose={onClose}
       wide
-      footer={<button className="btn ghost" onClick={onClose}>Fechar</button>}
+      footer={(close) => <button className="btn ghost" onClick={close}>Fechar</button>}
     >
       <div className="theme-modal-top">
         <div className="seg" role="tablist">
@@ -1891,12 +1891,12 @@ function ManualReviewModal({
       title="Editar notas e parecer da redação"
       onClose={onClose}
       wide
-      footer={
+      footer={(close) => (
         <>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
           <button className="btn primary" onClick={submit}>Salvar avaliação ({totalScore} / {essay.maxScore})</button>
         </>
-      }
+      )}
     >
       <div className="claude-flow">
         <div>

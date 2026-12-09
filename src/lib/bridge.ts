@@ -56,6 +56,14 @@ export interface Bridge {
   audioPick(): Promise<{ path: string; name: string }[]>;
   audioRead(p: string): Promise<{ ok: true; data: Uint8Array; mime: string } | { ok: false; error: string }>;
   youtubeMeta(videoId: string): Promise<string | null>;
+  videoPick(): Promise<{ path: string; name: string }[]>;
+  videoPickFolder(): Promise<{ path: string; name: string }[]>;
+  videoRegister(paths: string[]): Promise<boolean>;
+  videoStreamUrl(p: string): string | null;
+  videoExists(p: string): Promise<boolean>;
+  videoOpenExternal(p: string): Promise<boolean>;
+  videoReveal(p: string): Promise<boolean>;
+  youtubePlaylist(listId: string): Promise<{ videoId: string; title: string }[]>;
   newsPci(region: string): Promise<{ ok: true; items: { id?: string; url: string; title: string; date?: string; time?: string; publishedAt?: number; image?: string }[]; fetchedAt: number } | { ok: false; error: string }>;
   updateCheck(): Promise<boolean>;
   updateGet(): Promise<UpdateState>;
@@ -375,6 +383,7 @@ function readAsDataURL(f: File): Promise<string> {
 // Na prévia, PDFs, áudios e imagens grandes de resumos ficam no cache local (e localStorage)
 const memPdfs = new Map<string, Uint8Array>();
 const memAudio = new Map<string, { data: Uint8Array; mime: string }>();
+const memVideoUrls = new Map<string, string>();
 const memSummaryAssets = new Map<string, Record<string, string>>();
 
 function webLoadSummaryAssets(summaryId: string): Record<string, string> {
@@ -568,6 +577,35 @@ const web: Bridge = {
       return typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null;
     } catch { return null; }
   },
+  async videoPick() {
+    const files = await pickLocalFiles('video/*,.mp4,.m4v,.webm,.mkv,.mov,.ogv,.avi');
+    const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+    return [...files]
+      .sort((a, b) => collator.compare(a.name, b.name))
+      .map((f) => {
+        const key = `web-video:${Date.now()}-${Math.random().toString(36).slice(2, 7)}/${f.name}`;
+        memVideoUrls.set(key, URL.createObjectURL(f));
+        return { path: key, name: f.name.replace(/\.[^.]+$/, '') };
+      });
+  },
+  async videoPickFolder() {
+    const files = await pickLocalFiles('video/*,.mp4,.m4v,.webm,.mkv,.mov,.ogv,.avi', true);
+    const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+    return [...files]
+      .filter((f) => /\.(mp4|m4v|webm|mkv|mov|ogv|avi)$/i.test(f.name))
+      .sort((a, b) => collator.compare(a.name, b.name))
+      .map((f) => {
+        const key = `web-video:${Date.now()}-${Math.random().toString(36).slice(2, 7)}/${f.name}`;
+        memVideoUrls.set(key, URL.createObjectURL(f));
+        return { path: key, name: f.name.replace(/\.[^.]+$/, '') };
+      });
+  },
+  async videoRegister() { return true; },
+  videoStreamUrl(p) { return memVideoUrls.get(p) || null; },
+  async videoExists(p) { return memVideoUrls.has(p); },
+  async videoOpenExternal() { return false; },
+  async videoReveal() { return false; },
+  async youtubePlaylist() { return []; },
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
   onWebAskAi() { return () => {}; },
@@ -743,6 +781,14 @@ export const bridge: Bridge = w.vertice
   ? {
       native: true,
       ...w.vertice,
+      videoPick: () => (typeof w.vertice.videoPick === 'function' ? w.vertice.videoPick() : Promise.resolve([])),
+      videoPickFolder: () => (typeof w.vertice.videoPickFolder === 'function' ? w.vertice.videoPickFolder() : Promise.resolve([])),
+      videoRegister: (paths: string[]) => (typeof w.vertice.videoRegister === 'function' ? w.vertice.videoRegister(paths) : Promise.resolve(true)),
+      videoStreamUrl: (p: string) => (p ? `vertice-video://local/?p=${encodeURIComponent(p)}` : null),
+      videoExists: (p: string) => (typeof w.vertice.videoExists === 'function' ? w.vertice.videoExists(p) : Promise.resolve(false)),
+      videoOpenExternal: (p: string) => (typeof w.vertice.videoOpenExternal === 'function' ? w.vertice.videoOpenExternal(p) : Promise.resolve(false)),
+      videoReveal: (p: string) => (typeof w.vertice.videoReveal === 'function' ? w.vertice.videoReveal(p) : Promise.resolve(false)),
+      youtubePlaylist: (listId: string) => (typeof w.vertice.youtubePlaylist === 'function' ? w.vertice.youtubePlaylist(listId) : Promise.resolve([])),
       onWebAskAi: (fn: (p: WebAskAiPayload) => void) => (w.vertice.onWebAskAi ? w.vertice.onWebAskAi(fn) : () => {}),
       askAi: async (payload: AiExplainRequest) => {
         if (typeof w.vertice.askAi === 'function') return w.vertice.askAi(payload);

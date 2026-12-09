@@ -1,5 +1,5 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, FolderOpen, ListChecks, Moon, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, Moon, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
@@ -13,7 +13,7 @@ import { bridge } from './lib/bridge';
 import { STATIONS } from './lib/audio';
 import { fmtClock } from './lib/util';
 import type { View } from './lib/types';
-import { Logo, Modal, Range } from './components/ui';
+import { Collapse, Logo, Modal, Range } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
 import CommandPalette from './components/CommandPalette';
@@ -28,16 +28,14 @@ import Welcome from './views/Welcome';
 
 const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
-  { id: 'edital', label: 'Edital', icon: BookOpenCheck, key: '2' },
-  { id: 'pdf', label: 'Materiais', icon: FolderOpen, key: '3' },
-  { id: 'questoes', label: 'Questões', icon: ListChecks, key: '4' },
-  { id: 'redacoes', label: 'Redações', icon: PenTool, key: '5' },
-  { id: 'web', label: 'Navegador', icon: Globe, key: '6' },
+  { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
+  { id: 'redacoes', label: 'Redações', icon: PenTool, key: '3' },
+  { id: 'web', label: 'Navegador', icon: Globe, key: '4' },
 ];
 
 const NAV_BOTTOM: { id: View; label: string; icon: any; key: string }[] = [
-  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '7' },
-  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '8' },
+  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '5' },
+  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '6' },
 ];
 
 const NAV = [...NAV_TOP, ...NAV_BOTTOM];
@@ -122,7 +120,7 @@ export default function App() {
       if (!list.length) { useStore.getState().notify('Só arquivos PDF podem ser abertos aqui.'); return; }
       const s = useStore.getState();
       const ids = s.addPdfs(list);
-      if (ids.length === 1) s.openPdf(ids[0]); else { s.openPdf(null); s.go('pdf'); s.notify(`${ids.length} PDFs adicionados.`); }
+      if (ids.length === 1) s.openPdf(ids[0]); else { s.openLibrary('arquivos'); s.notify(`${ids.length} PDFs adicionados.`); }
     };
     window.addEventListener('dragover', over);
     window.addEventListener('drop', drop);
@@ -138,14 +136,18 @@ export default function App() {
         useStore.getState().toggleCommand();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-8,]$/.test(e.key)) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-6,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
         const v = e.key === ',' ? 'ajustes' : NAV.find((n) => n.key === e.key)?.id;
         if (!v) return;
-        if (v === 'pdf' && st.view === 'pdf') {
-          if (st.materialsTab === 'resumos') st.openSummary(null);
-          else st.openPdf(null);
+        if (v === 'edital') {
+          if (st.view === 'edital' && st.topicId) {
+            st.closeTopic();
+          } else {
+            st.setCourseTab('materias');
+            st.go('edital');
+          }
         } else {
           st.go(v);
         }
@@ -207,7 +209,7 @@ function Sidebar() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
   const playlists = useStore((s) => s.data.playlists) || [];
-  const { start, pause, commitAndReset, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, openPdf, openSummary, setTimerSubject, updateSettings } = useStore.getState();
+  const { start, pause, commitAndReset, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
   const total = durationOf(settings, timer.mode, timer.subjectId);
@@ -265,19 +267,22 @@ function Sidebar() {
       </button>
       <nav className="nav" aria-label="Seções">
         {NAV_TOP.map((n) => {
-          const isCurrent = n.id === 'pdf' ? view === 'pdf' || view === 'marcacoes' : view === n.id;
+          const isCurrent = n.id === 'edital'
+            ? view === 'edital' || view === 'pdf' || view === 'marcacoes' || view === 'questoes'
+            : view === n.id;
           return (
             <button
               key={n.id}
               aria-current={isCurrent ? 'page' : undefined}
               onClick={() => {
-                if (n.id === 'pdf') {
-                  if (view === 'pdf') {
-                    const st = useStore.getState();
-                    if (st.materialsTab === 'resumos') openSummary(null);
-                    else openPdf(null);
+                if (n.id === 'edital') {
+                  const st = useStore.getState();
+                  if (st.view === 'edital' && st.topicId) {
+                    st.closeTopic();
+                  } else if (st.view === 'edital' && st.courseTab === 'biblioteca') {
+                    st.setCourseTab('materias');
                   } else {
-                    go('pdf');
+                    st.go('edital');
                   }
                 } else {
                   go(n.id);
@@ -312,49 +317,53 @@ function Sidebar() {
             Prévia no navegador. Rádios, notícias, sites dentro do app e abrir programas funcionam no app instalado.
           </p>
         )}
-        {station && (
-          <div className="now-playing pl-now">
-            <div className="radio-now-row">
-              <button className="pl-now-info" onClick={() => go('foco')} title={station.name}>
-                <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
+        <Collapse open={Boolean(station)}>
+          {station && (
+            <div className="now-playing pl-now">
+              <div className="radio-now-row">
+                <button className="pl-now-info" onClick={() => go('foco')} title={station.name}>
+                  <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
+                  <span className="pl-now-text">
+                    <b>{station.name}</b>
+                    {sound.status === 'loading' ? <span>conectando…</span> : sound.status === 'error' ? <span>sem sinal</span> : sound.status === 'paused' ? <span>pausado</span> : null}
+                  </span>
+                </button>
+                <button
+                  className="icon-btn sm"
+                  onClick={toggleStationPlay}
+                  aria-label={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar rádio' : 'Tocar rádio'}
+                  title={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar' : 'Continuar'}
+                >
+                  {sound.status === 'playing' || sound.status === 'loading' ? <Pause /> : <Play />}
+                </button>
+                <button className="icon-btn sm" onClick={stopStation} aria-label="Fechar rádio" title="Fechar rádio"><X /></button>
+              </div>
+              {volumeBar}
+            </div>
+          )}
+        </Collapse>
+        <Collapse open={Boolean(!station && activeTrack)}>
+          {!station && activeTrack && (
+            <div className="now-playing pl-now">
+              <button className="pl-now-info" onClick={() => go('foco')} title={`${activeTrack.title} — ${activePl?.name || 'Playlist'}`}>
+                <span className={`eq${sound.trackPlaying ? '' : ' off'}`}><i /><i /><i /></span>
                 <span className="pl-now-text">
-                  <b>{station.name}</b>
-                  {sound.status === 'loading' ? <span>conectando…</span> : sound.status === 'error' ? <span>sem sinal</span> : sound.status === 'paused' ? <span>pausado</span> : null}
+                  <b>{activeTrack.title}</b>
+                  <span>{activePl?.name}</span>
                 </span>
               </button>
-              <button
-                className="icon-btn sm"
-                onClick={toggleStationPlay}
-                aria-label={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar rádio' : 'Tocar rádio'}
-                title={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar' : 'Continuar'}
-              >
-                {sound.status === 'playing' || sound.status === 'loading' ? <Pause /> : <Play />}
-              </button>
-              <button className="icon-btn sm" onClick={stopStation} aria-label="Fechar rádio" title="Fechar rádio"><X /></button>
+              <div className="pl-now-ctls">
+                <button className="icon-btn sm" onClick={prevTrack} aria-label="Anterior"><SkipBack /></button>
+                <button className="icon-btn sm" onClick={toggleTrackPlay} aria-label={sound.trackPlaying ? 'Pausar' : 'Tocar'}>
+                  {sound.trackPlaying ? <Pause /> : <Play />}
+                </button>
+                <button className="icon-btn sm" onClick={() => nextTrack()} aria-label="Próxima"><SkipForward /></button>
+                <button className="icon-btn sm" onClick={stopTrack} aria-label="Parar playlist"><X /></button>
+              </div>
+              {volumeBar}
             </div>
-            {volumeBar}
-          </div>
-        )}
-        {!station && activeTrack && (
-          <div className="now-playing pl-now">
-            <button className="pl-now-info" onClick={() => go('foco')} title={`${activeTrack.title} — ${activePl?.name || 'Playlist'}`}>
-              <span className={`eq${sound.trackPlaying ? '' : ' off'}`}><i /><i /><i /></span>
-              <span className="pl-now-text">
-                <b>{activeTrack.title}</b>
-                <span>{activePl?.name}</span>
-              </span>
-            </button>
-            <div className="pl-now-ctls">
-              <button className="icon-btn sm" onClick={prevTrack} aria-label="Anterior"><SkipBack /></button>
-              <button className="icon-btn sm" onClick={toggleTrackPlay} aria-label={sound.trackPlaying ? 'Pausar' : 'Tocar'}>
-                {sound.trackPlaying ? <Pause /> : <Play />}
-              </button>
-              <button className="icon-btn sm" onClick={() => nextTrack()} aria-label="Próxima"><SkipForward /></button>
-              <button className="icon-btn sm" onClick={stopTrack} aria-label="Parar playlist"><X /></button>
-            </div>
-            {volumeBar}
-          </div>
-        )}
+          )}
+        </Collapse>
         <div className={`mini${timer.running ? ' live' : ''}${timer.mode !== 'focus' ? ' pause' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Pomodoro">
           <button style={{ display: 'contents', textAlign: 'left' }} onClick={() => go('foco')} title="Abrir o pomodoro e os sons">
             <span className="t num">{fmtClock(timer.remaining)}</span>

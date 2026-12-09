@@ -1844,7 +1844,6 @@
   border: 1px solid color-mix(in srgb, var(--qa-tone) 32%, var(--line));
   background: color-mix(in srgb, var(--qa-tone) 7%, var(--bg));
   cursor: text;
-  animation: drawerReveal 0.2s var(--ease) both;
 }
 .sum-qa-answer-head {
   display: flex;
@@ -1896,24 +1895,43 @@
   app-region: no-drag;
   display: flex;
   flex-direction: column;
-  background: var(--raise);
+  background: #0c0c0c;
   border: 1px solid var(--line-2);
   border-radius: 12px;
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04);
   color: var(--text);
   overflow: hidden;
-  animation: aiWidgetIn 0.18s var(--ease) both;
+  animation: aiWidgetIn 0.2s var(--ease) both;
+  transition: box-shadow 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.web-ai-widget.bounds-anim {
+  transition:
+    left 0.24s var(--ease),
+    top 0.24s var(--ease),
+    width 0.24s var(--ease),
+    height 0.24s var(--ease),
+    box-shadow 0.2s var(--ease),
+    border-color 0.2s var(--ease);
+}
+.web-ai-widget.closing {
+  animation: aiWidgetOut 0.18s var(--ease) forwards;
+  pointer-events: none;
 }
 .web-ai-widget.dragging {
   user-select: none;
+  transition: none;
   box-shadow: 0 24px 56px rgba(0, 0, 0, 0.78), 0 0 0 1px var(--fire);
 }
 .web-ai-widget.dragging .web-ai-webview {
   pointer-events: none;
 }
 @keyframes aiWidgetIn {
-  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  from { opacity: 0; transform: translateY(10px) scale(0.975); }
   to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes aiWidgetOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(8px) scale(0.975); }
 }
 
 .ai-resizer { position: absolute; z-index: 8; }
@@ -1944,7 +1962,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 10px 10px 10px 14px;
-  background: var(--raise-2);
+  background: #141414;
   border-bottom: 1px solid var(--line);
   cursor: grab;
   flex: none;
@@ -2026,6 +2044,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  background: #0c0c0c;
   user-select: text;
 }
 .web-ai-empty {
@@ -2033,10 +2052,14 @@
   color: var(--text-2);
   font-size: 13px;
   line-height: 1.55;
+  animation: paneFade 0.2s var(--ease) both;
 }
 .web-ai-empty p { margin: 0; }
 .web-ai-empty b { color: var(--text); font-weight: 550; }
 
+.web-ai-turn {
+  animation: cardReveal 0.2s var(--ease) both;
+}
 .web-ai-turn.user {
   align-self: flex-end;
   max-width: 88%;
@@ -2044,7 +2067,7 @@
 .web-ai-user-msg {
   padding: 8px 11px;
   border-radius: 9px;
-  background: var(--raise-2);
+  background: #1a1a1a;
   border: 1px solid var(--line-2);
   font-size: 12.5px;
   line-height: 1.48;
@@ -2054,6 +2077,11 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.web-ai-loading,
+.web-ai-error,
+.web-ai-chips {
+  animation: drawerReveal 0.18s var(--ease) both;
 }
 
 .web-ai-md {
@@ -2182,7 +2210,7 @@
   align-items: center;
   gap: 6px;
   padding: 10px 12px;
-  background: var(--raise-2);
+  background: #141414;
   border-top: 1px solid var(--line);
   flex: none;
 }
@@ -2229,8 +2257,11 @@
   border: 0;
 }
 
-:root[data-theme='light'] .web-ai-widget {
+:root[data-theme='light'] .web-ai-widget,
+:root[data-theme='light'] .web-ai-body {
   background: #ffffff;
+}
+:root[data-theme='light'] .web-ai-widget {
   border-color: rgba(15, 23, 42, 0.16);
   box-shadow: 0 20px 48px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(15, 23, 42, 0.05);
 }

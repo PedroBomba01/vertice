@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check as CheckIcon, X } from 'lucide-react';
 import type { Ink, Shortcut } from '../lib/types';
@@ -48,19 +48,42 @@ export function Range({ value, onChange, label, min = 0, max = 1, step = 0.01 }:
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide, xl, closing: externalClosing }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; xl?: boolean; closing?: boolean }) {
+const ModalCloseContext = createContext<(() => void) | null>(null);
+export function useModalClose() {
+  return useContext(ModalCloseContext);
+}
+
+export function Modal({
+  title,
+  onClose,
+  children,
+  footer,
+  wide,
+  xl,
+  closing: externalClosing,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode | ((close: () => void) => ReactNode);
+  footer?: ReactNode | ((close: () => void) => ReactNode);
+  wide?: boolean;
+  xl?: boolean;
+  closing?: boolean;
+}) {
   const [internalClosing, setInternalClosing] = useState(false);
+  const closingRef = useRef(false);
   const closingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  const requestClose = () => {
-    if (internalClosing || externalClosing) return;
+  const requestClose = useCallback(() => {
+    if (closingRef.current || externalClosing) return;
+    closingRef.current = true;
     setInternalClosing(true);
     closingTimerRef.current = setTimeout(() => {
       onCloseRef.current();
     }, 155);
-  };
+  }, [externalClosing]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') requestClose(); };
@@ -69,22 +92,88 @@ export function Modal({ title, onClose, children, footer, wide, xl, closing: ext
       window.removeEventListener('keydown', k);
       if (closingTimerRef.current) clearTimeout(closingTimerRef.current);
     };
-  }, []);
+  }, [requestClose]);
 
   const isClosing = Boolean(internalClosing || externalClosing);
+  const bodyContent = typeof children === 'function' ? children(requestClose) : children;
+  const footerContent = typeof footer === 'function' ? footer(requestClose) : footer;
 
   return createPortal(
-    <div className={`overlay${isClosing ? ' closing' : ''}`} onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose(); }}>
-      <div className={`modal${wide ? ' wide' : ''}${xl ? ' xl' : ''}${isClosing ? ' closing' : ''}`} role="dialog" aria-modal aria-label={title}>
-        <header>
-          <h3>{title}</h3>
-          <button className="icon-btn" onClick={requestClose} aria-label="Fechar"><X /></button>
-        </header>
-        <div className="body">{children}</div>
-        {footer && <footer>{footer}</footer>}
+    <ModalCloseContext.Provider value={requestClose}>
+      <div className={`overlay${isClosing ? ' closing' : ''}`} onMouseDown={(e) => { if (e.target === e.currentTarget) requestClose(); }}>
+        <div className={`modal${wide ? ' wide' : ''}${xl ? ' xl' : ''}${isClosing ? ' closing' : ''}`} role="dialog" aria-modal aria-label={title}>
+          <header>
+            <h3>{title}</h3>
+            <button className="icon-btn" onClick={requestClose} aria-label="Fechar"><X /></button>
+          </header>
+          <div className="body">{bodyContent}</div>
+          {footerContent && <footer>{footerContent}</footer>}
+        </div>
       </div>
-    </div>,
+    </ModalCloseContext.Provider>,
     document.body,
+  );
+}
+
+/**
+ * Container expansível com animação fluida de altura + opacidade tanto ao abrir quanto ao fechar.
+ */
+export function Collapse({
+  open,
+  children,
+  className = '',
+  durationMs = 220,
+}: {
+  open: boolean;
+  children: ReactNode;
+  className?: string;
+  durationMs?: number;
+}) {
+  const [mounted, setMounted] = useState(open);
+  const [shown, setShown] = useState(open);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const lastChildrenRef = useRef<ReactNode>(children);
+
+  if (open) {
+    lastChildrenRef.current = children;
+  }
+
+  useEffect(() => {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null; }
+    if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
+
+    if (open) {
+      setMounted(true);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null;
+          setShown(true);
+        });
+      });
+    } else if (mounted) {
+      setShown(false);
+      const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setMounted(false);
+      }, reduced ? 0 : durationMs);
+    }
+  }, [open, durationMs, mounted]);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+  }, []);
+
+  if (!mounted) return null;
+
+  return (
+    <div className={`collapse-box${shown ? ' open' : ''}${className ? ' ' + className : ''}`} aria-hidden={!shown}>
+      <div className="collapse-inner">
+        {open ? children : lastChildrenRef.current}
+      </div>
+    </div>
   );
 }
 

@@ -129,12 +129,12 @@ function ShortcutModal({ shortcut, onClose }: { shortcut?: Shortcut; onClose: ()
     if (!customIcon) setIcon(r.icon);
   };
 
-  const save = () => {
+  const save = (close: () => void) => {
     const s = useStore.getState();
     const payload = { name: name.trim() || (kind === 'site' ? siteName(target) : 'Atalho'), kind, target: target.trim(), icon: icon ?? null, external: kind === 'site' ? !inside : undefined };
     if (shortcut) s.updateShortcut(shortcut.id, payload);
     else s.addShortcut({ ...payload, pinned: true });
-    onClose();
+    close();
   };
 
   const canSave = target.trim().length > 0;
@@ -142,7 +142,7 @@ function ShortcutModal({ shortcut, onClose }: { shortcut?: Shortcut; onClose: ()
 
   return (
     <Modal title={shortcut ? 'Editar atalho' : 'Novo atalho'} onClose={onClose}
-      footer={<><button className="btn ghost" onClick={onClose}>Cancelar</button><button className="btn primary" disabled={!canSave} onClick={save}>{shortcut ? 'Salvar' : 'Adicionar atalho'}</button></>}>
+      footer={(close) => <><button className="btn ghost" onClick={close}>Cancelar</button><button className="btn primary" disabled={!canSave} onClick={() => save(close)}>{shortcut ? 'Salvar' : 'Adicionar atalho'}</button></>}>
       <div className="seg kind-tabs" role="group" aria-label="Tipo">
         {(['app', 'site', 'file'] as ShortcutKind[]).map((k) => (
           <button key={k} aria-pressed={kind === k} onClick={() => { setKind(k); if (!shortcut) { setTarget(''); setIcon(null); if (!nameTouched.current) setName(''); } }}>{KIND_LABEL[k]}</button>

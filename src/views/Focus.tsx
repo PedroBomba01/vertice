@@ -562,12 +562,12 @@ function PlaylistNameModal({
     <Modal
       title={title}
       onClose={onClose}
-      footer={
+      footer={(close) => (
         <>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
           <button className="btn primary" disabled={!ok} onClick={() => ok && onSubmit(name.trim())}>{action}</button>
         </>
-      }
+      )}
     >
       <div>
         <label className="label" htmlFor="pl-name">Nome da playlist</label>
@@ -597,7 +597,7 @@ function AddYoutubeModal({ playlistId, onClose }: { playlistId: string; onClose:
       .filter((x): x is string => Boolean(x)),
   )];
 
-  const save = async () => {
+  const save = async (close: () => void) => {
     if (!ids.length || busy) return;
     setBusy(true);
     const tracks: Omit<PlaylistTrack, 'id'>[] = [];
@@ -618,51 +618,55 @@ function AddYoutubeModal({ playlistId, onClose }: { playlistId: string; onClose:
     st.addPlaylistTracks(playlistId, tracks);
     st.notify(tracks.length === 1 ? 'Vídeo adicionado à playlist.' : `${tracks.length} vídeos adicionados à playlist.`);
     setBusy(false);
-    onClose();
+    close();
   };
 
   return (
     <Modal
       title="Adicionar vídeos do YouTube"
       onClose={onClose}
-      footer={
+      footer={(close) => (
         <>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
-          <button className="btn primary" disabled={!ids.length || busy} onClick={save}>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
+          <button className="btn primary" disabled={!ids.length || busy} onClick={() => save(close)}>
             {busy ? 'Buscando títulos…' : ids.length > 1 ? `Adicionar ${ids.length} vídeos` : 'Adicionar vídeo'}
           </button>
         </>
-      }
+      )}
     >
-      <div>
-        <label className="label" htmlFor="yt-links">Link(s) do YouTube</label>
-        <textarea
-          id="yt-links"
-          className="field"
-          rows={4}
-          autoFocus
-          value={raw}
-          onChange={(e) => setRaw(e.target.value)}
-          placeholder={'Cole um ou mais links (um por linha)\nhttps://www.youtube.com/watch?v=...\nhttps://youtu.be/...'}
-        />
-        <p className="hint">
-          {ids.length > 0
-            ? `${ids.length} ${ids.length === 1 ? 'vídeo reconhecido' : 'vídeos reconhecidos'}. O título é preenchido automaticamente.`
-            : 'Aceita links do YouTube, YouTube Music, youtu.be e Shorts.'}
-        </p>
-      </div>
-      {ids.length <= 1 && (
-        <div>
-          <label className="label" htmlFor="yt-title">Título personalizado (opcional)</label>
-          <input
-            id="yt-title"
-            className="field"
-            value={customTitle}
-            onChange={(e) => setCustomTitle(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && ids.length > 0 && save()}
-            placeholder="Deixe vazio para usar o título do YouTube"
-          />
-        </div>
+      {(close) => (
+        <>
+          <div>
+            <label className="label" htmlFor="yt-links">Link(s) do YouTube</label>
+            <textarea
+              id="yt-links"
+              className="field"
+              rows={4}
+              autoFocus
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+              placeholder={'Cole um ou mais links (um por linha)\nhttps://www.youtube.com/watch?v=...\nhttps://youtu.be/...'}
+            />
+            <p className="hint">
+              {ids.length > 0
+                ? `${ids.length} ${ids.length === 1 ? 'vídeo reconhecido' : 'vídeos reconhecidos'}. O título é preenchido automaticamente.`
+                : 'Aceita links do YouTube, YouTube Music, youtu.be e Shorts.'}
+            </p>
+          </div>
+          {ids.length <= 1 && (
+            <div>
+              <label className="label" htmlFor="yt-title">Título personalizado (opcional)</label>
+              <input
+                id="yt-title"
+                className="field"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && ids.length > 0 && save(close)}
+                placeholder="Deixe vazio para usar o título do YouTube"
+              />
+            </div>
+          )}
+        </>
       )}
     </Modal>
   );
@@ -683,13 +687,13 @@ function AddStation({ onClose }: { onClose: () => void }) {
     }
   })();
   const ok = Boolean(name.trim() && parsedUrl);
-  const save = () => {
+  const save = (close: () => void) => {
     if (!ok || !parsedUrl) return;
     useStore.getState().addStation({ name: name.trim(), urls: [parsedUrl.href], genre: genre.trim() || 'Minhas rádios', description: parsedUrl.hostname });
-    onClose();
+    close();
   };
   return (
-    <Modal title="Adicionar rádio" onClose={onClose} footer={<><button className="btn ghost" onClick={onClose}>Cancelar</button><button className="btn primary" disabled={!ok} onClick={save}>Adicionar rádio</button></>}>
+    <Modal title="Adicionar rádio" onClose={onClose} footer={(close) => <><button className="btn ghost" onClick={close}>Cancelar</button><button className="btn primary" disabled={!ok} onClick={() => save(close)}>Adicionar rádio</button></>}>
       <div><label className="label" htmlFor="rn">Nome</label><input id="rn" className="field" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Rádio Cultura FM" /></div>
       <div>
         <label className="label" htmlFor="ru">Endereço do stream</label>

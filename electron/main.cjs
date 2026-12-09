@@ -1,6 +1,20 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { Readable } = require('stream');
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'vertice-video',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      bypassCSP: true,
+    },
+  },
+]);
 
 const isDev = !!process.env.VITE_DEV_URL;
 const dataDir = () => app.getPath('userData');
@@ -366,7 +380,7 @@ app.on('web-contents-created', (_e, contents) => {
       // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr para não quebrar teclado ABNT2)
       if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || !contents.hostWebContents) return;
       const key = input.key.toLowerCase();
-      if (!input.shift && /^[1-8twlrk,]$/.test(key)) {
+      if (!input.shift && /^[1-6twlrk,]$/.test(key)) {
         _ev.preventDefault();
         contents.hostWebContents.send('web:key', key);
       } else if (input.shift && key === 't') {
@@ -394,6 +408,7 @@ else {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   app.whenReady().then(() => {
+    registerVideoProtocol();
     createWindow();
     // Atalho do Menu Iniciar com o ID do app: necessário para as notificações do Windows
     if (app.isPackaged && process.platform === 'win32') {
@@ -424,7 +439,13 @@ ipcMain.handle('theme:set', (_e, theme) => {
 ipcMain.handle('data:load', async () => {
   try {
     if (!fs.existsSync(dataFile())) return null;
-    return JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
+    if (Array.isArray(parsed?.videos)) {
+      for (const v of parsed.videos) {
+        if (v && v.kind === 'local' && typeof v.source === 'string') registerAllowedVideoPath(v.source);
+      }
+    }
+    return parsed;
   } catch (e) {
     // Mantém uma cópia do arquivo corrompido antes de recomeçar
     try { fs.copyFileSync(dataFile(), dataFile() + '.corrompido-' + Date.now()); } catch {}
@@ -1082,6 +1103,207 @@ ipcMain.handle('audio:youtubeMeta', async (_e, videoId) => {
     return typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null;
   } catch {
     return null;
+  }
+});
+
+/* ---------- Videoaulas locais (streaming seguro via vertice-video://) e YouTube ---------- */
+const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mkv', 'mov', 'ogv', 'avi'];
+const VIDEO_MIME = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.mov': 'video/quicktime',
+  '.ogv': 'video/ogg',
+  '.avi': 'video/x-msvideo',
+};
+const allowedVideoPaths = new Set();
+const normalizeVideoPath = (p) => {
+  try { return path.resolve(String(p || '')).toLowerCase(); } catch { return ''; }
+};
+function isVideoPath(p) {
+  if (typeof p !== 'string' || !p.trim()) return false;
+  return Boolean(VIDEO_MIME[path.extname(p.trim()).toLowerCase()]);
+}
+function registerAllowedVideoPath(p) {
+  if (!isVideoPath(p)) return false;
+  allowedVideoPaths.add(normalizeVideoPath(p));
+  return true;
+}
+
+function registerVideoProtocol() {
+  protocol.handle('vertice-video', (request) => {
+    try {
+      const u = new URL(request.url);
+      const rawPath = u.searchParams.get('p') || '';
+      if (!isVideoPath(rawPath)) return new Response('Formato não suportado.', { status: 403 });
+      const resolved = path.resolve(rawPath);
+      if (!allowedVideoPaths.has(resolved.toLowerCase())) {
+        return new Response('Acesso não autorizado.', { status: 403 });
+      }
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) return new Response('Arquivo inválido.', { status: 404 });
+      const fileSize = stat.size;
+      const mime = VIDEO_MIME[path.extname(resolved).toLowerCase()] || 'video/mp4';
+      if (fileSize === 0) {
+        return new Response(null, { status: 200, headers: { 'Accept-Ranges': 'bytes', 'Content-Length': '0', 'Content-Type': mime } });
+      }
+      const range = request.headers.get('range');
+
+      if (range) {
+        const m = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+        if (!m || (!m[1] && !m[2])) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
+        }
+        let start = 0;
+        let end = fileSize - 1;
+        if (!m[1] && m[2]) {
+          // Suffix range (ex.: bytes=-500 → últimos 500 bytes, comum para átomo moov de MP4)
+          const suffix = parseInt(m[2], 10);
+          if (!Number.isFinite(suffix) || suffix <= 0) {
+            return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
+          }
+          start = Math.max(0, fileSize - suffix);
+          end = fileSize - 1;
+        } else {
+          start = parseInt(m[1], 10);
+          end = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+        }
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= fileSize) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
+        }
+        const chunkSize = end - start + 1;
+        const stream = fs.createReadStream(resolved, { start, end });
+        return new Response(Readable.toWeb(stream), {
+          status: 206,
+          headers: {
+            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(chunkSize),
+            'Content-Type': mime,
+          },
+        });
+      }
+
+      const stream = fs.createReadStream(resolved);
+      return new Response(Readable.toWeb(stream), {
+        status: 200,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(fileSize),
+          'Content-Type': mime,
+        },
+      });
+    } catch {
+      return new Response('Arquivo não encontrado.', { status: 404 });
+    }
+  });
+}
+
+ipcMain.handle('video:pick', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Adicionar videoaulas',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Vídeos', extensions: VIDEO_EXTS }],
+  });
+  if (r.canceled) return [];
+  const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+  return [...r.filePaths]
+    .sort((a, b) => collator.compare(path.basename(a), path.basename(b)))
+    .map((p) => {
+      registerAllowedVideoPath(p);
+      return { path: p, name: path.basename(p).replace(/\.[^.]+$/, '') };
+    });
+});
+
+ipcMain.handle('video:pickFolder', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Importar pasta de videoaulas',
+    properties: ['openDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return [];
+  const root = r.filePaths[0];
+  const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
+  const found = [];
+  const walk = (dir, depth = 0) => {
+    if (depth > 3 || found.length >= 200) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => collator.compare(a.name, b.name));
+    for (const ent of entries) {
+      if (found.length >= 200) break;
+      if (ent.name.startsWith('.')) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full, depth + 1);
+      else if (ent.isFile() && isVideoPath(full)) {
+        registerAllowedVideoPath(full);
+        found.push({ path: full, name: ent.name.replace(/\.[^.]+$/, '') });
+      }
+    }
+  };
+  walk(root);
+  return found;
+});
+
+ipcMain.handle('video:register', async (_e, paths) => {
+  if (!Array.isArray(paths)) return false;
+  for (const p of paths) {
+    if (typeof p === 'string') registerAllowedVideoPath(p);
+  }
+  return true;
+});
+
+ipcMain.handle('video:exists', async (_e, p) => (isVideoPath(p) ? fs.existsSync(p) : false));
+
+ipcMain.handle('video:openExternal', async (_e, p) => {
+  if (!isVideoPath(p) || !fs.existsSync(p)) return false;
+  const err = await shell.openPath(p);
+  return !err;
+});
+
+ipcMain.handle('video:reveal', async (_e, p) => {
+  if (!isVideoPath(p)) return false;
+  shell.showItemInFolder(p);
+  return true;
+});
+
+ipcMain.handle('video:youtubePlaylist', async (_e, listId) => {
+  try {
+    if (!/^[a-zA-Z0-9_-]{10,}$/.test(String(listId || ''))) return [];
+    const url = `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`;
+    const res = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA(), 'Accept-Language': 'pt-BR,pt;q=0.9' } });
+    if (!res.ok) return [];
+    const html = await res.text();
+    const m = html.match(/var ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
+    if (!m) return [];
+    const json = JSON.parse(m[1]);
+    const items = [];
+    const seen = new Set();
+    const walk = (node) => {
+      if (!node || typeof node !== 'object' || items.length >= 120) return;
+      if (node.playlistVideoRenderer && typeof node.playlistVideoRenderer.videoId === 'string') {
+        const vr = node.playlistVideoRenderer;
+        const id = vr.videoId;
+        if (/^[a-zA-Z0-9_-]{11}$/.test(id) && !seen.has(id)) {
+          seen.add(id);
+          const title =
+            vr.title?.runs?.map((r) => r.text).join('') ||
+            vr.title?.simpleText ||
+            `Aula ${items.length + 1}`;
+          items.push({ videoId: id, title: title.trim() });
+        }
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const el of node) walk(el);
+      } else {
+        for (const val of Object.values(node)) walk(val);
+      }
+    };
+    walk(json);
+    return items;
+  } catch {
+    return [];
   }
 });
 

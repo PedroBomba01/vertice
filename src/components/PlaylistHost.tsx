@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Minimize2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
+import { useDelayedUnmount } from '../lib/motion';
 
 export default function PlaylistHost() {
   const sound = useStore((s) => s.sound);
@@ -216,14 +217,16 @@ export default function PlaylistHost() {
     return () => window.removeEventListener('message', onMsg);
   }, [track?.id, validYt]);
 
-  if (!validYt || !track) return null;
+  const { rendered: activeTrack, closing } = useDelayedUnmount(validYt && track ? track : null, 215);
 
-  const visible = sound.showVideo;
+  if (!activeTrack) return null;
+
+  const visible = Boolean(sound.showVideo && !closing && validYt && track);
 
   return (
     <div className={`yt-float${visible ? ' visible' : ''}`} aria-hidden={!visible}>
       <div className="yt-float-bar">
-        <span className="yt-float-title" title={track.title}>{track.title}</span>
+        <span className="yt-float-title" title={activeTrack.title}>{activeTrack.title}</span>
         <button className="icon-btn sm" onClick={prevTrack} aria-label="Anterior"><SkipBack size={13} /></button>
         <button className="icon-btn sm" onClick={toggleTrackPlay} aria-label={sound.trackPlaying ? 'Pausar' : 'Tocar'}>
           {sound.trackPlaying ? <Pause size={13} /> : <Play size={13} />}
@@ -233,23 +236,25 @@ export default function PlaylistHost() {
         <button className="icon-btn sm" onClick={stopTrack} aria-label="Fechar player" title="Parar e fechar"><X size={13} /></button>
       </div>
       <div className="yt-float-stage">
-        {bridge.native ? (
-          <webview
-            key={track.id}
-            ref={wvRef}
-            className="yt-webview"
-            src={`https://www.youtube.com/watch?v=${track.source}`}
-            partition="persist:vertice-web"
-          />
-        ) : (
-          <iframe
-            key={track.id}
-            ref={iframeRef}
-            className="yt-webview"
-            src={`https://www.youtube.com/embed/${track.source}?autoplay=1&enablejsapi=1&rel=0&playsinline=1`}
-            allow="autoplay; encrypted-media"
-            title={track.title}
-          />
+        {!closing && (
+          bridge.native ? (
+            <webview
+              key={activeTrack.id}
+              ref={wvRef}
+              className="yt-webview"
+              src={`https://www.youtube.com/watch?v=${activeTrack.source}`}
+              partition="persist:vertice-web"
+            />
+          ) : (
+            <iframe
+              key={activeTrack.id}
+              ref={iframeRef}
+              className="yt-webview"
+              src={`https://www.youtube.com/embed/${activeTrack.source}?autoplay=1&enablejsapi=1&rel=0&playsinline=1`}
+              allow="autoplay; encrypted-media"
+              title={activeTrack.title}
+            />
+          )
         )}
       </div>
     </div>

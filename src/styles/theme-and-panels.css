@@ -118,6 +118,103 @@
   }
 }
 
+@keyframes paneFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes slideLeftIn {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideLeftOut {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+
+@keyframes slideRightIn {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slideRightOut {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@keyframes searchIn {
+  from {
+    opacity: 0;
+    transform: translateX(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes searchOut {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(8px) scale(0.97);
+  }
+}
+
+@keyframes inlineBarIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 5px)) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+
+@keyframes inlineBarOut {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 4px)) scale(0.96);
+  }
+}
+
 @keyframes drawerReveal {
   from {
     opacity: 0;
@@ -138,6 +235,29 @@
     opacity: 1;
     transform: translateY(0) scale(1);
   }
+}
+
+/* Container expansível (abrir e fechar suaves com altura real) */
+.collapse-box {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    grid-template-rows 0.22s var(--ease),
+    opacity 0.18s var(--ease),
+    transform 0.22s var(--ease);
+}
+.collapse-box.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.collapse-box > .collapse-inner {
+  min-height: 0;
+  overflow: hidden;
 }
 
 .main > .page,
@@ -164,7 +284,14 @@
 .pl-empty,
 .stations,
 .essay-detail,
-.news-article > .art-inner {
+.essay-editor-pane,
+.essay-proposal-pane,
+.essay-review-pane,
+.library-shell,
+.news-article > .art-inner,
+.class-body,
+.lib-embedded,
+.hl-groups {
   animation: viewEnter 0.22s var(--ease) both;
 }
 
@@ -172,22 +299,27 @@
   animation: cardReveal 0.2s var(--ease) both;
 }
 
-.q-source-drawer,
-.q-note-box,
-.q-explanations,
 .q-result-banner,
-.q-pdf-extractor,
-.now-playing,
 .upd,
 .upd-notes {
   animation: drawerReveal 0.2s var(--ease) both;
 }
 
 .sum-slash-menu,
-.sum-inline-bar,
 .pdf-sel-pop,
 .pdf-color-pop {
   animation: menuIn 0.15s var(--ease) both;
+}
+.sum-slash-menu.closing {
+  animation: menuOut 0.13s var(--ease) forwards;
+  pointer-events: none;
+}
+.sum-inline-bar {
+  animation: inlineBarIn 0.15s var(--ease) both;
+}
+.sum-inline-bar.closing {
+  animation: inlineBarOut 0.13s var(--ease) forwards;
+  pointer-events: none;
 }
 
 /* ---------- playlists no pomodoro ---------- */
@@ -365,6 +497,10 @@
   position: relative;
   overflow: hidden;
   animation: paneFade 0.2s var(--ease) both;
+}
+.web-pdf-pane.closing {
+  animation: paneFadeOut 0.16s var(--ease) forwards;
+  pointer-events: none;
 }
 .web-pdf-pane > .reader-pane {
   flex: 1;

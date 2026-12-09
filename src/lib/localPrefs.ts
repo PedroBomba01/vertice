@@ -14,6 +14,7 @@ export const BACKUP_PREF_KEYS = [
   'vertice-pdf-zoom',
   'vertice-summary-font',
   'vertice-dash-range-v1',
+  'vertice-video-rate',
 ] as const;
 
 export function snapshotLocalPrefs(): Record<string, string> {

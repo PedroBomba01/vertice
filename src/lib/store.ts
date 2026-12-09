@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, TrashItem, View } from './types';
+import type { Data, Essay, EssayThemeItem, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, TrashItem, VideoLesson, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { fmtMinutes, newTopic, nextInk, uid } from './util';
@@ -9,6 +9,7 @@ import type { AmbientId } from './audio';
 import { ANKI_SUBJECT_ID, durationOf, restoreTimer, sessionTimestampForDay, toSavedTimer, upsertFocusSession, type Timer } from './timer';
 
 export { ANKI_SUBJECT_ID };
+export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira';
 
 interface Sound {
   stationId: string | null;
@@ -28,6 +29,12 @@ interface State {
   data: Data;
   view: View;
   subjectId: string | null;
+  topicId: string | null;
+  topicTab: 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'notas';
+  activeVideoId: string | null;
+  courseTab: 'materias' | 'biblioteca';
+  libraryTab: 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira';
+  returnTopic: { subjectId: string; topicId: string } | null;
   timer: Timer;
   sound: Sound;
   toast: { id: number; text: string } | null;
@@ -37,6 +44,16 @@ interface State {
   go(v: View): void;
   openShortcuts(): void;
   openSummaries(): void;
+  openLibrary(tab?: 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira'): void;
+  setCourseTab(t: 'materias' | 'biblioteca'): void;
+  setLibraryTab(t: 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira'): void;
+  openTopic(subjectId: string, topicId: string, opts?: { tab?: 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'notas'; videoId?: string }): void;
+  closeTopic(): void;
+  setTopicTab(tab: 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'notas'): void;
+  setActiveVideo(id: string | null): void;
+  setReturnTopic(ctx: { subjectId: string; topicId: string } | null): void;
+  returnToTopic(): void;
+  recordLastStudied(item: Omit<LastStudied, 'at'>): void;
   commandOpen: boolean;
   toggleCommand(open?: boolean): void;
   settingsTab: 'geral' | 'atalhos';
@@ -53,7 +70,7 @@ interface State {
   updateSession(id: string, patch: { date?: string; minutes?: number; subjectId?: string | null }): void;
   removeSession(id: string): void;
 
-  // edital
+  // edital / matérias
   selectSubject(id: string | null): void;
   addSubject(name: string): string;
   updateSubject(id: string, patch: Partial<Subject>): void;
@@ -64,6 +81,12 @@ interface State {
   removeTopic(subjectId: string, topicId: string): void;
   moveTopic(subjectId: string, from: number, to: number): void;
   importEdital(blocks: { subject?: string; topics: { title: string; level: number }[] }[], fallbackSubjectId?: string): number;
+
+  // videoaulas
+  addVideos(items: Omit<VideoLesson, 'id' | 'addedAt' | 'watched'>[]): string[];
+  updateVideo(id: string, patch: Partial<VideoLesson>): void;
+  removeVideo(id: string): void;
+  moveVideo(id: string, dir: -1 | 1): void;
 
   // tarefas
   tasksOpen: boolean;
@@ -231,6 +254,8 @@ function mergeWithEmpty(d: Partial<Data>): Data {
     stations: Array.isArray(d.stations) ? d.stations : base.stations,
     pdfs: Array.isArray(d.pdfs) ? d.pdfs : base.pdfs,
     openPdfIds: Array.isArray(d.openPdfIds) ? d.openPdfIds : base.openPdfIds,
+    videos: Array.isArray(d.videos) ? d.videos : base.videos,
+    lastStudied: d.lastStudied && typeof d.lastStudied === 'object' ? d.lastStudied : undefined,
     playlists: Array.isArray(d.playlists) ? d.playlists : base.playlists,
     essays: Array.isArray(d.essays) ? d.essays : base.essays,
     essayThemes: Array.isArray(d.essayThemes) ? d.essayThemes : base.essayThemes,
@@ -287,6 +312,12 @@ export const useStore = create<State>((set, get) => {
     data: emptyData(),
     view: 'inicio',
     subjectId: null,
+    topicId: null,
+    topicTab: 'aulas',
+    activeVideoId: null,
+    courseTab: 'materias',
+    libraryTab: 'arquivos',
+    returnTopic: null,
     timer: { mode: 'focus', running: false, endsAt: null, remaining: 25 * 60000, completed: 0, startedAt: null, accrued: 0, sessionId: null },
     sound: loadSound(),
     toast: null,
@@ -343,10 +374,90 @@ export const useStore = create<State>((set, get) => {
     go(view) {
       if (view === 'tarefas') { set((s) => ({ tasksOpen: !s.tasksOpen })); return; }
       if (view === 'ajustes') set({ view, settingsTab: 'geral' });
+      else if (view === 'edital') set({ view: 'edital', courseTab: 'materias' });
       else set({ view });
     },
     openShortcuts() { set({ view: 'ajustes', settingsTab: 'atalhos' }); },
-    openSummaries() { set({ view: 'pdf', materialsTab: 'resumos' }); },
+    openSummaries() { set({ view: 'edital', courseTab: 'biblioteca', libraryTab: 'resumos', materialsTab: 'resumos', summaryOpen: null, returnTopic: null }); },
+    openLibrary(tab = 'arquivos') {
+      const matTab = tab === 'resumos' ? 'resumos' : tab === 'lixeira' ? 'lixeira' : 'arquivos';
+      set({
+        view: 'edital',
+        courseTab: 'biblioteca',
+        libraryTab: tab,
+        materialsTab: matTab,
+        pdfOpen: null,
+        summaryOpen: null,
+        returnTopic: null,
+      });
+    },
+    setCourseTab(courseTab) { set({ courseTab }); },
+    setLibraryTab(libraryTab) {
+      const matTab = libraryTab === 'resumos' ? 'resumos' : libraryTab === 'lixeira' ? 'lixeira' : 'arquivos';
+      set({ libraryTab, materialsTab: matTab });
+    },
+    openTopic(subjectId, topicId, opts) {
+      const st = get();
+      const subj = st.data.subjects.find((s) => s.id === subjectId);
+      const topic = subj?.topics.find((t) => t.id === topicId);
+      const tab = opts?.tab || (opts?.videoId ? 'aulas' : 'aulas');
+      set({
+        view: 'edital',
+        courseTab: 'materias',
+        subjectId,
+        topicId,
+        topicTab: tab,
+        activeVideoId: opts?.videoId ?? null,
+        returnTopic: null,
+      });
+      if (subj && topic) {
+        get().recordLastStudied({
+          subjectId,
+          topicId,
+          kind: opts?.videoId ? 'video' : 'topic',
+          itemId: opts?.videoId,
+          title: topic.title,
+        });
+      }
+    },
+    closeTopic() { set({ topicId: null, activeVideoId: null }); },
+    setTopicTab(topicTab) { set({ topicTab }); },
+    setActiveVideo(activeVideoId) {
+      set({ activeVideoId });
+      if (activeVideoId) {
+        const v = (get().data.videos || []).find((x) => x.id === activeVideoId);
+        if (v) {
+          get().recordLastStudied({
+            subjectId: v.subjectId,
+            topicId: v.topicId,
+            kind: 'video',
+            itemId: v.id,
+            title: v.title,
+          });
+        }
+      }
+    },
+    setReturnTopic(returnTopic) { set({ returnTopic }); },
+    returnToTopic() {
+      const rt = get().returnTopic;
+      if (rt) {
+        set({
+          view: 'edital',
+          courseTab: 'materias',
+          subjectId: rt.subjectId,
+          topicId: rt.topicId,
+          returnTopic: null,
+          pdfOpen: null,
+          summaryOpen: null,
+        });
+      } else {
+        set({ view: 'edital', courseTab: 'biblioteca', pdfOpen: null, summaryOpen: null });
+      }
+    },
+    recordLastStudied(item) {
+      const next: LastStudied = { ...item, at: Date.now() };
+      mut((d) => ({ ...d, lastStudied: next }));
+    },
     commandOpen: false,
     toggleCommand(open) { set((s) => ({ commandOpen: open ?? !s.commandOpen })); },
     tasksOpen: false,
@@ -392,6 +503,9 @@ export const useStore = create<State>((set, get) => {
       set({
         data: d,
         subjectId: d.subjects[0]?.id ?? null,
+        topicId: null,
+        activeVideoId: null,
+        returnTopic: null,
         pdfOpen: null,
         pdfSplit: null,
         webPdfId: null,
@@ -408,9 +522,14 @@ export const useStore = create<State>((set, get) => {
     startEmpty() { mut((d) => ({ ...d, welcomed: true })); },
     replaceData(d) {
       const data = { ...mergeWithEmpty(d), timer: undefined };
+      const localVideoPaths = (data.videos || []).filter((v) => v.kind === 'local').map((v) => v.source);
+      if (localVideoPaths.length) bridge.videoRegister(localVideoPaths);
       set({
         data,
         subjectId: data.subjects[0]?.id ?? null,
+        topicId: null,
+        activeVideoId: null,
+        returnTopic: null,
         pdfOpen: null,
         pdfSplit: null,
         webPdfId: null,
@@ -425,12 +544,12 @@ export const useStore = create<State>((set, get) => {
       persistNow(data);
     },
 
-    /* edital */
-    selectSubject(id) { set({ subjectId: id }); },
+    /* edital / matérias */
+    selectSubject(id) { set({ subjectId: id, topicId: null, activeVideoId: null }); },
     addSubject(name) {
       const id = uid();
       mut((d) => ({ ...d, subjects: [...d.subjects, { id, name, ink: nextInk(d.subjects.map((s) => s.ink)), weight: 1, topics: [] }] }));
-      set({ subjectId: id });
+      set({ subjectId: id, topicId: null, activeVideoId: null });
       return id;
     },
     updateSubject(id, patch) { mapSubject(id, (s) => ({ ...s, ...patch })); },
@@ -479,11 +598,15 @@ export const useStore = create<State>((set, get) => {
             }
             return tr;
           }),
+          videos: (d.videos || []).filter((v) => v.subjectId !== id),
+          lastStudied: d.lastStudied?.subjectId === id ? undefined : d.lastStudied,
           timer: d.timer?.subjectId === id ? { ...d.timer, subjectId: undefined } : d.timer,
         };
       });
       set((s) => ({
         subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
+        topicId: s.subjectId === id ? null : s.topicId,
+        activeVideoId: s.subjectId === id ? null : s.activeVideoId,
       }));
     },
     moveSubject(id, dir) {
@@ -526,6 +649,8 @@ export const useStore = create<State>((set, get) => {
         summaries: (d.summaries || []).map((sum) =>
           sum.topicIds.includes(topicId) ? { ...sum, topicIds: sum.topicIds.filter((tid) => tid !== topicId) } : sum,
         ),
+        videos: (d.videos || []).map((v) => (v.topicId === topicId ? { ...v, topicId: undefined } : v)),
+        lastStudied: d.lastStudied?.topicId === topicId ? undefined : d.lastStudied,
         trash: (d.trash || []).map((tr) => {
           if (tr.kind === 'pdf') {
             const excerpts = tr.doc.excerpts?.filter((ex) => ex.topicId !== topicId);
@@ -544,6 +669,7 @@ export const useStore = create<State>((set, get) => {
           return tr;
         }),
       }));
+      set((s) => (s.topicId === topicId ? { topicId: null, activeVideoId: null } : {}));
     },
     moveTopic(subjectId, from, to) {
       mapSubject(subjectId, (s) => {
@@ -578,6 +704,82 @@ export const useStore = create<State>((set, get) => {
       });
       if (firstNew) set({ subjectId: firstNew });
       return count;
+    },
+
+    /* videoaulas */
+    addVideos(items) {
+      if (!items.length) return [];
+      const now = Date.now();
+      const created: VideoLesson[] = [];
+      const localPaths: string[] = [];
+      mut((d) => {
+        const list = [...(d.videos || [])];
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          const dup = list.find(
+            (v) =>
+              v.subjectId === it.subjectId &&
+              (v.topicId || '') === (it.topicId || '') &&
+              v.kind === it.kind &&
+              v.source.toLowerCase() === it.source.toLowerCase(),
+          );
+          if (dup) continue;
+          const sameGroup = list.filter((v) => v.subjectId === it.subjectId && (v.topicId || '') === (it.topicId || ''));
+          const maxOrder = sameGroup.reduce((acc, v, idx) => Math.max(acc, typeof v.order === 'number' ? v.order : idx), -1);
+          const v: VideoLesson = {
+            ...it,
+            id: uid() + i,
+            watched: false,
+            order: maxOrder + 1,
+            addedAt: now + i,
+          };
+          list.push(v);
+          created.push(v);
+          if (v.kind === 'local') localPaths.push(v.source);
+        }
+        return { ...d, videos: list };
+      });
+      if (localPaths.length) bridge.videoRegister(localPaths);
+      return created.map((v) => v.id);
+    },
+    updateVideo(id, patch) {
+      mut((d) => ({
+        ...d,
+        videos: (d.videos || []).map((v) => {
+          if (v.id !== id) return v;
+          const next: VideoLesson = { ...v, ...patch };
+          if (patch.watched === true && !v.watched) next.watchedAt = Date.now();
+          else if (patch.watched === false) next.watchedAt = undefined;
+          return next;
+        }),
+      }));
+    },
+    removeVideo(id) {
+      mut((d) => ({
+        ...d,
+        videos: (d.videos || []).filter((v) => v.id !== id),
+        lastStudied: d.lastStudied?.itemId === id ? undefined : d.lastStudied,
+      }));
+      set((s) => (s.activeVideoId === id ? { activeVideoId: null } : {}));
+    },
+    moveVideo(id, dir) {
+      mut((d) => {
+        const all = [...(d.videos || [])];
+        const target = all.find((v) => v.id === id);
+        if (!target) return d;
+        const group = all
+          .filter((v) => v.subjectId === target.subjectId && (v.topicId || '') === (target.topicId || ''))
+          .sort((a, b) => (a.order ?? a.addedAt) - (b.order ?? b.addedAt));
+        const idx = group.findIndex((v) => v.id === id);
+        const swap = idx + dir;
+        if (idx < 0 || swap < 0 || swap >= group.length) return d;
+        [group[idx], group[swap]] = [group[swap], group[idx]];
+        const orderById = new Map(group.map((v, i) => [v.id, i]));
+        return {
+          ...d,
+          videos: all.map((v) => (orderById.has(v.id) ? { ...v, order: orderById.get(v.id)! } : v)),
+        };
+      });
     },
 
     /* tarefas */
@@ -644,26 +846,32 @@ export const useStore = create<State>((set, get) => {
       return ids;
     },
     openPdf(id, page) {
-      const targetPage = page && page >= 1 ? Math.floor(page) : undefined;
-      if (id) {
-        mut((d) => {
-          const openPdfIds = [...(d.openPdfIds || [])];
-          if (!openPdfIds.includes(id)) openPdfIds.push(id);
-          return {
-            ...d,
-            openPdfIds,
-            pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)),
-          };
-        });
+      if (!id) {
+        get().openLibrary('arquivos');
+        return;
       }
+      const targetPage = page && page >= 1 ? Math.floor(page) : undefined;
+      const doc = (get().data.pdfs || []).find((p) => p.id === id);
+      mut((d) => {
+        const openPdfIds = [...(d.openPdfIds || [])];
+        if (!openPdfIds.includes(id)) openPdfIds.push(id);
+        return {
+          ...d,
+          openPdfIds,
+          pdfs: (d.pdfs || []).map((p) => (p.id === id ? { ...p, openedAt: Date.now() } : p)),
+          lastStudied: doc
+            ? { subjectId: doc.subjectId || '', topicId: doc.topicId, kind: 'pdf' as const, itemId: doc.id, title: doc.name, at: Date.now() }
+            : d.lastStudied,
+        };
+      });
       set((s) => {
-        const jump = id && targetPage ? { id, page: targetPage, seq: ++pdfJumpSeq, target: 'pdf' as const } : s.pdfJump;
-        if (id && targetPage && s.pdfSplit === id && s.pdfOpen) {
+        const jump = targetPage ? { id, page: targetPage, seq: ++pdfJumpSeq, target: 'pdf' as const } : s.pdfJump;
+        if (targetPage && s.pdfSplit === id && s.pdfOpen) {
           return { pdfJump: jump, view: 'pdf', materialsTab: 'arquivos' };
         }
         return {
           pdfOpen: id,
-          pdfSplit: id === null ? null : s.pdfSplit === id ? s.pdfOpen : s.pdfSplit,
+          pdfSplit: s.pdfSplit === id ? s.pdfOpen : s.pdfSplit,
           pdfJump: jump,
           view: 'pdf',
           materialsTab: 'arquivos',
@@ -717,6 +925,10 @@ export const useStore = create<State>((set, get) => {
         } else {
           const nextActive = nextList[idx] ?? nextList[idx - 1] ?? null;
           set({ pdfOpen: nextActive, pdfSplit: null });
+          if (!nextActive && get().view === 'pdf') {
+            if (get().returnTopic) get().returnToTopic();
+            else get().openLibrary('arquivos');
+          }
         }
       } else if (curSplit === id) {
         set({ pdfSplit: null });
@@ -801,14 +1013,23 @@ export const useStore = create<State>((set, get) => {
         pdfs: (d.pdfs || []).filter((x) => x.id !== id),
         openPdfIds: nextList,
         editalPdfId: d.editalPdfId === id ? undefined : d.editalPdfId,
+        lastStudied: d.lastStudied?.itemId === id ? undefined : d.lastStudied,
         trash: removed
           ? [{ id: uid(), kind: 'pdf', deletedAt: Date.now(), doc: removed } as TrashItem, ...(d.trash || [])]
           : (d.trash || []),
       }));
       if (get().pdfOpen === id) {
         const curSplit = get().pdfSplit;
-        if (curSplit && curSplit !== id) set({ pdfOpen: curSplit, pdfSplit: null });
-        else set({ pdfOpen: nextList[idx] ?? nextList[idx - 1] ?? null, pdfSplit: null });
+        if (curSplit && curSplit !== id) {
+          set({ pdfOpen: curSplit, pdfSplit: null });
+        } else {
+          const nextActive = nextList[idx] ?? nextList[idx - 1] ?? null;
+          set({ pdfOpen: nextActive, pdfSplit: null });
+          if (!nextActive && get().view === 'pdf') {
+            if (get().returnTopic) get().returnToTopic();
+            else get().openLibrary('arquivos');
+          }
+        }
       } else if (get().pdfSplit === id) {
         set({ pdfSplit: null });
       }
@@ -854,7 +1075,27 @@ export const useStore = create<State>((set, get) => {
     questionJump: null,
     jumpToQuestion(id) {
       questionJumpSeq += 1;
-      set({ view: 'questoes', questionJump: { id, seq: questionJumpSeq } });
+      const q = (get().data.questions || []).find((x) => x.id === id);
+      if (q?.subjectId && q?.topicId) {
+        const subj = get().data.subjects.find((s) => s.id === q.subjectId);
+        if (subj?.topics.some((t) => t.id === q.topicId)) {
+          set({
+            view: 'edital',
+            courseTab: 'materias',
+            subjectId: q.subjectId,
+            topicId: q.topicId,
+            topicTab: 'questoes',
+            questionJump: { id, seq: questionJumpSeq },
+          });
+          return;
+        }
+      }
+      set({
+        view: 'edital',
+        courseTab: 'biblioteca',
+        libraryTab: 'questoes',
+        questionJump: { id, seq: questionJumpSeq },
+      });
     },
     addQuestions(items) {
       const now = Date.now();
@@ -918,11 +1159,22 @@ export const useStore = create<State>((set, get) => {
         set({ summaryOpen: null });
         return;
       }
-      const exists = (get().data.summaries || []).some((s) => s.id === id);
-      if (!exists) {
-        set({ summaryOpen: null, view: 'pdf', materialsTab: 'resumos' });
+      const target = (get().data.summaries || []).find((s) => s.id === id);
+      if (!target) {
+        get().openLibrary('resumos');
         return;
       }
+      mut((d) => ({
+        ...d,
+        lastStudied: {
+          subjectId: target.subjectId || '',
+          topicId: target.topicIds[0],
+          kind: 'summary' as const,
+          itemId: target.id,
+          title: target.title,
+          at: Date.now(),
+        },
+      }));
       set((s) => ({
         summaryOpen: id,
         summaryDraft: null,
@@ -954,7 +1206,14 @@ export const useStore = create<State>((set, get) => {
       });
     },
     startNewSummary(draft) {
-      set({ summaryOpen: null, summaryDraft: draft ?? {}, view: 'pdf', materialsTab: 'resumos' });
+      set({
+        summaryOpen: null,
+        summaryDraft: draft ?? {},
+        view: 'edital',
+        courseTab: 'biblioteca',
+        libraryTab: 'resumos',
+        materialsTab: 'resumos',
+      });
     },
     clearSummaryDraft() {
       set({ summaryDraft: null });
@@ -993,9 +1252,11 @@ export const useStore = create<State>((set, get) => {
     },
     removeSummary(id) {
       const removed = (get().data.summaries || []).find((s) => s.id === id);
+      const wasOpenFull = get().summaryOpen === id && get().view === 'pdf';
       mut((d) => ({
         ...d,
         summaries: (d.summaries || []).filter((s) => s.id !== id),
+        lastStudied: d.lastStudied?.itemId === id ? undefined : d.lastStudied,
         trash: removed
           ? [{ id: uid(), kind: 'summary', deletedAt: Date.now(), summary: removed } as TrashItem, ...(d.trash || [])]
           : (d.trash || []),
@@ -1009,6 +1270,10 @@ export const useStore = create<State>((set, get) => {
           summaryScrolls: nextScrolls,
         };
       });
+      if (wasOpenFull) {
+        if (get().returnTopic) get().returnToTopic();
+        else get().openLibrary('resumos');
+      }
     },
     moveSummary(fromId, toId, after = false) {
       if (fromId === toId) return;

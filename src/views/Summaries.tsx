@@ -39,7 +39,7 @@ import {
 import { useStore } from '../lib/store';
 import { bridge, type SummaryAssetFile, type SummaryImportResult } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
-import { openAiWidget } from '../lib/aiWidget';
+import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
 import { HL_COLORS } from '../lib/pdf';
 import type { Subject, Summary, SummaryHighlight, SummarySource, SummaryStatus, Topic } from '../lib/types';
 import {
@@ -60,7 +60,7 @@ import {
   type TocHeading,
 } from '../lib/summary';
 import SummaryBlockEditor, { type SummaryTool } from '../components/SummaryBlocks';
-import { Empty, Mark, Modal, inkVar, useMenu, type MenuItem } from '../components/ui';
+import { Collapse, Empty, Mark, Modal, inkVar, useMenu, type MenuItem } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { googleSearchUrl, uid } from '../lib/util';
 
@@ -114,12 +114,13 @@ interface BatchImportReport {
   entries: BatchImportEntry[];
 }
 
-export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
+export default function Summaries({ tabsNode, embedded = false }: { tabsNode?: ReactNode; embedded?: boolean } = {}) {
   const summaries = useStore((s) => s.data.summaries) || [];
   const subjects = useStore((s) => s.data.subjects);
   const summaryOpen = useStore((s) => s.summaryOpen);
   const summaryDraft = useStore((s) => s.summaryDraft);
-  const { openSummary, openWebSummary, clearSummaryDraft, addSummary, updateSummary, removeSummary, moveSummary, sortSummariesAlphabetically, go, notify } = useStore.getState();
+  const returnTopic = useStore((s) => s.returnTopic);
+  const { openSummary, openWebSummary, clearSummaryDraft, addSummary, updateSummary, removeSummary, moveSummary, sortSummariesAlphabetically, returnToTopic, openLibrary, go, notify } = useStore.getState();
 
   const [query, setQuery] = useState('');
   const [filterSubject, setFilterSubject] = useState<string>('all');
@@ -359,7 +360,7 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
         danger: true,
         onClick: async () => {
           const confirmed = await ask(`Mover “${item.title}” para a lixeira?`, {
-            text: 'O resumo e as imagens vinculadas ficarão guardados na aba Lixeira em Materiais caso queira recuperá-lo depois.',
+            text: 'O resumo e as imagens vinculadas ficarão guardados na aba Lixeira em Biblioteca geral caso queira recuperá-lo depois.',
             action: 'Mover para a lixeira',
             danger: true,
           });
@@ -372,6 +373,13 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
     rowMenu.open(e, menuItems);
   };
 
+  const returnTopicTitle = useMemo(() => {
+    if (!returnTopic) return null;
+    const s = subjects.find((x) => x.id === returnTopic.subjectId);
+    const t = s?.topics.find((x) => x.id === returnTopic.topicId);
+    return t ? t.title : s?.name || null;
+  }, [returnTopic, subjects]);
+
   if (activeSummary) {
     return (
       <div className="page sum-page-reader">
@@ -380,7 +388,11 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
           summary={activeSummary}
           subject={activeSummary.subjectId ? subjectMap.get(activeSummary.subjectId) : undefined}
           subjects={subjects}
-          onBack={() => openSummary(null)}
+          backLabel={returnTopicTitle || 'Resumos'}
+          onBack={() => {
+            if (returnTopic) returnToTopic();
+            else openLibrary('resumos');
+          }}
         />
         {createModal && (
           <CreateSummaryModal
@@ -396,29 +408,53 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
   }
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>{tabsNode ? 'Materiais' : 'Resumos'}</h1>
-          <p>
-            {counts.total === 0
-              ? 'Guarde resumos de IA e anotações ligados ao seu edital.'
-              : `${counts.total} ${counts.total === 1 ? 'resumo' : 'resumos'}${counts.pending > 0 ? ` · ${counts.pending} a conferir` : ' · tudo conferido'}.`}
-          </p>
+    <div className={embedded ? 'lib-embedded' : 'page'}>
+      {embedded ? (
+        <div className="q-emb-bar">
+          <div className="q-emb-meta num">
+            <span><b>{counts.total}</b> {counts.total === 1 ? 'resumo' : 'resumos'}</span>
+            {counts.total > 0 && (
+              <>
+                <span className="sep">·</span>
+                <span>{counts.pending > 0 ? `${counts.pending} a conferir` : 'tudo conferido'}</span>
+              </>
+            )}
+          </div>
+          <div className="actions">
+            <button className="btn sm" onClick={openImportMenu} disabled={importingBatch}>
+              <Upload />{importingBatch ? 'Importando…' : 'Importar arquivos'}
+            </button>
+            <button className="btn sm primary" onClick={() => setCreateModal({})}>
+              <Plus />Colar resumo
+            </button>
+          </div>
         </div>
-        <div className="actions">
-          <button className="btn" onClick={() => go('marcacoes')}>
-            <Highlighter />Marcações
-          </button>
-          <button className="btn" onClick={openImportMenu} disabled={importingBatch}>
-            <Upload />{importingBatch ? 'Importando…' : 'Importar arquivos'}
-          </button>
-          <button className="btn primary" onClick={() => setCreateModal({})}>
-            <Plus />Colar resumo
-          </button>
-        </div>
-      </div>
-      {tabsNode}
+      ) : (
+        <>
+          <div className="page-head">
+            <div>
+              <h1>{tabsNode ? 'Materiais' : 'Resumos'}</h1>
+              <p>
+                {counts.total === 0
+                  ? 'Guarde resumos de IA e anotações ligados ao seu edital.'
+                  : `${counts.total} ${counts.total === 1 ? 'resumo' : 'resumos'}${counts.pending > 0 ? ` · ${counts.pending} a conferir` : ' · tudo conferido'}.`}
+              </p>
+            </div>
+            <div className="actions">
+              <button className="btn" onClick={() => openLibrary('marcacoes')}>
+                <Highlighter />Marcações
+              </button>
+              <button className="btn" onClick={openImportMenu} disabled={importingBatch}>
+                <Upload />{importingBatch ? 'Importando…' : 'Importar arquivos'}
+              </button>
+              <button className="btn primary" onClick={() => setCreateModal({})}>
+                <Plus />Colar resumo
+              </button>
+            </div>
+          </div>
+          {tabsNode}
+        </>
+      )}
 
       {summaries.length === 0 ? (
         <Empty
@@ -685,7 +721,10 @@ export default function Summaries({ tabsNode }: { tabsNode?: ReactNode } = {}) {
           initialSubjectId={createModal.subjectId}
           initialTopicIds={createModal.topicIds}
           imported={createModal.imported}
-          onClose={() => setCreateModal(null)}
+          onClose={() => {
+            setCreateModal(null);
+            if (returnTopic && !useStore.getState().summaryOpen) returnToTopic();
+          }}
         />
       )}
       {batchReport && (
@@ -749,6 +788,7 @@ export function SummaryReader({
   subject,
   subjects,
   onBack,
+  backLabel = 'Resumos',
   inBrowser = false,
   isFocused = true,
   onCloseSplit,
@@ -757,11 +797,13 @@ export function SummaryReader({
   subject?: Subject;
   subjects: Subject[];
   onBack?: () => void;
+  backLabel?: string;
   inBrowser?: boolean;
   isFocused?: boolean;
   onCloseSplit?: () => void;
 }) {
   const summaryJump = useStore((s) => s.summaryJump);
+  const aiOpen = useAiWidget((s) => !!s.request);
   const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, openSummaries, notify } = useStore.getState();
 
   const [assets, setAssets] = useState<Record<string, string>>({});
@@ -1107,8 +1149,13 @@ export function SummaryReader({
       );
       return;
     }
-    go('questoes');
-    notify('Nenhum tópico deste resumo tem caderno do TecConcursos vinculado. Você pode vincular na tela Edital.');
+    const st = useStore.getState();
+    if (summary.subjectId && summary.topicIds[0]) {
+      st.openTopic(summary.subjectId, summary.topicIds[0], { tab: 'questoes' });
+    } else {
+      st.openLibrary('questoes');
+    }
+    notify('Nenhum tópico deste resumo tem caderno do TecConcursos vinculado.');
   };
 
   const handleCreateReviewTask = () => {
@@ -1273,6 +1320,20 @@ export function SummaryReader({
     ctxMenu.open(e, items);
   };
 
+  const toggleAiWidget = () => {
+    const sel = window.getSelection();
+    const text = sel && sel.rangeCount && articleRef.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
+    if (text) {
+      openAiWidget({ text, title: summary.title, sourceLabel: summary.title });
+      return;
+    }
+    if (aiOpen) {
+      closeAiWidget();
+      return;
+    }
+    openAiWidget({ text: '', title: summary.title, sourceLabel: summary.title });
+  };
+
   if (editing) {
     return (
       <div className={inBrowser ? 'sum-browser-pane' : undefined}>
@@ -1384,68 +1445,70 @@ export function SummaryReader({
     </div>
   );
 
-  const highlightsDrawer = showHlDrawer && (
-    <div className="sum-hl-drawer">
-      <div className="sum-hl-drawer-head">
-        <span>
-          <Highlighter size={13} />
-          Marcações neste resumo ({highlights.length})
-        </span>
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <button
-            className="btn ghost sm"
-            onClick={() => go('marcacoes')}
-          >
-            Ver todas em Marcações
-          </button>
-          <button className="icon-btn sm" onClick={() => setShowHlDrawer(false)} aria-label="Fechar painel de marcações">
-            <X />
-          </button>
+  const highlightsDrawer = (
+    <Collapse open={showHlDrawer}>
+      <div className="sum-hl-drawer">
+        <div className="sum-hl-drawer-head">
+          <span>
+            <Highlighter size={13} />
+            Marcações neste resumo ({highlights.length})
+          </span>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button
+              className="btn ghost sm"
+              onClick={() => useStore.getState().openLibrary('marcacoes')}
+            >
+              Ver todas em Marcações
+            </button>
+            <button className="icon-btn sm" onClick={() => setShowHlDrawer(false)} aria-label="Fechar painel de marcações">
+              <X />
+            </button>
+          </div>
         </div>
+        {highlights.length === 0 ? (
+          <p className="sum-hl-empty">
+            Ative o Marca-texto (H) e arraste sobre um trecho, ou selecione um texto e clique com o botão direito.
+          </p>
+        ) : (
+          <div className="sum-hl-list">
+            {highlights.map((hl) => (
+              <div key={hl.id} className="sum-hl-item" style={{ '--hl': hl.color } as any}>
+                <button
+                  type="button"
+                  className="sum-hl-item-btn"
+                  onClick={() => scrollToHighlight(hl.id)}
+                  title="Ir para esta marcação"
+                >
+                  <span className="sum-hl-item-bar" />
+                  <span className="sum-hl-item-body">
+                    <span className="sum-hl-item-text">{hl.text}</span>
+                    {hl.headingText && <span className="sum-hl-item-sec">{hl.headingText}</span>}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  onClick={() => { navigator.clipboard?.writeText(hl.text).catch(() => {}); notify('Trecho copiado.'); }}
+                  title="Copiar trecho"
+                  aria-label="Copiar trecho"
+                >
+                  <Copy />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  onClick={() => handleEraseHighlight(hl.id)}
+                  title="Apagar marcação"
+                  aria-label="Apagar marcação"
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
-      {highlights.length === 0 ? (
-        <p className="sum-hl-empty">
-          Ative o Marca-texto (H) e arraste sobre um trecho, ou selecione um texto e clique com o botão direito.
-        </p>
-      ) : (
-        <div className="sum-hl-list">
-          {highlights.map((hl) => (
-            <div key={hl.id} className="sum-hl-item" style={{ '--hl': hl.color } as any}>
-              <button
-                type="button"
-                className="sum-hl-item-btn"
-                onClick={() => scrollToHighlight(hl.id)}
-                title="Ir para esta marcação"
-              >
-                <span className="sum-hl-item-bar" />
-                <span className="sum-hl-item-body">
-                  <span className="sum-hl-item-text">{hl.text}</span>
-                  {hl.headingText && <span className="sum-hl-item-sec">{hl.headingText}</span>}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="icon-btn sm"
-                onClick={() => { navigator.clipboard?.writeText(hl.text).catch(() => {}); notify('Trecho copiado.'); }}
-                title="Copiar trecho"
-                aria-label="Copiar trecho"
-              >
-                <Copy />
-              </button>
-              <button
-                type="button"
-                className="icon-btn sm"
-                onClick={() => handleEraseHighlight(hl.id)}
-                title="Apagar marcação"
-                aria-label="Apagar marcação"
-              >
-                <Trash2 />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    </Collapse>
   );
 
   const contentBody = (
@@ -1582,6 +1645,15 @@ export function SummaryReader({
           {toolsBar}
           <div className="sum-browser-right">
             <button
+              className={`icon-btn sm${aiOpen ? ' on' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={toggleAiWidget}
+              title={aiOpen ? 'Fechar Perguntar à IA' : 'Perguntar à IA sobre este resumo ou o trecho selecionado'}
+              aria-label="Perguntar à IA"
+            >
+              <Sparkles />
+            </button>
+            <button
               className="icon-btn sm"
               onClick={toggleStatus}
               title={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
@@ -1599,7 +1671,7 @@ export function SummaryReader({
             </button>
             <button
               className="icon-btn sm"
-              onClick={() => { openSummary(summary.id); openSummaries(); }}
+              onClick={() => openSummary(summary.id)}
               title="Abrir resumo em tela cheia"
               aria-label="Abrir resumo em tela cheia"
             >
@@ -1631,14 +1703,24 @@ export function SummaryReader({
       <div className="sum-reader-bar">
         <div className="sum-reader-bar-left">
           {onBack && (
-            <button className="btn ghost" onClick={onBack}>
-              <ArrowLeft />Resumos
+            <button className="btn ghost" onClick={onBack} title={backLabel}>
+              <ArrowLeft />
+              <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{backLabel}</span>
             </button>
           )}
           {toolsBar}
         </div>
 
         <div className="sum-reader-actions">
+          <button
+            className={`btn${aiOpen ? ' primary' : ''}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={toggleAiWidget}
+            title={aiOpen ? 'Fechar Perguntar à IA' : 'Perguntar à IA sobre este resumo ou o trecho selecionado'}
+          >
+            <Sparkles />Perguntar à IA
+          </button>
+
           <button
             className="btn"
             onClick={() => { openWebSummary(summary.id); go('web'); }}
@@ -1985,7 +2067,7 @@ function CreateSummaryModal({
     setContent((cur) => insertImageMarkdown(cur, picked));
   };
 
-  const save = async () => {
+  const save = async (close: () => void) => {
     const cleanTitle = title.trim();
     if (!cleanTitle || !content.trim()) return;
     const id = uid();
@@ -2007,7 +2089,7 @@ function CreateSummaryModal({
     );
     openSummary(id);
     notify('Resumo salvo.');
-    onClose();
+    close();
   };
 
   return (
@@ -2015,19 +2097,19 @@ function CreateSummaryModal({
       xl
       title={imported ? `Importar resumo · ${imported.fileName}` : 'Colar resumo'}
       onClose={onClose}
-      footer={
+      footer={(close) => (
         <>
           <span className="left faint" style={{ fontSize: 12 }}>
             {assets.length > 0
               ? `${assets.length} ${assets.length === 1 ? 'imagem anexada' : 'imagens anexadas'}`
               : 'Dica: comece com --- para preencher título, matéria, tópicos e fonte sozinho.'}
           </span>
-          <button className="btn ghost" onClick={onClose}>Cancelar</button>
-          <button className="btn primary" disabled={!title.trim() || !content.trim()} onClick={save}>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
+          <button className="btn primary" disabled={!title.trim() || !content.trim()} onClick={() => save(close)}>
             Salvar resumo
           </button>
         </>
-      }
+      )}
     >
       {(unmatchedSubject || unmatchedTopics.length > 0) && (
         <div className="sum-unmatched-banner" role="status">
@@ -2288,14 +2370,14 @@ function BatchImportReportModal({
       wide
       title={`Resumo da importação · ${report.sourceName}`}
       onClose={onClose}
-      footer={
+      footer={(close) => (
         <>
           <span className="left faint" style={{ fontSize: 12 }}>
             As alterações de matéria e tópicos são salvas automaticamente.
           </span>
-          <button className="btn primary" onClick={onClose}>Concluir</button>
+          <button className="btn primary" onClick={close}>Concluir</button>
         </>
-      }
+      )}
     >
       <div className={`sum-batch-banner${needsAttentionCount > 0 ? ' warn' : ' ok'}`}>
         {needsAttentionCount > 0 ? <AlertTriangle size={16} /> : <CheckCircle2 size={16} />}

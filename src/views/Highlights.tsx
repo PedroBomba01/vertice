@@ -43,7 +43,7 @@ type HighlightEntry =
 const UNLINKED_SUBJ = '__none__';
 const GENERAL_TOPIC = '__general__';
 
-export default function Highlights() {
+export default function Highlights({ embedded = false }: { embedded?: boolean } = {}) {
   const subjects = useStore((s) => s.data.subjects);
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
@@ -376,30 +376,47 @@ export default function Highlights() {
   }, [loading, entries.length, totalPdfsWithHl, totalSumsWithHl]);
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <h1>Marcações</h1>
-          <p>{summarySubtitle}</p>
-        </div>
-        <div className="actions">
-          <button className="btn" onClick={() => { openPdf(null); go('pdf'); }}>
-            <ArrowLeft />Arquivos
-          </button>
-          <button className="btn" onClick={() => openSummaries()}>
-            <NotebookText />Resumos
-          </button>
-          {extracting && <span className="faint" style={{ fontSize: 12.5, alignSelf: 'center', marginRight: 6 }}>Lendo textos dos PDFs…</span>}
-          {filtered.length > 0 && (
-            <button className="btn" onClick={handleCopyAll} title="Copiar todas as marcações filtradas">
-              <Copy />Copiar visíveis
+    <div className={embedded ? 'lib-embedded' : 'page'}>
+      {embedded ? (
+        <div className="q-emb-bar">
+          <div className="q-emb-meta">{summarySubtitle}</div>
+          <div className="actions">
+            {extracting && <span className="faint" style={{ fontSize: 12.5, alignSelf: 'center', marginRight: 6 }}>Lendo PDFs…</span>}
+            {filtered.length > 0 && (
+              <button className="btn sm" onClick={handleCopyAll} title="Copiar todas as marcações filtradas">
+                <Copy />Copiar visíveis
+              </button>
+            )}
+            <button className="icon-btn sm" onClick={() => setReloadSeq((n) => n + 1)} aria-label="Atualizar marcações" title="Atualizar marcações">
+              <RefreshCw className={loading || extracting ? 'spinning' : ''} />
             </button>
-          )}
-          <button className="icon-btn" onClick={() => setReloadSeq((n) => n + 1)} aria-label="Atualizar marcações" title="Atualizar marcações">
-            <RefreshCw className={loading || extracting ? 'spinning' : ''} />
-          </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="page-head">
+          <div>
+            <h1>Marcações</h1>
+            <p>{summarySubtitle}</p>
+          </div>
+          <div className="actions">
+            <button className="btn" onClick={() => useStore.getState().openLibrary('arquivos')}>
+              <ArrowLeft />Arquivos
+            </button>
+            <button className="btn" onClick={() => openSummaries()}>
+              <NotebookText />Resumos
+            </button>
+            {extracting && <span className="faint" style={{ fontSize: 12.5, alignSelf: 'center', marginRight: 6 }}>Lendo textos dos PDFs…</span>}
+            {filtered.length > 0 && (
+              <button className="btn" onClick={handleCopyAll} title="Copiar todas as marcações filtradas">
+                <Copy />Copiar visíveis
+              </button>
+            )}
+            <button className="icon-btn" onClick={() => setReloadSeq((n) => n + 1)} aria-label="Atualizar marcações" title="Atualizar marcações">
+              <RefreshCw className={loading || extracting ? 'spinning' : ''} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {!loading && entries.length === 0 ? (
         <Empty

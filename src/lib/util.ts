@@ -141,6 +141,50 @@ export const siteName = (url: string) => {
 export const googleSearchUrl = (text: string) =>
   'https://www.google.com/search?q=' + encodeURIComponent(text.trim());
 
+export const fmtSeconds = (sec: number): string => {
+  const s = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+};
+
+export function parseYoutubeVideoId(input: string): string | null {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
+  try {
+    const u = new URL(/^https?:/i.test(raw) ? raw : `https://${raw}`);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') {
+      const id = u.pathname.replace(/^\/+/, '').split('/')[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtube-nocookie.com') {
+      const v = u.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const m = /^\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{11})/.exec(u.pathname);
+      if (m) return m[1];
+    }
+  } catch {}
+  return null;
+}
+
+export function parseYoutubePlaylistId(input: string): string | null {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(/^https?:/i.test(raw) ? raw : `https://${raw}`);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
+      const list = u.searchParams.get('list');
+      if (list && /^[a-zA-Z0-9_-]{10,}$/.test(list)) return list;
+    }
+  } catch {}
+  return null;
+}
+
 export function parseJsonFromAiResponse(raw: string): any | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;

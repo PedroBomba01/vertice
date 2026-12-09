@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpenCheck, CheckSquare, Clock, FileText, Globe, Highlighter, Home, ListChecks,
-  Moon, Newspaper, NotebookText, PenTool, Search, Settings2, Sun, Zap,
+  Moon, Newspaper, NotebookText, PenTool, PlayCircle, Search, Settings2, Sun, Zap,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { usePresence } from '../lib/motion';
 import { SessionModal } from './SessionModal';
 import { todayKey } from '../lib/util';
 
@@ -25,7 +26,9 @@ const fold = (s: string) =>
 
 export default function CommandPalette() {
   const open = useStore((s) => s.commandOpen);
+  const { mounted, closing } = usePresence(open, 160);
   const subjects = useStore((s) => s.data.subjects);
+  const videos = useStore((s) => s.data.videos) || [];
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
@@ -42,8 +45,6 @@ export default function CommandPalette() {
 
   const close = () => {
     useStore.getState().toggleCommand(false);
-    setQuery('');
-    setIdx(0);
   };
 
   useEffect(() => {
@@ -54,7 +55,7 @@ export default function CommandPalette() {
   }, [open]);
 
   const allItems = useMemo<CommandItem[]>(() => {
-    if (!open) return [];
+    if (!mounted) return [];
     const st = useStore.getState();
     const subjectNameById = new Map(subjects.map((s) => [s.id, s.name]));
     const items: CommandItem[] = [];
@@ -91,47 +92,47 @@ export default function CommandPalette() {
       {
         id: 'nav:edital',
         group: 'Seções',
-        title: 'Edital',
-        subtitle: 'Matérias e tópicos',
+        title: 'Matérias',
+        subtitle: 'Matérias, assuntos, videoaulas e materiais',
         icon: <BookOpenCheck size={15} />,
-        keywords: 'edital materias topicos progresso',
-        run: () => { st.go('edital'); close(); },
+        keywords: 'edital materias assuntos topicos aulas progresso',
+        run: () => { st.setCourseTab('materias'); st.go('edital'); close(); },
       },
       {
         id: 'nav:pdf',
         group: 'Seções',
-        title: 'Materiais · Arquivos PDF',
-        subtitle: 'Leitor e biblioteca de PDFs',
+        title: 'Biblioteca · Arquivos PDF',
+        subtitle: 'Todos os seus PDFs em um só lugar',
         icon: <FileText size={15} />,
-        keywords: 'materiais pdf arquivos apostila',
-        run: () => { st.setMaterialsTab('arquivos'); st.go('pdf'); close(); },
+        keywords: 'biblioteca materiais pdf arquivos apostila',
+        run: () => { st.openLibrary('arquivos'); close(); },
       },
       {
         id: 'nav:resumos',
         group: 'Seções',
-        title: 'Materiais · Resumos',
+        title: 'Biblioteca · Resumos',
         subtitle: 'Seus resumos em Markdown',
         icon: <NotebookText size={15} />,
-        keywords: 'resumos markdown anotacoes materiais',
-        run: () => { st.openSummaries(); close(); },
-      },
-      {
-        id: 'nav:marcacoes',
-        group: 'Seções',
-        title: 'Marcações',
-        subtitle: 'Todos os destaques em PDFs e resumos',
-        icon: <Highlighter size={15} />,
-        keywords: 'marcacoes highlights marca texto grifos',
-        run: () => { st.go('marcacoes'); close(); },
+        keywords: 'biblioteca resumos markdown anotacoes materiais',
+        run: () => { st.openLibrary('resumos'); close(); },
       },
       {
         id: 'nav:questoes',
         group: 'Seções',
-        title: 'Questões',
-        subtitle: 'Banco de questões comentadas',
+        title: 'Biblioteca · Questões',
+        subtitle: 'Banco completo de questões comentadas',
         icon: <ListChecks size={15} />,
-        keywords: 'questoes caderno erros gabarito banca',
-        run: () => { st.go('questoes'); close(); },
+        keywords: 'biblioteca questoes caderno erros gabarito banca',
+        run: () => { st.openLibrary('questoes'); close(); },
+      },
+      {
+        id: 'nav:marcacoes',
+        group: 'Seções',
+        title: 'Biblioteca · Marcações',
+        subtitle: 'Todos os destaques em PDFs e resumos',
+        icon: <Highlighter size={15} />,
+        keywords: 'biblioteca marcacoes highlights marca texto grifos',
+        run: () => { st.openLibrary('marcacoes'); close(); },
       },
       {
         id: 'nav:redacoes',
@@ -189,28 +190,47 @@ export default function CommandPalette() {
       },
     );
 
-    // Matérias e tópicos do edital
+    // Matérias e assuntos
     for (const s of subjects) {
       items.push({
         id: `subj:${s.id}`,
         group: 'Matérias',
         title: s.name,
-        subtitle: `${s.topics.filter((t) => t.done).length}/${s.topics.length} tópicos concluídos`,
+        subtitle: `${s.topics.filter((t) => t.done).length}/${s.topics.length} assuntos concluídos`,
         icon: <BookOpenCheck size={15} />,
         keywords: s.name,
-        run: () => { st.selectSubject(s.id); st.go('edital'); close(); },
+        run: () => { st.setCourseTab('materias'); st.selectSubject(s.id); st.go('edital'); close(); },
       });
       for (const t of s.topics) {
         items.push({
           id: `topic:${s.id}:${t.id}`,
-          group: 'Tópicos do edital',
+          group: 'Assuntos',
           title: t.title,
           subtitle: `${s.name}${t.done ? ' · Concluído' : ''}`,
           icon: <BookOpenCheck size={15} />,
           keywords: `${t.title} ${s.name} ${t.notes || ''}`,
-          run: () => { st.selectSubject(s.id); st.go('edital'); close(); },
+          run: () => { st.openTopic(s.id, t.id); close(); },
         });
       }
+    }
+
+    // Videoaulas
+    for (const v of videos) {
+      const s = subjects.find((x) => x.id === v.subjectId);
+      const t = v.topicId ? s?.topics.find((x) => x.id === v.topicId) : undefined;
+      items.push({
+        id: `vid:${v.id}`,
+        group: 'Videoaulas',
+        title: v.title,
+        subtitle: [s?.name, t?.title, v.watched ? 'Assistida' : v.kind === 'youtube' ? 'YouTube' : 'Vídeo local'].filter(Boolean).join(' · '),
+        icon: <PlayCircle size={15} />,
+        keywords: `${v.title} ${s?.name || ''} ${t?.title || ''} video aula youtube`,
+        run: () => {
+          if (v.topicId) st.openTopic(v.subjectId, v.topicId, { tab: 'aulas', videoId: v.id });
+          else { st.setCourseTab('materias'); st.selectSubject(v.subjectId); st.go('edital'); }
+          close();
+        },
+      });
     }
 
     // PDFs
@@ -307,7 +327,7 @@ export default function CommandPalette() {
     }
 
     return items;
-  }, [open, subjects, pdfs, summaries, questions, essays, tasks, shortcuts, theme]);
+  }, [mounted, subjects, videos, pdfs, summaries, questions, essays, tasks, shortcuts, theme]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());
@@ -324,7 +344,7 @@ export default function CommandPalette() {
       let score = 1;
       if (titleN.startsWith(q)) score += 6;
       else if (titleN.includes(q)) score += 3;
-      if (item.group === 'Matérias' || item.group === 'PDFs' || item.group === 'Resumos') score += 1;
+      if (item.group === 'Matérias' || item.group === 'Videoaulas' || item.group === 'PDFs' || item.group === 'Resumos') score += 1;
       scored.push({ item, score });
     }
     scored.sort((a, b) => b.score - a.score);
@@ -341,83 +361,87 @@ export default function CommandPalette() {
     activeEl?.scrollIntoView({ block: 'nearest' });
   }, [idx, open]);
 
-  if (!open && !logOpen) return null;
-
-  if (!open && logOpen) {
-    return <SessionModal defaultDate={todayKey()} onClose={() => setLogOpen(false)} />;
-  }
+  if (!mounted && !logOpen) return null;
 
   return (
-    <div className="overlay cmd-overlay" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div
-        className="cmd-box"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Busca global"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            close();
-          } else if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setIdx((cur) => (results.length ? (cur + 1) % results.length : 0));
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setIdx((cur) => (results.length ? (cur - 1 + results.length) % results.length : 0));
-          } else if (e.key === 'Enter' && results[idx]) {
-            e.preventDefault();
-            results[idx].run();
-          }
-        }}
-      >
-        <div className="cmd-head">
-          <Search size={16} />
-          <input
-            ref={inputRef}
-            className="cmd-input"
-            value={query}
-            onChange={(e) => { setQuery(e.target.value); setIdx(0); }}
-            placeholder="Buscar matérias, tópicos, PDFs, resumos, marcações, questões…"
-            aria-label="Buscar em todo o Vértice"
-            spellCheck={false}
-          />
-          <kbd className="cmd-esc">Esc</kbd>
+    <>
+      {mounted && (
+        <div
+          className={`overlay cmd-overlay${closing ? ' closing' : ''}`}
+          onMouseDown={(e) => e.target === e.currentTarget && close()}
+        >
+          <div
+            className={`cmd-box${closing ? ' closing' : ''}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Busca global"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                close();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setIdx((cur) => (results.length ? (cur + 1) % results.length : 0));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setIdx((cur) => (results.length ? (cur - 1 + results.length) % results.length : 0));
+              } else if (e.key === 'Enter' && results[idx]) {
+                e.preventDefault();
+                results[idx].run();
+              }
+            }}
+          >
+            <div className="cmd-head">
+              <Search size={16} />
+              <input
+                ref={inputRef}
+                className="cmd-input"
+                value={query}
+                onChange={(e) => { setQuery(e.target.value); setIdx(0); }}
+                placeholder="Buscar matérias, assuntos, videoaulas, PDFs, resumos, questões…"
+                aria-label="Buscar em todo o Vértice"
+                spellCheck={false}
+              />
+              <kbd className="cmd-esc">Esc</kbd>
+            </div>
+            <div className="cmd-list" ref={listRef} role="listbox">
+              {results.length === 0 ? (
+                <div className="cmd-empty">Nenhum resultado para “{query}”.</div>
+              ) : (
+                results.map((item, i) => {
+                  const showGroup = i === 0 || results[i - 1].group !== item.group;
+                  return (
+                    <div key={item.id}>
+                      {showGroup && <div className="cmd-group">{item.group}</div>}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={i === idx}
+                        data-cmd-idx={i}
+                        className={`cmd-item${i === idx ? ' on' : ''}`}
+                        onMouseEnter={() => setIdx(i)}
+                        onClick={item.run}
+                      >
+                        <span className="cmd-ic">{item.icon}</span>
+                        <span className="cmd-meta">
+                          <span className="cmd-title">{item.title}</span>
+                          {item.subtitle && <span className="cmd-sub">{item.subtitle}</span>}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className="cmd-foot">
+              <span><kbd>↑</kbd> <kbd>↓</kbd> navegar</span>
+              <span><kbd>Enter</kbd> abrir</span>
+              <span><kbd>Esc</kbd> fechar</span>
+            </div>
+          </div>
         </div>
-        <div className="cmd-list" ref={listRef} role="listbox">
-          {results.length === 0 ? (
-            <div className="cmd-empty">Nenhum resultado para “{query}”.</div>
-          ) : (
-            results.map((item, i) => {
-              const showGroup = i === 0 || results[i - 1].group !== item.group;
-              return (
-                <div key={item.id}>
-                  {showGroup && <div className="cmd-group">{item.group}</div>}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={i === idx}
-                    data-cmd-idx={i}
-                    className={`cmd-item${i === idx ? ' on' : ''}`}
-                    onMouseEnter={() => setIdx(i)}
-                    onClick={item.run}
-                  >
-                    <span className="cmd-ic">{item.icon}</span>
-                    <span className="cmd-meta">
-                      <span className="cmd-title">{item.title}</span>
-                      {item.subtitle && <span className="cmd-sub">{item.subtitle}</span>}
-                    </span>
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-        <div className="cmd-foot">
-          <span><kbd>↑</kbd> <kbd>↓</kbd> navegar</span>
-          <span><kbd>Enter</kbd> abrir</span>
-          <span><kbd>Esc</kbd> fechar</span>
-        </div>
-      </div>
-    </div>
+      )}
+      {logOpen && <SessionModal defaultDate={todayKey()} onClose={() => setLogOpen(false)} />}
+    </>
   );
 }

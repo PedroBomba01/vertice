@@ -5,6 +5,7 @@ import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
 import { hostOf } from '../lib/util';
+import { useDelayedUnmount } from '../lib/motion';
 import { AppIcon, useMenu } from '../components/ui';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
@@ -35,7 +36,12 @@ export default function Browser({ visible }: { visible: boolean }) {
   const webPdfDoc = pdfs.find((p) => p.id === webPdfId) || null;
   const webSummary = !webPdfDoc ? (summaries.find((s) => s.id === webSummaryId) || null) : null;
   const webSummarySubject = webSummary?.subjectId ? subjects.find((s) => s.id === webSummary.subjectId) : undefined;
-  const hasSide = Boolean(webPdfDoc || webSummary);
+  const sidePayload = useMemo(
+    () => (webPdfDoc ? { kind: 'pdf' as const, doc: webPdfDoc } : webSummary ? { kind: 'summary' as const, summary: webSummary, subject: webSummarySubject } : null),
+    [webPdfDoc, webSummary, webSummarySubject],
+  );
+  const { rendered: activeSide, closing: sideClosing } = useDelayedUnmount(sidePayload, 165);
+  const hasSide = Boolean(activeSide);
 
   const tab = tabs.find((t) => t.id === active && !t.closing) ?? null;
   const [address, setAddress] = useState('');
@@ -193,7 +199,7 @@ export default function Browser({ visible }: { visible: boolean }) {
     sumMenu.open(e, [
       ...(webSummary ? [
         { label: `Mover navegador para a ${pdfSide === 'left' ? 'esquerda' : 'direita'}`, icon: <ArrowLeftRight />, onClick: togglePdfSide },
-        { label: 'Abrir em tela cheia', icon: <Maximize2 />, onClick: () => { openSummary(webSummary.id); openSummaries(); } },
+        { label: 'Abrir em tela cheia', icon: <Maximize2 />, onClick: () => openSummary(webSummary.id) },
         { label: 'Fechar resumo lateral', icon: <X />, danger: true, onClick: () => openWebSummary(null) },
         'sep' as const,
       ] : []),
@@ -457,7 +463,7 @@ export default function Browser({ visible }: { visible: boolean }) {
             : <Frame key={t.id + t.url} tab={t} active={t.id === active} />))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
         </div>
-        {hasSide && (
+        {activeSide && (
           <>
             <div
               className="split-resizer"
@@ -466,11 +472,11 @@ export default function Browser({ visible }: { visible: boolean }) {
               aria-label="Ajustar largura entre navegador e documento lateral"
               onMouseDown={startResize}
             />
-            <div className="web-pdf-pane" onMouseDown={() => setPaneFocus('pdf')}>
-              {webPdfDoc ? (
+            <div className={`web-pdf-pane${sideClosing ? ' closing' : ''}`} onMouseDown={() => setPaneFocus('pdf')}>
+              {activeSide.kind === 'pdf' ? (
                 <PdfReader
-                  key={webPdfDoc.id}
-                  doc={webPdfDoc}
+                  key={activeSide.doc.id}
+                  doc={activeSide.doc}
                   side={pdfSide}
                   isSplit
                   inBrowser
@@ -478,17 +484,17 @@ export default function Browser({ visible }: { visible: boolean }) {
                   onFocus={() => setPaneFocus('pdf')}
                   onCloseSplit={() => openWebPdf(null)}
                 />
-              ) : webSummary ? (
+              ) : (
                 <SummaryReader
-                  key={webSummary.id}
-                  summary={webSummary}
-                  subject={webSummarySubject}
+                  key={activeSide.summary.id}
+                  summary={activeSide.summary}
+                  subject={activeSide.subject}
                   subjects={subjects}
                   inBrowser
                   isFocused={visible && paneFocus === 'pdf'}
                   onCloseSplit={() => openWebSummary(null)}
                 />
-              ) : null}
+              )}
             </div>
           </>
         )}
