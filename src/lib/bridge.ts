@@ -4,6 +4,7 @@
 import JSZip from 'jszip';
 import { DEMO_SUMMARY_ASSETS } from './demo';
 import { restoreLocalPrefs, snapshotLocalPrefs } from './localPrefs';
+import { captureRectInBrowser, type CaptureRect } from './snip';
 
 type Found = { path: string; name: string; icon: string | null };
 export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'disabled'; version: string | null; notes: string; progress: number; error: string | null; current: string; enabled?: boolean; checkedAt: number }
@@ -13,6 +14,8 @@ export interface SummaryImportResult { markdown: string; fileName: string; asset
 export interface SummaryBatchImportItem extends SummaryImportResult { folderName?: string }
 export interface SummaryBatchImportResult { sourceName: string; items: SummaryBatchImportItem[] }
 export interface WebAskAiPayload { text: string; url?: string; title?: string }
+export interface WebFlashcardPayload { text?: string; imageDataUrl?: string; url?: string; title?: string }
+export interface WebSnipPayload { url?: string; title?: string }
 export interface AiExplainTurn { role: 'user' | 'model'; text: string }
 export interface AiExplainRequest {
   excerpt: string;
@@ -23,6 +26,25 @@ export interface AiExplainRequest {
 }
 export type AiExplainResult =
   | { ok: true; text: string; model?: string }
+  | { ok: false; error: string; noKey?: boolean };
+
+export interface AiFlashcardRequest {
+  text: string;
+  subjectName?: string;
+  topicTitle?: string;
+  mode?: 'mixed' | 'basic' | 'cloze';
+  count?: number;
+}
+
+export interface AiGeneratedFlashcard {
+  kind: 'basic' | 'cloze';
+  front: string;
+  back: string;
+  extra?: string;
+}
+
+export type AiFlashcardResult =
+  | { ok: true; cards: AiGeneratedFlashcard[] }
   | { ok: false; error: string; noKey?: boolean };
 
 export interface Bridge {
@@ -73,7 +95,11 @@ export interface Bridge {
   onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
   onWebKey(fn: (k: string) => void): (() => void) | void;
   onWebAskAi(fn: (p: WebAskAiPayload) => void): (() => void) | void;
+  onWebFlashcard(fn: (p: WebFlashcardPayload) => void): (() => void) | void;
+  onWebSnip(fn: (p: WebSnipPayload) => void): (() => void) | void;
+  captureRect(rect: CaptureRect): Promise<string | null>;
   askAi(payload: AiExplainRequest, signal?: AbortSignal): Promise<AiExplainResult>;
+  generateFlashcards(payload: AiFlashcardRequest, signal?: AbortSignal): Promise<AiFlashcardResult>;
   setTheme?(theme: 'dark' | 'light'): Promise<boolean>;
   timerSync?(state: TimerOverlayState): void;
   onTimerAction?(fn: (action: 'pause') => void): (() => void) | void;
@@ -609,6 +635,9 @@ const web: Bridge = {
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
   onWebAskAi() { return () => {}; },
+  onWebFlashcard() { return () => {}; },
+  onWebSnip() { return () => {}; },
+  captureRect(rect) { return captureRectInBrowser(rect); },
   async askAi(payload, signal) {
     try {
       const res = await fetch('/api/ai/explain', {
@@ -631,6 +660,32 @@ const web: Bridge = {
     } catch (err: any) {
       if (err?.name === 'AbortError') {
         return { ok: false, error: 'Consulta cancelada.' };
+      }
+      return { ok: false, error: 'Falha de conexão com o serviço de IA. Tente novamente.' };
+    }
+  },
+  async generateFlashcards(payload, signal) {
+    try {
+      const res = await fetch('/api/ai/flashcards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && Array.isArray(data.cards)) {
+        return { ok: true, cards: data.cards };
+      }
+      return {
+        ok: false,
+        noKey: Boolean(data?.noKey),
+        error: typeof data?.error === 'string' && data.error.trim()
+          ? data.error
+          : 'Não foi possível gerar flashcards com IA agora.',
+      };
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, error: 'Geração cancelada.' };
       }
       return { ok: false, error: 'Falha de conexão com o serviço de IA. Tente novamente.' };
     }
@@ -790,9 +845,22 @@ export const bridge: Bridge = w.vertice
       videoReveal: (p: string) => (typeof w.vertice.videoReveal === 'function' ? w.vertice.videoReveal(p) : Promise.resolve(false)),
       youtubePlaylist: (listId: string) => (typeof w.vertice.youtubePlaylist === 'function' ? w.vertice.youtubePlaylist(listId) : Promise.resolve([])),
       onWebAskAi: (fn: (p: WebAskAiPayload) => void) => (w.vertice.onWebAskAi ? w.vertice.onWebAskAi(fn) : () => {}),
+      onWebFlashcard: (fn: (p: WebFlashcardPayload) => void) => (w.vertice.onWebFlashcard ? w.vertice.onWebFlashcard(fn) : () => {}),
+      onWebSnip: (fn: (p: WebSnipPayload) => void) => (w.vertice.onWebSnip ? w.vertice.onWebSnip(fn) : () => {}),
+      captureRect: async (rect: CaptureRect) => {
+        if (typeof w.vertice.captureRect === 'function') {
+          const nativeShot = await w.vertice.captureRect(rect);
+          if (nativeShot) return nativeShot;
+        }
+        return captureRectInBrowser(rect);
+      },
       askAi: async (payload: AiExplainRequest) => {
         if (typeof w.vertice.askAi === 'function') return w.vertice.askAi(payload);
         return { ok: false, noKey: true, error: 'Recurso de IA indisponível nesta versão.' };
+      },
+      generateFlashcards: async (payload: AiFlashcardRequest) => {
+        if (typeof w.vertice.generateFlashcards === 'function') return w.vertice.generateFlashcards(payload);
+        return { ok: false, noKey: true, error: 'Geração de flashcards com IA indisponível nesta versão.' };
       },
       async pdfFromDrop(f: File) { const p = w.vertice.pathForFile(f); return p && p.toLowerCase().endsWith('.pdf') ? p : null; },
       async exportBackup(json: string) {

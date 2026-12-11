@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -169,6 +169,103 @@ async function start() {
 
       const text = await generateWithRetry(ai, contents);
       res.json({ ok: true, text, model: 'gemini-4-hydrogen' });
+    } catch (err) {
+      const mapped = formatApiError(err);
+      res.status(mapped.status).json({ ok: false, error: mapped.message });
+    }
+  });
+
+  app.post('/api/ai/flashcards', async (req, res) => {
+    const body = (req.body ?? {}) as {
+      text?: unknown;
+      subjectName?: unknown;
+      topicTitle?: unknown;
+      mode?: unknown;
+      count?: unknown;
+    };
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 6000) : '';
+    const subjectName = typeof body.subjectName === 'string' ? body.subjectName.trim().slice(0, 120) : '';
+    const topicTitle = typeof body.topicTitle === 'string' ? body.topicTitle.trim().slice(0, 160) : '';
+    const mode = body.mode === 'cloze' || body.mode === 'basic' ? body.mode : 'mixed';
+    const count = Math.max(1, Math.min(6, Number(body.count) || 3));
+
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'Envie um trecho ou texto de estudo para gerar flashcards.' });
+      return;
+    }
+
+    const ai = getAiClient();
+    if (!ai) {
+      res.status(503).json({ ok: false, noKey: true, error: 'Chave da API Gemini não configurada no servidor (Settings > Secrets).' });
+      return;
+    }
+
+    const flashcardInstruction = [
+      'Você é um especialista em elaboração de flashcards de alta retenção para concursos públicos no Brasil.',
+      'Crie flashcards atômicos, curtos, diretos e fiéis ao texto fornecido — sem inventar artigos, prazos ou dados.',
+      'Use HTML simples nos campos (<b>, <i>, <u>, <br>) seguindo esta convenção visual de cores do estudante:',
+      '- <b>negrito</b> (verde): regra principal, conceito-chave, resposta central.',
+      '- <i>itálico</i> (azul): termos técnicos, latim, exemplos ou detalhes complementares.',
+      '- <u>sublinhado</u> (vermelho): exceções, proibições, prazos críticos ou pegadinhas de prova.',
+      'Para cards do tipo "cloze", coloque o texto com omissões no campo "front" usando a sintaxe {{c1::trecho omitido}} (e opcionalmente {{c2::...}}) e deixe "back" vazio.',
+      'Para cards do tipo "basic", coloque uma pergunta direta em "front" e a resposta concisa em "back".',
+      'O campo "extra" é opcional para uma observação curta, súmula ou bizu.',
+    ].join('\n');
+
+    const modeHint =
+      mode === 'cloze'
+        ? 'Crie todos os cards no formato "cloze" (omissão de palavras).'
+        : mode === 'basic'
+          ? 'Crie todos os cards no formato "basic" (frente e verso).'
+          : 'Misture formato "basic" e "cloze" escolhendo o melhor para cada ponto.';
+
+    const promptLines = [
+      subjectName ? `Matéria: ${subjectName}` : '',
+      topicTitle ? `Assunto: ${topicTitle}` : '',
+      `Quantidade desejada: ${count} flashcards. ${modeHint}`,
+      '',
+      'Texto base:',
+      '"""',
+      text,
+      '"""',
+    ].filter(Boolean).join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptLines,
+        config: {
+          systemInstruction: flashcardInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                kind: { type: Type.STRING, description: '"basic" ou "cloze"' },
+                front: { type: Type.STRING, description: 'Pergunta ou texto com {{c1::...}} em HTML simples (<b>, <i>, <u>, <br>).' },
+                back: { type: Type.STRING, description: 'Resposta concisa em HTML simples (vazio quando kind for "cloze").' },
+                extra: { type: Type.STRING, description: 'Observação ou bizu curto opcional.' },
+              },
+              required: ['kind', 'front', 'back'],
+            },
+          },
+        },
+      });
+      const raw = (response.text ?? '[]').trim();
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) throw new Error('Formato inválido.');
+      const cards = parsed
+        .filter((x) => x && typeof x === 'object' && typeof x.front === 'string' && x.front.trim())
+        .slice(0, 6)
+        .map((x) => ({
+          kind: x.kind === 'cloze' ? 'cloze' : 'basic',
+          front: String(x.front).trim(),
+          back: x.kind === 'cloze' ? '' : String(x.back || '').trim(),
+          extra: typeof x.extra === 'string' && x.extra.trim() ? x.extra.trim() : undefined,
+        }));
+      res.json({ ok: true, cards });
     } catch (err) {
       const mapped = formatApiError(err);
       res.status(mapped.status).json({ ok: false, error: mapped.message });

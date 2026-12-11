@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, TrashItem, VideoLesson, View } from './types';
+import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, TrashItem, VideoLesson, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { fmtMinutes, newTopic, nextInk, uid } from './util';
@@ -7,9 +7,29 @@ import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
 import { ANKI_SUBJECT_ID, durationOf, restoreTimer, sessionTimestampForDay, toSavedTimer, upsertFocusSession, type Timer } from './timer';
+import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey } from './fsrs';
 
 export { ANKI_SUBJECT_ID };
-export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira';
+export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'flashcards' | 'marcacoes' | 'lixeira';
+export type TopicTab = 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'flashcards' | 'notas';
+
+export interface FlashcardInput {
+  kind: FlashcardKind;
+  header?: string;
+  front: string;
+  back: string;
+  extra?: string;
+  subjectId?: string;
+  topicId?: string;
+  tags?: string[];
+  source?: FlashcardSource;
+}
+
+export interface FlashcardUndoSnapshot {
+  card: Flashcard;
+  logId: string;
+  buriedSiblingIds: string[];
+}
 
 interface Sound {
   stationId: string | null;
@@ -30,10 +50,10 @@ interface State {
   view: View;
   subjectId: string | null;
   topicId: string | null;
-  topicTab: 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'notas';
+  topicTab: TopicTab;
   activeVideoId: string | null;
   courseTab: 'materias' | 'biblioteca';
-  libraryTab: 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira';
+  libraryTab: LibraryTab;
   returnTopic: { subjectId: string; topicId: string } | null;
   timer: Timer;
   sound: Sound;
@@ -44,20 +64,20 @@ interface State {
   go(v: View): void;
   openShortcuts(): void;
   openSummaries(): void;
-  openLibrary(tab?: 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira'): void;
+  openLibrary(tab?: LibraryTab): void;
   setCourseTab(t: 'materias' | 'biblioteca'): void;
-  setLibraryTab(t: 'arquivos' | 'resumos' | 'questoes' | 'marcacoes' | 'lixeira'): void;
-  openTopic(subjectId: string, topicId: string, opts?: { tab?: 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'notas'; videoId?: string }): void;
+  setLibraryTab(t: LibraryTab): void;
+  openTopic(subjectId: string, topicId: string, opts?: { tab?: TopicTab; videoId?: string }): void;
   closeTopic(): void;
-  setTopicTab(tab: 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'notas'): void;
+  setTopicTab(tab: TopicTab): void;
   setActiveVideo(id: string | null): void;
   setReturnTopic(ctx: { subjectId: string; topicId: string } | null): void;
   returnToTopic(): void;
   recordLastStudied(item: Omit<LastStudied, 'at'>): void;
   commandOpen: boolean;
   toggleCommand(open?: boolean): void;
-  settingsTab: 'geral' | 'atalhos';
-  setSettingsTab(t: 'geral' | 'atalhos'): void;
+  settingsTab: 'geral' | 'flashcards' | 'atalhos';
+  setSettingsTab(t: 'geral' | 'flashcards' | 'atalhos'): void;
   materialsTab: 'arquivos' | 'resumos' | 'lixeira';
   setMaterialsTab(t: 'arquivos' | 'resumos' | 'lixeira'): void;
   notify(text: string): void;
@@ -155,6 +175,22 @@ interface State {
   removeSummary(id: string): void;
   moveSummary(fromId: string, toId: string, after?: boolean): void;
   sortSummariesAlphabetically(subjectId?: string): void;
+
+  // flashcards (FSRS-5)
+  addFlashcard(input: FlashcardInput): string[];
+  addFlashcardsBatch(items: FlashcardInput[]): string[];
+  updateFlashcard(id: string, patch: Partial<FlashcardInput & { suspended?: boolean; buriedUntil?: string }>): void;
+  removeFlashcard(id: string): void;
+  removeFlashcardsBatch(ids: string[]): void;
+  reviewFlashcard(id: string, rating: FlashcardRating, durationMs?: number): FlashcardUndoSnapshot | null;
+  restoreFlashcardSnapshot(snap: FlashcardUndoSnapshot): void;
+  toggleSuspendFlashcard(id: string): void;
+  setFlashcardsSuspendedBatch(ids: string[], suspended: boolean): void;
+  resetFlashcardProgress(id: string): void;
+  resetFlashcardsBatch(ids: string[]): void;
+  moveFlashcardsDeck(ids: string[], subjectId?: string): void;
+  updateFlashcardSettings(patch: Partial<FlashcardSettings>): void;
+  updateFlashcardDeckOverride(deckId: string, override: FlashcardDeckOverride | null): void;
 
   // lixeira
   restoreTrashItem(trashId: string): boolean;
@@ -261,8 +297,14 @@ function mergeWithEmpty(d: Partial<Data>): Data {
     essayThemes: Array.isArray(d.essayThemes) ? d.essayThemes : base.essayThemes,
     questions: Array.isArray(d.questions) ? d.questions : base.questions,
     summaries: Array.isArray(d.summaries) ? d.summaries : base.summaries,
+    flashcards: Array.isArray(d.flashcards) ? d.flashcards : base.flashcards,
+    flashcardLogs: Array.isArray(d.flashcardLogs) ? d.flashcardLogs : base.flashcardLogs,
     trash: Array.isArray(d.trash) ? d.trash : base.trash,
-    settings: { ...defaultSettings, ...(d.settings && typeof d.settings === 'object' ? d.settings : {}) },
+    settings: {
+      ...defaultSettings,
+      ...(d.settings && typeof d.settings === 'object' ? d.settings : {}),
+      flashcards: resolveFlashcardSettings(d.settings?.flashcards),
+    },
   };
 }
 // Ao fechar: preserva o estado atual do pomodoro (sem zerar), garante o tempo já contado no histórico e grava de forma síncrona
@@ -331,7 +373,15 @@ export const useStore = create<State>((set, get) => {
       }
       if (data) {
         const hadSummariesField = Array.isArray(data.summaries);
-        data = { ...emptyData(), ...data, settings: { ...defaultSettings, ...(data.settings || {}) } };
+        data = {
+          ...emptyData(),
+          ...data,
+          settings: {
+            ...defaultSettings,
+            ...(data.settings || {}),
+            flashcards: resolveFlashcardSettings(data.settings?.flashcards),
+          },
+        };
         let seededDemoSummaries = false;
         if (wantsDemo && !hadSummariesField && data.subjects.length > 0) {
           data = { ...data, summaries: createDemoSummaries(data.subjects) };
@@ -599,6 +649,9 @@ export const useStore = create<State>((set, get) => {
             return tr;
           }),
           videos: (d.videos || []).filter((v) => v.subjectId !== id),
+          flashcards: (d.flashcards || []).map((fc) =>
+            fc.subjectId === id ? { ...fc, subjectId: undefined, topicId: undefined } : fc,
+          ),
           lastStudied: d.lastStudied?.subjectId === id ? undefined : d.lastStudied,
           timer: d.timer?.subjectId === id ? { ...d.timer, subjectId: undefined } : d.timer,
         };
@@ -650,6 +703,7 @@ export const useStore = create<State>((set, get) => {
           sum.topicIds.includes(topicId) ? { ...sum, topicIds: sum.topicIds.filter((tid) => tid !== topicId) } : sum,
         ),
         videos: (d.videos || []).map((v) => (v.topicId === topicId ? { ...v, topicId: undefined } : v)),
+        flashcards: (d.flashcards || []).map((fc) => (fc.topicId === topicId ? { ...fc, topicId: undefined } : fc)),
         lastStudied: d.lastStudied?.topicId === topicId ? undefined : d.lastStudied,
         trash: (d.trash || []).map((tr) => {
           if (tr.kind === 'pdf') {
@@ -1410,11 +1464,327 @@ export const useStore = create<State>((set, get) => {
       }
     },
 
+    addFlashcard(input) {
+      return get().addFlashcardsBatch([input]);
+    },
+    addFlashcardsBatch(items) {
+      if (!items.length) return [];
+      const created: Flashcard[] = [];
+      const baseNow = Date.now();
+      let offset = 0;
+
+      for (const item of items) {
+        const header = item.header ? item.header.trim() : undefined;
+        const front = sanitizeFlashcardHtml(item.front || '').trim();
+        const back = sanitizeFlashcardHtml(item.back || '').trim();
+        const extra = item.extra ? sanitizeFlashcardHtml(item.extra).trim() : undefined;
+        if (!hasFlashcardContent(front)) continue;
+        const cleanTags = (item.tags || []).map((t) => t.trim()).filter(Boolean);
+        const clozeIndices = item.kind === 'cloze' ? extractClozeIndices(front) : [];
+
+        if (item.kind === 'cloze') {
+          const indices = clozeIndices.length ? clozeIndices : [1];
+          const noteId = uid();
+          for (const idx of indices) {
+            const now = baseNow + offset++;
+            created.push({
+              id: uid(),
+              noteId,
+              clozeIndex: idx,
+              kind: 'cloze',
+              header: header || undefined,
+              front,
+              back: '',
+              extra: extra || undefined,
+              subjectId: item.subjectId || undefined,
+              topicId: item.topicId || undefined,
+              tags: cleanTags.length ? cleanTags : undefined,
+              source: item.source,
+              ...createInitialFlashcardFields(now),
+            });
+          }
+        } else {
+          if (!hasFlashcardContent(back)) continue;
+          const now = baseNow + offset++;
+          created.push({
+            id: uid(),
+            kind: 'basic',
+            header: header || undefined,
+            front,
+            back,
+            extra: extra || undefined,
+            subjectId: item.subjectId || undefined,
+            topicId: item.topicId || undefined,
+            tags: cleanTags.length ? cleanTags : undefined,
+            source: item.source,
+            ...createInitialFlashcardFields(now),
+          });
+        }
+      }
+
+      if (!created.length) return [];
+      mut((d) => ({ ...d, flashcards: [...created, ...(d.flashcards || [])] }));
+      return created.map((c) => c.id);
+    },
+    updateFlashcard(id, patch) {
+      const now = Date.now();
+      mut((d) => {
+        const list = d.flashcards || [];
+        const target = list.find((c) => c.id === id);
+        if (!target) return d;
+        const nextHeader = patch.header !== undefined ? (patch.header.trim() || undefined) : target.header;
+        const nextFront = patch.front !== undefined ? sanitizeFlashcardHtml(patch.front).trim() : target.front;
+        const nextBack = patch.back !== undefined ? sanitizeFlashcardHtml(patch.back).trim() : target.back;
+        const nextExtra = patch.extra !== undefined ? (sanitizeFlashcardHtml(patch.extra).trim() || undefined) : target.extra;
+        const nextTags = patch.tags !== undefined ? (patch.tags.map((t) => t.trim()).filter(Boolean) || undefined) : target.tags;
+        const syncSiblings = target.kind === 'cloze' && Boolean(target.noteId) && (patch.header !== undefined || patch.front !== undefined || patch.extra !== undefined || patch.subjectId !== undefined || patch.topicId !== undefined || patch.tags !== undefined);
+
+        let updated = list.map((c) => {
+          if (c.id === id) {
+            return {
+              ...c,
+              ...patch,
+              header: nextHeader,
+              front: nextFront,
+              back: (patch.kind ?? c.kind) === 'cloze' ? '' : nextBack,
+              extra: nextExtra,
+              tags: nextTags && nextTags.length ? nextTags : undefined,
+              updatedAt: now,
+            };
+          }
+          if (syncSiblings && c.noteId === target.noteId) {
+            return {
+              ...c,
+              header: nextHeader,
+              front: nextFront,
+              extra: nextExtra,
+              subjectId: patch.subjectId !== undefined ? patch.subjectId : c.subjectId,
+              topicId: patch.topicId !== undefined ? patch.topicId : c.topicId,
+              tags: nextTags && nextTags.length ? nextTags : undefined,
+              updatedAt: now,
+            };
+          }
+          return c;
+        });
+
+        // Se adicionou novas omissões {{c2::...}} ao editar um card Cloze, cria os cards irmãos faltantes
+        if (target.kind === 'cloze' && patch.front !== undefined && target.noteId) {
+          const indices = extractClozeIndices(nextFront);
+          const existingIndices = new Set(
+            updated.filter((c) => c.noteId === target.noteId).map((c) => c.clozeIndex || 1),
+          );
+          const extras: Flashcard[] = [];
+          for (const idx of indices) {
+            if (!existingIndices.has(idx)) {
+              extras.push({
+                id: uid(),
+                noteId: target.noteId,
+                clozeIndex: idx,
+                kind: 'cloze',
+                header: nextHeader,
+                front: nextFront,
+                back: '',
+                extra: nextExtra,
+                subjectId: patch.subjectId !== undefined ? patch.subjectId : target.subjectId,
+                topicId: patch.topicId !== undefined ? patch.topicId : target.topicId,
+                tags: nextTags && nextTags.length ? nextTags : undefined,
+                source: target.source,
+                ...createInitialFlashcardFields(now),
+              });
+            }
+          }
+          if (extras.length) updated = [...extras, ...updated];
+        }
+
+        return { ...d, flashcards: updated };
+      });
+    },
+    removeFlashcard(id) {
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).filter((c) => c.id !== id),
+      }));
+    },
+    removeFlashcardsBatch(ids) {
+      if (!ids.length) return;
+      const drop = new Set(ids);
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).filter((c) => !drop.has(c.id)),
+      }));
+    },
+    reviewFlashcard(id, rating, durationMs) {
+      const state = get();
+      const cards = state.data.flashcards || [];
+      const card = cards.find((c) => c.id === id);
+      if (!card) return null;
+
+      const now = Date.now();
+      const fcSettings = resolveDeckFlashcardSettings(
+        resolveFlashcardSettings(state.data.settings.flashcards),
+        card.subjectId || '_none',
+      );
+      const outcome = scheduleCard(card, rating, now, fcSettings);
+      const logId = uid();
+      const log: FlashcardReviewLog = {
+        id: logId,
+        cardId: card.id,
+        subjectId: card.subjectId,
+        rating,
+        prevState: card.state,
+        nextState: outcome.state,
+        scheduledDays: outcome.scheduledDays,
+        reviewedAt: now,
+        durationMs: durationMs && durationMs > 0 ? Math.min(durationMs, 300000) : undefined,
+      };
+
+      const buryDate = tomorrowKey(now);
+      const buriedSiblingIds: string[] = [];
+
+      mut((d) => {
+        const nextCards = (d.flashcards || []).map((c) => {
+          if (c.id === id) {
+            return {
+              ...c,
+              state: outcome.state,
+              dueAt: outcome.dueAt,
+              stability: outcome.stability,
+              difficulty: outcome.difficulty,
+              elapsedDays: outcome.elapsedDays,
+              scheduledDays: outcome.scheduledDays,
+              reps: outcome.reps,
+              lapses: outcome.lapses,
+              step: outcome.step,
+              lastReviewAt: outcome.lastReviewAt,
+              buriedUntil: undefined,
+              updatedAt: now,
+            };
+          }
+          if (fcSettings.burySiblings && card.noteId && c.noteId === card.noteId && !c.suspended && c.buriedUntil !== buryDate) {
+            buriedSiblingIds.push(c.id);
+            return { ...c, buriedUntil: buryDate };
+          }
+          return c;
+        });
+        const nextLogs = [...(d.flashcardLogs || []).slice(-4999), log];
+        return { ...d, flashcards: nextCards, flashcardLogs: nextLogs };
+      });
+
+      return { card: { ...card }, logId, buriedSiblingIds };
+    },
+    restoreFlashcardSnapshot(snap) {
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).map((c) => {
+          if (c.id === snap.card.id) return { ...snap.card };
+          if (snap.buriedSiblingIds.includes(c.id)) return { ...c, buriedUntil: undefined };
+          return c;
+        }),
+        flashcardLogs: (d.flashcardLogs || []).filter((l) => l.id !== snap.logId),
+      }));
+    },
+    toggleSuspendFlashcard(id) {
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).map((c) =>
+          c.id === id ? { ...c, suspended: !c.suspended, updatedAt: Date.now() } : c,
+        ),
+      }));
+    },
+    setFlashcardsSuspendedBatch(ids, suspended) {
+      if (!ids.length) return;
+      const setIds = new Set(ids);
+      const now = Date.now();
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).map((c) =>
+          setIds.has(c.id) ? { ...c, suspended, updatedAt: now } : c,
+        ),
+      }));
+    },
+    resetFlashcardProgress(id) {
+      get().resetFlashcardsBatch([id]);
+    },
+    resetFlashcardsBatch(ids) {
+      if (!ids.length) return;
+      const setIds = new Set(ids);
+      const now = Date.now();
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).map((c) =>
+          setIds.has(c.id)
+            ? {
+                ...c,
+                ...createInitialFlashcardFields(now),
+                createdAt: c.createdAt,
+                lastReviewAt: undefined,
+                buriedUntil: undefined,
+              }
+            : c,
+        ),
+      }));
+    },
+    moveFlashcardsDeck(ids, subjectId) {
+      if (!ids.length) return;
+      const setIds = new Set(ids);
+      const now = Date.now();
+      mut((d) => ({
+        ...d,
+        flashcards: (d.flashcards || []).map((c) =>
+          setIds.has(c.id)
+            ? { ...c, subjectId: subjectId || undefined, topicId: undefined, updatedAt: now }
+            : c,
+        ),
+      }));
+    },
+    updateFlashcardSettings(patch) {
+      mut((d) => ({
+        ...d,
+        settings: {
+          ...d.settings,
+          flashcards: resolveFlashcardSettings({
+            ...resolveFlashcardSettings(d.settings.flashcards),
+            ...patch,
+          }),
+        },
+      }));
+    },
+    updateFlashcardDeckOverride(deckId, override) {
+      mut((d) => {
+        const cur = resolveFlashcardSettings(d.settings.flashcards);
+        const nextOverrides: Record<string, FlashcardDeckOverride> = { ...(cur.deckOverrides || {}) };
+        if (!override || Object.keys(override).length === 0) {
+          delete nextOverrides[deckId];
+        } else {
+          nextOverrides[deckId] = override;
+        }
+        return {
+          ...d,
+          settings: {
+            ...d.settings,
+            flashcards: resolveFlashcardSettings({
+              ...cur,
+              deckOverrides: nextOverrides,
+            }),
+          },
+        };
+      });
+    },
+
     updateSettings(p) {
       const prevTheme = get().data.settings.theme || 'dark';
       const nextTheme = p.theme;
       const applyStateUpdate = () => {
-        mut((d) => ({ ...d, settings: { ...d.settings, ...p } }));
+        mut((d) => ({
+          ...d,
+          settings: {
+            ...d.settings,
+            ...p,
+            flashcards: p.flashcards
+              ? resolveFlashcardSettings({ ...resolveFlashcardSettings(d.settings.flashcards), ...p.flashcards })
+              : resolveFlashcardSettings(d.settings.flashcards),
+          },
+        }));
         const { timer, data } = get();
         const hasCycleStarted = timer.running || timer.startedAt !== null || timer.accrued > 0 || (timer.sessionIds?.length ?? 0) > 0;
         if (!hasCycleStarted) {

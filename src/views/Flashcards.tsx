@@ -1,0 +1,2073 @@
+import {
+  memo,
+  startTransition,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpDown,
+  CheckCircle2,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
+  Globe,
+  Layers,
+  ListChecks,
+  MoreHorizontal,
+  NotebookText,
+  PauseCircle,
+  Pencil,
+  Play,
+  PlayCircle,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings2,
+  SkipForward,
+  SlidersHorizontal,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
+import { useStore, type FlashcardUndoSnapshot } from '../lib/store';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { bridge } from '../lib/bridge';
+import { useWeb } from '../lib/web';
+import type {
+  Flashcard,
+  FlashcardCardStyle,
+  FlashcardDeckOverride,
+  FlashcardRating,
+  FlashcardReviewLog,
+  FlashcardSettings,
+  FlashcardSource,
+  Subject,
+} from '../lib/types';
+import {
+  buildDailyReviewSeries,
+  buildReviewQueue,
+  countTodayLogs,
+  flashcardColorVars,
+  formatIntervalPt,
+  groupFlashcardsForBrowse,
+  previewRatings,
+  renderAllClozesHtml,
+  renderClozeHtml,
+  resolveDeckFlashcardSettings,
+  resolveFlashcardSettings,
+  sanitizeFlashcardHtml,
+  type BrowseCardGroup,
+} from '../lib/fsrs';
+import { dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
+import { Collapse, Empty, Mark, Modal, Toggle } from '../components/ui';
+import { ask } from '../lib/confirm';
+import { AnkiTransferModal } from '../components/FlashcardModal';
+
+const NO_SUBJECT = '_none';
+const INITIAL_VISIBLE_ROWS = 40;
+const LOAD_MORE_STEP = 60;
+
+interface ReviewScope {
+  subjectId?: string;
+  topicId?: string;
+  label: string;
+}
+
+interface DeckSummary {
+  id: string;
+  name: string;
+  ink?: Subject['ink'];
+  total: number;
+  mastered: number;
+  hasCustomSettings: boolean;
+  due: ReturnType<typeof buildReviewQueue>;
+}
+
+function groupStateLabel(group: BrowseCardGroup): { text: string; cls: string } {
+  if (group.allSuspended) return { text: 'Suspenso', cls: 'suspended' };
+  let hasLearning = false;
+  let hasRelearning = false;
+  let hasReview = false;
+  for (const c of group.cards) {
+    if (c.suspended) continue;
+    if (c.state === 'learning') hasLearning = true;
+    else if (c.state === 'relearning') hasRelearning = true;
+    else if (c.state === 'review') hasReview = true;
+  }
+  if (hasRelearning) return { text: 'Reaprendendo', cls: 'relearning' };
+  if (hasLearning) return { text: 'Aprendendo', cls: 'learning' };
+  if (hasReview) return { text: 'Revisão', cls: 'review' };
+  return { text: 'Novo', cls: 'new' };
+}
+
+function groupNextDueText(group: BrowseCardGroup, now: number): string {
+  if (group.allSuspended) return 'Pausado';
+  const active = group.cards.filter((c) => !c.suspended);
+  const nonNew = active.filter((c) => c.state !== 'new');
+  if (!nonNew.length) return 'Aguardando 1ª revisão';
+  let earliest = nonNew[0].dueAt;
+  for (let i = 1; i < nonNew.length; i++) {
+    if (nonNew[i].dueAt < earliest) earliest = nonNew[i].dueAt;
+  }
+  const diff = earliest - now;
+  if (diff <= 0) return 'Vencido agora';
+  if (diff < 24 * 60 * 60 * 1000) return `em ${formatIntervalPt(diff)}`;
+  return shortDate(dayKey(earliest));
+}
+
+function openCardSource(source: FlashcardSource) {
+  const st = useStore.getState();
+  if (source.kind === 'pdf' && source.id) {
+    st.openPdf(source.id, source.page);
+  } else if (source.kind === 'summary' && source.id) {
+    st.openSummary(source.id);
+  } else if (source.kind === 'question' && source.id) {
+    st.jumpToQuestion(source.id);
+  } else if (source.kind === 'web' && source.url) {
+    if (bridge.native) {
+      useWeb.getState().open(source.url, { title: source.title });
+      st.go('web');
+    } else {
+      bridge.external(source.url);
+    }
+  }
+}
+
+function SourceIcon({ kind }: { kind: FlashcardSource['kind'] }) {
+  if (kind === 'pdf') return <FileText size={13} />;
+  if (kind === 'summary') return <NotebookText size={13} />;
+  if (kind === 'question') return <ListChecks size={13} />;
+  if (kind === 'web') return <Globe size={13} />;
+  return <ExternalLink size={13} />;
+}
+
+export default function Flashcards({
+  embedded = false,
+  scopeSubjectId,
+  scopeTopicId,
+}: {
+  embedded?: boolean;
+  scopeSubjectId?: string;
+  scopeTopicId?: string;
+}) {
+  const subjects = useStore((s) => s.data.subjects);
+  const allCards = useStore((s) => s.data.flashcards) || [];
+  const allLogs = useStore((s) => s.data.flashcardLogs) || [];
+  const theme = useStore((s) => s.data.settings.theme) || 'dark';
+  const rawFcSettings = useStore((s) => s.data.settings.flashcards);
+  const fcSettings = useMemo(() => resolveFlashcardSettings(rawFcSettings), [rawFcSettings]);
+  const colorVars = useMemo(() => flashcardColorVars(fcSettings, theme) as CSSProperties, [fcSettings, theme]);
+
+  const {
+    go,
+    setSettingsTab,
+    addSubject,
+    updateSubject,
+    removeFlashcardsBatch,
+    toggleSuspendFlashcard,
+    setFlashcardsSuspendedBatch,
+    resetFlashcardProgress,
+    resetFlashcardsBatch,
+    moveFlashcardsDeck,
+    reviewFlashcard,
+    restoreFlashcardSnapshot,
+    updateFlashcardSettings,
+    updateFlashcardDeckOverride,
+    notify,
+  } = useStore.getState();
+
+  const [tab, setTab] = useState<'baralhos' | 'explorar'>(scopeTopicId ? 'explorar' : 'baralhos');
+  const [reviewScope, setReviewScope] = useState<ReviewScope | null>(null);
+  const [transferModal, setTransferModal] = useState<{ tab: 'import' | 'export'; scope?: string } | null>(null);
+  const [openMenuDeckId, setOpenMenuDeckId] = useState<string | null>(null);
+  const [renameDeck, setRenameDeck] = useState<{ id: string; name: string } | null>(null);
+  const [settingsDeck, setSettingsDeck] = useState<{ id: string; name: string } | null>(null);
+
+  // Filtros de Explorar
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const [filterSubj, setFilterSubj] = useState<string>(scopeSubjectId || 'all');
+  const [filterState, setFilterState] = useState<'all' | 'due' | 'new' | 'learning' | 'review' | 'suspended'>('all');
+  const [filterTag, setFilterTag] = useState<string>('all');
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+
+  const toggleExpanded = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  // Fecha o menu de três pontos ao clicar fora ou apertar Esc
+  useEffect(() => {
+    if (!openMenuDeckId) return;
+    const onPointer = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.fc-deck-menu-wrap')) return;
+      setOpenMenuDeckId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuDeckId(null);
+    };
+    window.addEventListener('mousedown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openMenuDeckId]);
+
+  const scopedCards = useMemo(() => {
+    if (!scopeSubjectId && !scopeTopicId) return allCards;
+    return allCards.filter((c) => {
+      if (scopeSubjectId && c.subjectId !== scopeSubjectId) return false;
+      if (scopeTopicId && c.topicId !== scopeTopicId) return false;
+      return true;
+    });
+  }, [allCards, scopeSubjectId, scopeTopicId]);
+
+  const hasLearningCards = useMemo(
+    () => scopedCards.some((c) => !c.suspended && (c.state === 'learning' || c.state === 'relearning')),
+    [scopedCards],
+  );
+
+  // Tick a cada 30s apenas quando existem cards em aprendizagem que vencem em minutos
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasLearningCards || reviewScope) return;
+    const id = setInterval(() => setNowTick(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, [hasLearningCards, reviewScope]);
+
+  const todayCounts = useMemo(() => countTodayLogs(allLogs, nowTick), [allLogs, nowTick]);
+
+  const globalDue = useMemo(
+    () => buildReviewQueue(scopedCards, allLogs, fcSettings, nowTick, todayCounts),
+    [scopedCards, allLogs, fcSettings, nowTick, todayCounts],
+  );
+
+  const todayStats = useMemo(() => {
+    const startOfTodayMs = todayCounts.startOfTodayMs;
+    const endOfTodayMs = todayCounts.endOfTodayMs;
+    const sevenDaysAgo = nowTick - 7 * 24 * 60 * 60 * 1000;
+    let reviewedToday = 0;
+    let passed7d = 0;
+    let total7d = 0;
+    for (let i = 0; i < allLogs.length; i++) {
+      const l = allLogs[i];
+      if (scopeSubjectId && l.subjectId !== scopeSubjectId) continue;
+      if (l.reviewedAt >= startOfTodayMs && l.reviewedAt <= endOfTodayMs) reviewedToday++;
+      if (l.reviewedAt >= sevenDaysAgo) {
+        total7d++;
+        if (l.rating >= 2) passed7d++;
+      }
+    }
+    return {
+      reviewedToday,
+      retention7d: total7d > 0 ? Math.round((passed7d / total7d) * 100) : null,
+    };
+  }, [allLogs, scopeSubjectId, todayCounts.startOfTodayMs, todayCounts.endOfTodayMs, nowTick]);
+
+  // Agrupamento O(N) dos cards por baralho (elimina varredura O(subjects * cards))
+  const cardsByDeck = useMemo(() => {
+    const map = new Map<string, Flashcard[]>();
+    for (let i = 0; i < scopedCards.length; i++) {
+      const c = scopedCards[i];
+      const key = c.subjectId || NO_SUBJECT;
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = [];
+        map.set(key, bucket);
+      }
+      bucket.push(c);
+    }
+    return map;
+  }, [scopedCards]);
+
+  // Baralhos agrupados por matéria
+  const decks = useMemo<DeckSummary[]>(() => {
+    const list: DeckSummary[] = [];
+
+    for (const s of subjects) {
+      if (scopeSubjectId && s.id !== scopeSubjectId) continue;
+      const cards = cardsByDeck.get(s.id) || [];
+      if (!cards.length && !scopeSubjectId) continue;
+      const deckCfg = resolveDeckFlashcardSettings(fcSettings, s.id);
+      const due = buildReviewQueue(cards, allLogs, deckCfg, nowTick, todayCounts);
+      let mastered = 0;
+      for (let i = 0; i < cards.length; i++) {
+        const c = cards[i];
+        if (!c.suspended && c.state === 'review' && c.scheduledDays >= 7) mastered++;
+      }
+      list.push({
+        id: s.id,
+        name: s.name,
+        ink: s.ink,
+        total: cards.length,
+        mastered,
+        hasCustomSettings: Boolean(fcSettings.deckOverrides?.[s.id]),
+        due,
+      });
+    }
+
+    if (!scopeSubjectId) {
+      const unassigned = cardsByDeck.get(NO_SUBJECT);
+      if (unassigned && unassigned.length) {
+        const deckCfg = resolveDeckFlashcardSettings(fcSettings, NO_SUBJECT);
+        const due = buildReviewQueue(unassigned, allLogs, deckCfg, nowTick, todayCounts);
+        let mastered = 0;
+        for (let i = 0; i < unassigned.length; i++) {
+          const c = unassigned[i];
+          if (!c.suspended && c.state === 'review' && c.scheduledDays >= 7) mastered++;
+        }
+        list.push({
+          id: NO_SUBJECT,
+          name: 'Sem matéria',
+          total: unassigned.length,
+          mastered,
+          hasCustomSettings: Boolean(fcSettings.deckOverrides?.[NO_SUBJECT]),
+          due,
+        });
+      }
+    }
+
+    list.sort((a, b) => b.due.totalDue - a.due.totalDue || b.total - a.total);
+    return list;
+  }, [subjects, cardsByDeck, scopeSubjectId, allLogs, fcSettings, nowTick, todayCounts]);
+
+  // Agrupa notas Cloze irmãs (c1, c2, ...) em 1 único item no Explorar + pré-calcula busca
+  const browseGroups = useMemo(() => groupFlashcardsForBrowse(scopedCards), [scopedCards]);
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < browseGroups.length; i++) {
+      for (const t of browseGroups[i].tags) {
+        if (t.trim()) set.add(t.trim());
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
+  }, [browseGroups]);
+
+  const filteredBrowse = useMemo(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    const endMs = todayCounts.endOfTodayMs;
+    const learnCutoff = nowTick + 20 * 60000;
+
+    return browseGroups.filter((g) => {
+      const p = g.primary;
+      if (!scopeSubjectId && filterSubj !== 'all') {
+        if (filterSubj === NO_SUBJECT && p.subjectId) return false;
+        if (filterSubj !== NO_SUBJECT && p.subjectId !== filterSubj) return false;
+      }
+      if (filterTag !== 'all' && !g.tags.includes(filterTag)) return false;
+
+      if (filterState === 'suspended') {
+        if (!g.cards.some((c) => c.suspended)) return false;
+      } else if (filterState === 'new') {
+        if (!g.cards.some((c) => !c.suspended && c.state === 'new')) return false;
+      } else if (filterState === 'learning') {
+        if (!g.cards.some((c) => !c.suspended && (c.state === 'learning' || c.state === 'relearning'))) return false;
+      } else if (filterState === 'review') {
+        if (!g.cards.some((c) => !c.suspended && c.state === 'review')) return false;
+      } else if (filterState === 'due') {
+        const hasDue = g.cards.some((c) => {
+          if (c.suspended) return false;
+          if (c.state === 'review') return c.dueAt <= endMs;
+          if (c.state === 'learning' || c.state === 'relearning') return c.dueAt <= learnCutoff;
+          return true;
+        });
+        if (!hasDue) return false;
+      }
+
+      if (q && !g.searchText.includes(q)) return false;
+      return true;
+    });
+  }, [browseGroups, scopeSubjectId, filterSubj, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, nowTick]);
+
+  // Reinicia paginação ao mudar filtros ou aba
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_ROWS);
+  }, [tab, filterSubj, filterState, filterTag, deferredQuery]);
+
+  // Carregamento incremental suave ao rolar a lista de Explorar
+  const hasMoreRows = visibleCount < filteredBrowse.length;
+  useEffect(() => {
+    if (tab !== 'explorar' && !scopeTopicId) return;
+    if (!hasMoreRows) return;
+    const el = loadMoreRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(filteredBrowse.length, prev + LOAD_MORE_STEP));
+        }
+      },
+      { rootMargin: '450px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [tab, scopeTopicId, hasMoreRows, filteredBrowse.length]);
+
+  const visibleBrowse = useMemo(
+    () => filteredBrowse.slice(0, visibleCount),
+    [filteredBrowse, visibleCount],
+  );
+
+  const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
+  const topicMapsBySubject = useMemo(() => {
+    const out = new Map<string, Map<string, string>>();
+    for (const s of subjects) {
+      out.set(s.id, new Map(s.topics.map((t) => [t.id, t.title])));
+    }
+    return out;
+  }, [subjects]);
+
+  const startReview = (scope: ReviewScope) => {
+    setNowTick(Date.now());
+    setReviewScope(scope);
+  };
+
+  if (reviewScope) {
+    const sessionSettings = resolveDeckFlashcardSettings(fcSettings, reviewScope.subjectId);
+    return (
+      <div className={embedded ? 'fc-page' : 'page'} style={colorVars}>
+        <ReviewSession
+          scope={reviewScope}
+          allCards={allCards}
+          allLogs={allLogs}
+          fcSettings={sessionSettings}
+          subjectMap={subjectMap}
+          onExit={() => {
+            setReviewScope(null);
+            setNowTick(Date.now());
+          }}
+          onReview={reviewFlashcard}
+          onUndo={restoreFlashcardSnapshot}
+          onToggleSuspend={(id) => {
+            toggleSuspendFlashcard(id);
+            notify('Status do flashcard atualizado.');
+          }}
+          onReset={(id) => {
+            resetFlashcardProgress(id);
+            notify('Progresso do flashcard reiniciado.');
+          }}
+          onChangeFontScale={(fontScale) => updateFlashcardSettings({ fontScale })}
+          onChangeCardStyle={(cardStyle) => updateFlashcardSettings({ cardStyle })}
+        />
+      </div>
+    );
+  }
+
+  const openNew = () =>
+    openFlashcardModal({
+      subjectId: scopeSubjectId || (filterSubj !== 'all' && filterSubj !== NO_SUBJECT ? filterSubj : undefined),
+      topicId: scopeTopicId,
+    });
+
+  const openFcSettings = () => {
+    setSettingsTab('flashcards');
+    go('ajustes');
+  };
+
+  const switchTab = (next: 'baralhos' | 'explorar') => {
+    startTransition(() => setTab(next));
+  };
+
+  const openDeckInBrowse = (deckId: string) => {
+    setOpenMenuDeckId(null);
+    startTransition(() => {
+      setFilterSubj(deckId);
+      setTab('explorar');
+    });
+  };
+
+  const deleteDeckCards = async (d: DeckSummary) => {
+    setOpenMenuDeckId(null);
+    const ids = (cardsByDeck.get(d.id) || []).map((c) => c.id);
+    if (!ids.length) return;
+    const ok = await ask(
+      `Apagar ${ids.length} ${ids.length === 1 ? 'card' : 'cards'} de "${d.name}"?`,
+      {
+        text: 'Os flashcards deste baralho serão removidos permanentemente (a matéria do edital não é afetada).',
+        action: 'Apagar baralho',
+        danger: true,
+      },
+    );
+    if (ok) {
+      removeFlashcardsBatch(ids);
+      notify(`${ids.length} ${ids.length === 1 ? 'card apagado' : 'cards apagados'}.`);
+    }
+  };
+
+  const content = (
+    <div className="fc-page" style={colorVars}>
+      {!embedded && (
+        <div className="page-head">
+          <div>
+            <h1>Flashcards</h1>
+          </div>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })} title="Importar do Anki ou exportar baralhos">
+              <ArrowUpDown size={14} />Anki
+            </button>
+            <button type="button" className="icon-btn" onClick={openFcSettings} title="Abrir ajustes de Flashcards / Anki" aria-label="Ajustes de flashcards">
+              <Settings2 size={16} />
+            </button>
+            <button type="button" className="btn" onClick={openNew}>
+              <Plus size={14} />Novo card
+            </button>
+            {globalDue.totalDue > 0 && (
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => startReview({ label: 'Todos os baralhos' })}
+              >
+                <Play size={14} />Revisar agora ({globalDue.totalDue})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {embedded && (
+        <div className="class-bar">
+          <span className="class-sec-label num">
+            {scopedCards.length === 0
+              ? 'Nenhum flashcard vinculado ainda'
+              : `${scopedCards.length} ${scopedCards.length === 1 ? 'card' : 'cards'} · ${globalDue.totalDue} para revisar`}
+          </span>
+          <div className="class-add-row">
+            {!scopeTopicId && (
+              <button type="button" className="btn sm" onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}>
+                <ArrowUpDown size={13} />Anki
+              </button>
+            )}
+            <button type="button" className="btn sm" onClick={openNew}>
+              <Plus size={13} />Novo card
+            </button>
+            {globalDue.totalDue > 0 && (
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() =>
+                  startReview({
+                    subjectId: scopeSubjectId,
+                    topicId: scopeTopicId,
+                    label: scopeTopicId ? 'Assunto atual' : 'Todos os baralhos',
+                  })
+                }
+              >
+                <Play size={13} />Revisar ({globalDue.totalDue})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {scopedCards.length === 0 ? (
+        <Empty
+          icon={<Layers size={20} />}
+          title="Crie seu primeiro flashcard"
+          text="Crie cards com texto ou print de tela, gere com IA a partir de qualquer trecho ou importe seus baralhos do Anki."
+        >
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button type="button" className="btn primary" onClick={openNew}>
+              <Plus size={14} />Novo flashcard
+            </button>
+            <button type="button" className="btn" onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}>
+              <ArrowUpDown size={14} />Importar do Anki
+            </button>
+          </div>
+        </Empty>
+      ) : (
+        <>
+          {!scopeTopicId && (
+            <div className="fc-kpi-strip">
+              <div className="fc-kpi">
+                <span>Revisados hoje{todayStats.retention7d !== null ? ` · ${todayStats.retention7d}% (7d)` : ''}</span>
+                <b className="num">{todayStats.reviewedToday}</b>
+              </div>
+              <div className="fc-kpi">
+                <span>Novos hoje</span>
+                <b className="num c-new">{globalDue.newCount}</b>
+              </div>
+              <div className="fc-kpi">
+                <span>Aprendendo</span>
+                <b className="num c-learn">{globalDue.learningCount}</b>
+              </div>
+              <div className="fc-kpi">
+                <span>A revisar</span>
+                <b className="num c-rev">{globalDue.reviewCount}</b>
+              </div>
+            </div>
+          )}
+
+          {!scopeTopicId && (
+            <div className="fc-subtabs">
+              <div className="seg" role="tablist" aria-label="Visualização dos flashcards">
+                <button type="button" role="tab" aria-pressed={tab === 'baralhos'} onClick={() => switchTab('baralhos')}>
+                  Baralhos ({decks.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-pressed={tab === 'explorar'}
+                  onClick={() => switchTab('explorar')}
+                  title={`${browseGroups.length} notas (${scopedCards.length} cartões)`}
+                >
+                  Explorar cards ({browseGroups.length})
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'baralhos' && !scopeTopicId ? (
+            <>
+            <div className="fc-decks">
+              {decks.map((d) => {
+                const progress = d.total > 0 ? d.mastered / d.total : 0;
+                const menuOpen = openMenuDeckId === d.id;
+                return (
+                  <div key={d.id} className={`fc-deck-row${menuOpen ? ' menu-open' : ''}`}>
+                    <button
+                      type="button"
+                      className="fc-deck-main"
+                      onClick={() => openDeckInBrowse(d.id)}
+                    >
+                      <span className="fc-deck-title">
+                        {d.ink ? <Mark ink={d.ink} progress={progress}>{d.name}</Mark> : d.name}
+                        {d.hasCustomSettings && (
+                          <span className="fc-deck-custom-dot" title="Baralho com limites personalizados" />
+                        )}
+                      </span>
+                      <span className="fc-deck-sub num">
+                        {d.total} {d.total === 1 ? 'card' : 'cards'}
+                        {d.mastered > 0 ? ` · ${d.mastered} consolidado${d.mastered === 1 ? '' : 's'}` : ''}
+                      </span>
+                    </button>
+                    <div className="fc-deck-counts num" aria-label="Contadores de revisão">
+                      <span className={`fc-cnt new${d.due.newCount === 0 ? ' zero' : ''}`} title="Novos">
+                        <b>{d.due.newCount}</b> novos
+                      </span>
+                      <span className={`fc-cnt learn${d.due.learningCount === 0 ? ' zero' : ''}`} title="Aprendendo">
+                        <b>{d.due.learningCount}</b> apr.
+                      </span>
+                      <span className={`fc-cnt rev${d.due.reviewCount === 0 ? ' zero' : ''}`} title="A revisar">
+                        <b>{d.due.reviewCount}</b> rev.
+                      </span>
+                    </div>
+                    <div className="fc-deck-actions">
+                      <button
+                        type="button"
+                        className={`btn sm${d.due.totalDue > 0 ? ' primary' : ''}`}
+                        disabled={d.due.totalDue === 0}
+                        onClick={() =>
+                          startReview({
+                            subjectId: d.id,
+                            label: d.name,
+                          })
+                        }
+                      >
+                        <Play size={13} />
+                        {d.due.totalDue > 0 ? 'Revisar' : 'Em dia'}
+                      </button>
+                      <div className="fc-deck-menu-wrap">
+                        <button
+                          type="button"
+                          className="icon-btn sm"
+                          aria-label={`Opções do baralho ${d.name}`}
+                          aria-expanded={menuOpen}
+                          aria-haspopup="menu"
+                          title="Opções do baralho"
+                          onClick={() => setOpenMenuDeckId(menuOpen ? null : d.id)}
+                        >
+                          <MoreHorizontal size={15} />
+                        </button>
+                        {menuOpen && (
+                          <div className="fc-deck-menu" role="menu" aria-label={`Ações para ${d.name}`}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-deck-menu-item"
+                              onClick={() => {
+                                setOpenMenuDeckId(null);
+                                setRenameDeck({ id: d.id, name: d.id === NO_SUBJECT ? '' : d.name });
+                              }}
+                            >
+                              <Pencil size={14} />Renomear
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-deck-menu-item"
+                              onClick={() => {
+                                setOpenMenuDeckId(null);
+                                setTransferModal({ tab: 'export', scope: d.id });
+                              }}
+                            >
+                              <Download size={14} />Exportar
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-deck-menu-item"
+                              onClick={() => {
+                                setOpenMenuDeckId(null);
+                                setSettingsDeck({ id: d.id, name: d.name });
+                              }}
+                            >
+                              <SlidersHorizontal size={14} />Ajustes
+                            </button>
+                            <div className="fc-deck-menu-sep" role="separator" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="fc-deck-menu-item danger"
+                              onClick={() => deleteDeckCards(d)}
+                            >
+                              <Trash2 size={14} />Deletar
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <ReviewsPerDayChart
+              logs={allLogs}
+              now={nowTick}
+              scopeSubjectId={scopeSubjectId}
+            />
+            </>
+          ) : (
+            <>
+              <div className="fc-filter-bar">
+                <div className="fc-search-wrap">
+                  <Search size={14} />
+                  <input
+                    className="field"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Buscar na frente, verso ou tags…"
+                  />
+                </div>
+                {!scopeSubjectId && (
+                  <select
+                    className="field"
+                    style={{ width: 'auto' }}
+                    value={filterSubj}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      startTransition(() => setFilterSubj(val));
+                    }}
+                  >
+                    <option value="all">Todas as matérias</option>
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                    <option value={NO_SUBJECT}>Sem matéria</option>
+                  </select>
+                )}
+                <select
+                  className="field"
+                  style={{ width: 'auto' }}
+                  value={filterState}
+                  onChange={(e) => {
+                    const val = e.target.value as typeof filterState;
+                    startTransition(() => setFilterState(val));
+                  }}
+                >
+                  <option value="all">Todos os status</option>
+                  <option value="due">Para revisar hoje</option>
+                  <option value="new">Novos</option>
+                  <option value="learning">Aprendendo</option>
+                  <option value="review">Em revisão</option>
+                  <option value="suspended">Suspensos</option>
+                </select>
+                {allTags.length > 0 && (
+                  <select
+                    className="field"
+                    style={{ width: 'auto', maxWidth: 200 }}
+                    value={filterTag}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      startTransition(() => setFilterTag(val));
+                    }}
+                  >
+                    <option value="all">Todas as tags</option>
+                    {allTags.map((t) => (
+                      <option key={t} value={t}>#{t}</option>
+                    ))}
+                  </select>
+                )}
+                {filteredBrowse.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    title="Apagar todos os cards exibidos neste filtro"
+                    onClick={async () => {
+                      const ids: string[] = [];
+                      for (const g of filteredBrowse) {
+                        for (const c of g.cards) ids.push(c.id);
+                      }
+                      const ok = await ask(
+                        `Apagar ${filteredBrowse.length} cards (${ids.length} cartões)?`,
+                        {
+                          text: 'Todos os cards exibidos no filtro atual serão removidos permanentemente.',
+                          action: 'Apagar cards',
+                          danger: true,
+                        },
+                      );
+                      if (ok) {
+                        removeFlashcardsBatch(ids);
+                        notify(`${ids.length} flashcards apagados.`);
+                      }
+                    }}
+                  >
+                    <Trash2 size={13} />Limpar ({filteredBrowse.length})
+                  </button>
+                )}
+              </div>
+
+              {filteredBrowse.length === 0 ? (
+                <Empty
+                  icon={<Search size={18} />}
+                  title="Nenhum card encontrado"
+                  text="Tente ajustar a busca ou os filtros acima."
+                />
+              ) : (
+                <div className="fc-list">
+                  {visibleBrowse.map((group) => {
+                    const c = group.primary;
+                    const subj = c.subjectId ? subjectMap.get(c.subjectId) : undefined;
+                    const topicTitle = c.subjectId && c.topicId ? topicMapsBySubject.get(c.subjectId)?.get(c.topicId) : undefined;
+                    return (
+                      <BrowseRow
+                        key={group.key}
+                        group={group}
+                        expanded={expandedKeys.has(group.key)}
+                        onToggleExpand={() => toggleExpanded(group.key)}
+                        subjName={!scopeSubjectId ? subj?.name : undefined}
+                        topicTitle={!scopeTopicId ? topicTitle : undefined}
+                        nowTick={nowTick}
+                        onToggleSuspend={() => {
+                          const nextSuspended = !group.allSuspended;
+                          setFlashcardsSuspendedBatch(group.cards.map((x) => x.id), nextSuspended);
+                          notify(nextSuspended ? 'Flashcard suspenso.' : 'Flashcard reativado.');
+                        }}
+                        onReset={async () => {
+                          const label = group.cards.length > 1
+                            ? `Reiniciar progresso das ${group.cards.length} omissões deste card?`
+                            : 'Reiniciar progresso deste card?';
+                          if (await ask(label, { text: 'Ele voltará ao estado Novo no algoritmo FSRS.', action: 'Reiniciar card' })) {
+                            resetFlashcardsBatch(group.cards.map((x) => x.id));
+                            notify('Progresso reiniciado.');
+                          }
+                        }}
+                        onDelete={async () => {
+                          const label = group.cards.length > 1
+                            ? `Excluir este card e suas ${group.cards.length} omissões?`
+                            : 'Excluir este flashcard?';
+                          if (await ask(label, { text: 'Esta ação não pode ser desfeita.', action: 'Excluir', danger: true })) {
+                            removeFlashcardsBatch(group.cards.map((x) => x.id));
+                            notify('Flashcard excluído.');
+                          }
+                        }}
+                      />
+                    );
+                  })}
+                  {hasMoreRows && (
+                    <div ref={loadMoreRef} className="fc-list-more num">
+                      <span>Mostrando {visibleBrowse.length} de {filteredBrowse.length} cards</span>
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        onClick={() => setVisibleCount((prev) => Math.min(filteredBrowse.length, prev + LOAD_MORE_STEP))}
+                      >
+                        Carregar mais
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {transferModal && (
+        <AnkiTransferModal
+          cards={scopedCards}
+          defaultSubjectId={scopeSubjectId}
+          defaultTopicId={scopeTopicId}
+          initialTab={transferModal.tab}
+          initialExportScope={transferModal.scope}
+          onClose={() => setTransferModal(null)}
+        />
+      )}
+
+      {renameDeck && (
+        <DeckRenameModal
+          deckId={renameDeck.id}
+          initialName={renameDeck.name}
+          onClose={() => setRenameDeck(null)}
+          onSave={(newName) => {
+            const clean = newName.trim();
+            if (!clean) return;
+            if (renameDeck.id === NO_SUBJECT) {
+              const ids = (cardsByDeck.get(NO_SUBJECT) || []).map((c) => c.id);
+              const existing = subjects.find((s) => s.name.toLowerCase() === clean.toLowerCase());
+              const targetId = existing ? existing.id : addSubject(clean);
+              moveFlashcardsDeck(ids, targetId);
+              notify(`Baralho "${clean}" atualizado.`);
+            } else {
+              updateSubject(renameDeck.id, { name: clean });
+              notify('Baralho renomeado.');
+            }
+            setRenameDeck(null);
+          }}
+        />
+      )}
+
+      {settingsDeck && (
+        <DeckSettingsModal
+          deckId={settingsDeck.id}
+          deckName={settingsDeck.name}
+          globalSettings={fcSettings}
+          override={fcSettings.deckOverrides?.[settingsDeck.id]}
+          onClose={() => setSettingsDeck(null)}
+          onSave={(ov) => {
+            updateFlashcardDeckOverride(settingsDeck.id, ov);
+            notify(ov ? `Ajustes de "${settingsDeck.name}" salvos.` : `Baralho "${settingsDeck.name}" voltou ao padrão global.`);
+            setSettingsDeck(null);
+          }}
+          onOpenGlobalSettings={() => {
+            setSettingsDeck(null);
+            openFcSettings();
+          }}
+        />
+      )}
+    </div>
+  );
+
+  if (embedded) return content;
+  return <div className="page fc-page-wrap">{content}</div>;
+}
+
+// =============================================================================
+// Gráfico de revisões por dia (estilo nativo Vértice)
+// =============================================================================
+
+function ReviewsPerDayChart({
+  logs,
+  now,
+  scopeSubjectId,
+}: {
+  logs: FlashcardReviewLog[];
+  now: number;
+  scopeSubjectId?: string;
+}) {
+  const [rangeDays, setRangeDays] = useState<14 | 30 | 90>(30);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+
+  const series = useMemo(
+    () => buildDailyReviewSeries(logs, rangeDays, now, scopeSubjectId),
+    [logs, rangeDays, now, scopeSubjectId],
+  );
+
+  const summary = useMemo(() => {
+    let total = 0;
+    let passed = 0;
+    let activeDays = 0;
+    let maxVal = 0;
+    for (let i = 0; i < series.length; i++) {
+      const p = series[i];
+      total += p.total;
+      passed += p.passed;
+      if (p.total > 0) activeDays++;
+      if (p.total > maxVal) maxVal = p.total;
+    }
+    return {
+      total,
+      avg: Math.round(total / Math.max(1, series.length)),
+      activeDays,
+      accuracy: total > 0 ? Math.round((passed / total) * 100) : null,
+      maxVal,
+    };
+  }, [series]);
+
+  const selectedPoint = useMemo(
+    () => (selectedDay ? series.find((p) => p.day === selectedDay) ?? null : null),
+    [series, selectedDay],
+  );
+
+  const count = series.length;
+  const W = 640;
+  const H = 176;
+  const padB = 24;
+  const gap = count <= 14 ? 10 : count <= 30 ? 4 : 1.5;
+  const max = Math.max(summary.maxVal, 10) * 1.14;
+  const bw = Math.max(2, (W - gap * (count - 1)) / count);
+  const rx = count <= 14 ? 3 : count <= 30 ? 2 : 1;
+  const y = (v: number) => (H - padB) - (v / max) * (H - padB - 10);
+  const today = todayKey();
+  const labelEvery = count <= 14 ? 2 : count <= 30 ? 5 : 15;
+  const selIdx = selectedDay ? series.findIndex((p) => p.day === selectedDay) : -1;
+
+  return (
+    <section className="fc-chart-card" aria-label="Revisões por dia">
+      <div className="fc-chart-head">
+        <div className="fc-chart-title-wrap">
+          <h2 className="fc-chart-title">Revisões por dia</h2>
+          <div className="fc-chart-sub num">
+            {selectedPoint ? (
+              <>
+                <b>{relDay(selectedPoint.day)}</b>
+                {' · '}
+                <b>{selectedPoint.total}</b> {selectedPoint.total === 1 ? 'revisão' : 'revisões'}
+                {selectedPoint.accuracy !== null ? ` · ${selectedPoint.accuracy}% de acerto` : ''}
+              </>
+            ) : summary.total === 0 ? (
+              'Nenhuma revisão registrada neste período.'
+            ) : (
+              <>
+                <b>{summary.total}</b> {summary.total === 1 ? 'revisão' : 'revisões'}
+                {' · média '}
+                <b>{summary.avg}/dia</b>
+                {summary.accuracy !== null ? ` · ${summary.accuracy}% de acerto` : ''}
+                {` · ${summary.activeDays} ${summary.activeDays === 1 ? 'dia ativo' : 'dias ativos'}`}
+              </>
+            )}
+          </div>
+        </div>
+        <div className="fc-chart-tools">
+          <div className="seg" role="group" aria-label="Período do gráfico de revisões">
+            {([14, 30, 90] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                aria-pressed={rangeDays === d}
+                onClick={() => {
+                  setRangeDays(d);
+                  setSelectedDay(null);
+                }}
+              >
+                {d}d
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="chart" onMouseLeave={() => setHover(null)}>
+        <svg viewBox={`0 0 ${W} ${H}`} role="group" aria-label={`Revisões nos últimos ${rangeDays} dias`}>
+          <line x1={0} x2={W} y1={H - padB} y2={H - padB} stroke="var(--line-2)" />
+          {series.map((p, i) => {
+            const v = p.total;
+            const x = i * (bw + gap);
+            const h = Math.max(v ? 3 : 0, H - padB - y(v));
+            const isToday = p.day === today;
+            const isSelected = selectedDay === p.day;
+            const isHovered = hover === i;
+            const dimmed = Boolean(selectedDay && !isSelected && !isHovered);
+            const barColor = isToday ? 'var(--amber)' : 'var(--fire)';
+            const fill = isSelected || isHovered || (!selectedDay && isToday)
+              ? barColor
+              : dimmed
+                ? `color-mix(in srgb, ${barColor} 35%, transparent)`
+                : `color-mix(in srgb, ${barColor} 80%, transparent)`;
+            const zeroFill = isSelected || isHovered
+              ? 'var(--text-2)'
+              : 'var(--line-2)';
+
+            let axisLabel = '';
+            if (isSelected) {
+              axisLabel = isToday ? 'hoje' : shortDate(p.day);
+            } else if (isToday) {
+              axisLabel = 'hoje';
+            } else if (count <= 14) {
+              axisLabel = i % 2 === 1 ? weekdayShort(p.day) : '';
+            } else if (i === 0 || (count - 1 - i) % labelEvery === 0) {
+              const nearToday = count - 1 - i < Math.max(2, Math.floor(labelEvery / 2));
+              const nearSel = selIdx >= 0 && Math.abs(selIdx - i) < Math.max(2, Math.floor(labelEvery / 2));
+              if (!nearToday && !nearSel) axisLabel = shortDate(p.day);
+            }
+
+            return (
+              <g
+                key={p.day}
+                className={`chart-col${isSelected ? ' selected' : ''}`}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelected}
+                aria-label={`${relDay(p.day)}: ${v} ${v === 1 ? 'revisão' : 'revisões'}`}
+                onMouseEnter={() => setHover(i)}
+                onFocus={() => setHover(i)}
+                onBlur={() => setHover((cur) => (cur === i ? null : cur))}
+                onClick={() => setSelectedDay((cur) => (cur === p.day ? null : p.day))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedDay((cur) => (cur === p.day ? null : p.day));
+                  }
+                }}
+              >
+                {isSelected && (
+                  <rect
+                    x={x - Math.min(3, gap / 2 + 1)}
+                    y={2}
+                    width={bw + Math.min(6, gap + 2)}
+                    height={H - padB - 2}
+                    rx={4}
+                    fill="var(--raise-2)"
+                  />
+                )}
+                <rect x={x - gap / 2} y={0} width={bw + gap} height={H} fill="transparent" />
+                {v === 0 ? (
+                  <rect x={x} y={H - padB - 2} width={bw} height={2} rx={1} fill={zeroFill} />
+                ) : (
+                  <rect
+                    x={x}
+                    y={H - padB - h}
+                    width={bw}
+                    height={h}
+                    rx={rx}
+                    fill={fill}
+                    style={{ transition: 'fill .18s, height .24s var(--ease), y .24s var(--ease)' }}
+                  />
+                )}
+                {axisLabel && (
+                  <text
+                    x={Math.max(20, Math.min(W - 20, x + bw / 2))}
+                    y={H - 6}
+                    textAnchor="middle"
+                    fontSize="11"
+                    fill={isSelected ? (v > 0 ? barColor : 'var(--white)') : isToday && !selectedDay ? barColor : 'var(--text-3)'}
+                    fontWeight={isSelected || (isToday && !selectedDay) ? '600' : '400'}
+                    fontFamily="Geist"
+                  >
+                    {axisLabel}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+        {hover !== null && series[hover] && (
+          <div
+            className="tip num"
+            style={{
+              left: `${((hover * (bw + gap) + bw / 2) / W) * 100}%`,
+              top: `${(y(series[hover].total) / H) * 100}%`,
+            }}
+          >
+            {relDay(series[hover].day)}: {series[hover].total} {series[hover].total === 1 ? 'revisão' : 'revisões'}
+            {series[hover].accuracy !== null ? ` (${series[hover].accuracy}%)` : ''}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// =============================================================================
+// Linha memoizada da lista de Explorar (1 nota com todos os clozes agrupados)
+// =============================================================================
+
+const BrowseRow = memo(function BrowseRow({
+  group,
+  expanded,
+  onToggleExpand,
+  subjName,
+  topicTitle,
+  nowTick,
+  onToggleSuspend,
+  onReset,
+  onDelete,
+}: {
+  group: BrowseCardGroup;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  subjName?: string;
+  topicTitle?: string;
+  nowTick: number;
+  onToggleSuspend: () => void;
+  onReset: () => void;
+  onDelete: () => void;
+}) {
+  const c = group.primary;
+  const st = groupStateLabel(group);
+  const frontHtml = useMemo(
+    () => (group.kind === 'cloze' ? renderAllClozesHtml(c.front) : sanitizeFlashcardHtml(c.front)),
+    [group.kind, c.front],
+  );
+  const backHtml = useMemo(
+    () => (expanded && group.kind === 'basic' && c.back ? sanitizeFlashcardHtml(c.back) : ''),
+    [expanded, group.kind, c.back],
+  );
+  const extraHtml = useMemo(
+    () => (expanded && c.extra ? sanitizeFlashcardHtml(c.extra) : ''),
+    [expanded, c.extra],
+  );
+
+  const clozeCount = group.clozeIndices.length;
+
+  return (
+    <div
+      className={`fc-list-row${expanded ? ' expanded' : ''}${group.allSuspended ? ' suspended' : ''}`}
+      role="button"
+      tabIndex={0}
+      aria-expanded={expanded}
+      onClick={onToggleExpand}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onToggleExpand();
+        }
+      }}
+    >
+      <ChevronRight size={15} className="fc-list-chev" aria-hidden="true" />
+      <div className="fc-list-content">
+        <div
+          className="fc-rich fc-list-front"
+          dangerouslySetInnerHTML={{ __html: frontHtml }}
+        />
+        {expanded && (
+          <>
+            {backHtml && (
+              <div
+                className="fc-rich fc-list-back"
+                dangerouslySetInnerHTML={{ __html: backHtml }}
+              />
+            )}
+            {extraHtml && (
+              <div className="fc-list-extra">
+                <span className="fc-list-extra-lbl">Observação</span>
+                <div className="fc-rich" dangerouslySetInnerHTML={{ __html: extraHtml }} />
+              </div>
+            )}
+            <div className="fc-list-meta num">
+              <span className={`fc-state-txt ${st.cls}`}>{st.text}</span>
+              <span className="dot">·</span>
+              <span>{groupNextDueText(group, nowTick)}</span>
+              {group.kind === 'cloze' && (
+                <>
+                  <span className="dot">·</span>
+                  <span>
+                    {clozeCount > 1 ? `Cloze · ${clozeCount} omissões` : 'Cloze'}
+                  </span>
+                </>
+              )}
+              {subjName && (
+                <>
+                  <span className="dot">·</span>
+                  <span>{subjName}</span>
+                </>
+              )}
+              {topicTitle && (
+                <>
+                  <span className="dot">·</span>
+                  <span>{topicTitle}</span>
+                </>
+              )}
+              {c.header && c.header !== topicTitle && (
+                <>
+                  <span className="dot">·</span>
+                  <span>{c.header}</span>
+                </>
+              )}
+              {group.totalReps > 0 && (
+                <>
+                  <span className="dot">·</span>
+                  <span>{group.totalReps} {group.totalReps === 1 ? 'revisão' : 'revisões'}</span>
+                </>
+              )}
+              {group.tags.length > 0 && (
+                <>
+                  <span className="dot">·</span>
+                  <span className="fc-meta-tags">{group.tags.map((t) => `#${t}`).join(' ')}</span>
+                </>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="fc-list-actions" onClick={(e) => e.stopPropagation()}>
+        {c.source && (
+          <button
+            type="button"
+            className="icon-btn sm"
+            onClick={() => openCardSource(c.source!)}
+            title={`Abrir origem: ${c.source.title || 'material'}`}
+            aria-label="Abrir origem"
+          >
+            <SourceIcon kind={c.source.kind} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="icon-btn sm"
+          onClick={() => openFlashcardModal({ editCard: c })}
+          title="Editar flashcard"
+          aria-label="Editar flashcard"
+        >
+          <Pencil size={14} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn sm"
+          onClick={onToggleSuspend}
+          title={group.allSuspended ? 'Reativar nas revisões' : 'Suspender das revisões'}
+          aria-label={group.allSuspended ? 'Reativar' : 'Suspender'}
+        >
+          {group.allSuspended ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+        </button>
+        {group.totalReps > 0 && (
+          <button
+            type="button"
+            className="icon-btn sm"
+            onClick={onReset}
+            title="Reiniciar progresso FSRS"
+            aria-label="Reiniciar progresso"
+          >
+            <RotateCcw size={14} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="icon-btn sm"
+          onClick={onDelete}
+          title="Excluir flashcard"
+          aria-label="Excluir flashcard"
+        >
+          <Trash2 size={14} />
+        </button>
+      </div>
+    </div>
+  );
+});
+
+// =============================================================================
+// Modais de Renomear e Ajustes por Baralho
+// =============================================================================
+
+function DeckRenameModal({
+  deckId,
+  initialName,
+  onClose,
+  onSave,
+}: {
+  deckId: string;
+  initialName: string;
+  onClose: () => void;
+  onSave: (name: string) => void;
+}) {
+  const [name, setName] = useState(initialName);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setTimeout(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }, 20);
+  }, []);
+
+  const canSave = name.trim().length > 0;
+
+  return (
+    <Modal
+      title={deckId === NO_SUBJECT ? 'Nomear baralho' : 'Renomear baralho'}
+      onClose={onClose}
+      footer={(closeModal) => (
+        <>
+          <button type="button" className="btn ghost" onClick={closeModal}>Cancelar</button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!canSave}
+            onClick={() => onSave(name)}
+          >
+            Salvar nome
+          </button>
+        </>
+      )}
+    >
+      <div className="fc-field-wrap">
+        <div className="fc-field-head">
+          <label>Nome do baralho</label>
+        </div>
+        <input
+          ref={inputRef}
+          className="field"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && canSave) onSave(name);
+          }}
+          placeholder="Ex.: Direito Constitucional"
+        />
+        <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
+          {deckId === NO_SUBJECT
+            ? 'Cria ou vincula uma matéria e move os cards sem matéria para ela.'
+            : 'Atualiza o nome do baralho e da matéria correspondente.'}
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+function DeckStepper({
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  fmt,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  min: number;
+  max: number;
+  step?: number;
+  fmt?: (v: number) => string;
+}) {
+  return (
+    <div className="stepper">
+      <button type="button" onClick={() => onChange(Math.max(min, value - step))} aria-label="Diminuir">−</button>
+      <span className="num">{fmt ? fmt(value) : value}</span>
+      <button type="button" onClick={() => onChange(Math.min(max, value + step))} aria-label="Aumentar">+</button>
+    </div>
+  );
+}
+
+function DeckSettingsModal({
+  deckId,
+  deckName,
+  globalSettings,
+  override,
+  onClose,
+  onSave,
+  onOpenGlobalSettings,
+}: {
+  deckId: string;
+  deckName: string;
+  globalSettings: FlashcardSettings;
+  override?: FlashcardDeckOverride;
+  onClose: () => void;
+  onSave: (override: FlashcardDeckOverride | null) => void;
+  onOpenGlobalSettings: () => void;
+}) {
+  const effective = resolveDeckFlashcardSettings(globalSettings, deckId);
+  const [dailyNewLimit, setDailyNewLimit] = useState(effective.dailyNewLimit);
+  const [dailyReviewLimit, setDailyReviewLimit] = useState(effective.dailyReviewLimit);
+  const [desiredRetention, setDesiredRetention] = useState(effective.desiredRetention);
+  const [learningSteps, setLearningSteps] = useState(effective.learningSteps);
+  const [burySiblings, setBurySiblings] = useState(effective.burySiblings);
+
+  const hasCustom = Boolean(override);
+
+  const handleSave = () => {
+    const next: FlashcardDeckOverride = {};
+    if (dailyNewLimit !== globalSettings.dailyNewLimit) next.dailyNewLimit = dailyNewLimit;
+    if (dailyReviewLimit !== globalSettings.dailyReviewLimit) next.dailyReviewLimit = dailyReviewLimit;
+    if (desiredRetention !== globalSettings.desiredRetention) next.desiredRetention = desiredRetention;
+    if (learningSteps.trim() && learningSteps.trim() !== globalSettings.learningSteps) {
+      next.learningSteps = learningSteps.trim();
+    }
+    if (burySiblings !== globalSettings.burySiblings) next.burySiblings = burySiblings;
+    onSave(Object.keys(next).length > 0 ? next : null);
+  };
+
+  return (
+    <Modal
+      title={`Ajustes · ${deckName}`}
+      onClose={onClose}
+      footer={(closeModal) => (
+        <>
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ marginRight: 'auto' }}
+            onClick={onOpenGlobalSettings}
+          >
+            <Settings2 size={14} />Ajustes gerais
+          </button>
+          {hasCustom && (
+            <button type="button" className="btn ghost" onClick={() => onSave(null)}>
+              Usar padrão
+            </button>
+          )}
+          <button type="button" className="btn ghost" onClick={closeModal}>Cancelar</button>
+          <button type="button" className="btn primary" onClick={handleSave}>Salvar ajustes</button>
+        </>
+      )}
+    >
+      <div className="fc-deck-set-form">
+        <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+          Personalize os limites e o algoritmo FSRS apenas para <b>{deckName}</b>. Campos iguais ao padrão acompanham os ajustes globais.
+        </p>
+        <div className="fc-deck-set-row">
+          <div>
+            <div className="t">Novos cards por dia</div>
+            <div className="d">Padrão global: {globalSettings.dailyNewLimit}</div>
+          </div>
+          <DeckStepper value={dailyNewLimit} min={0} max={200} step={5} onChange={setDailyNewLimit} />
+        </div>
+        <div className="fc-deck-set-row">
+          <div>
+            <div className="t">Limite diário de revisões</div>
+            <div className="d">Padrão global: {globalSettings.dailyReviewLimit}</div>
+          </div>
+          <DeckStepper value={dailyReviewLimit} min={20} max={1000} step={20} onChange={setDailyReviewLimit} />
+        </div>
+        <div className="fc-deck-set-row">
+          <div>
+            <div className="t">Retenção alvo (FSRS)</div>
+            <div className="d">Padrão global: {Math.round(globalSettings.desiredRetention * 100)}%</div>
+          </div>
+          <DeckStepper
+            value={Math.round(desiredRetention * 100)}
+            min={80}
+            max={97}
+            step={1}
+            fmt={(v) => `${v}%`}
+            onChange={(v) => setDesiredRetention(Number((v / 100).toFixed(2)))}
+          />
+        </div>
+        <div className="fc-deck-set-row">
+          <div>
+            <div className="t">Passos de aprendizagem</div>
+            <div className="d">Padrão global: {globalSettings.learningSteps}</div>
+          </div>
+          <input
+            className="field"
+            style={{ width: 110 }}
+            value={learningSteps}
+            onChange={(e) => setLearningSteps(e.target.value)}
+            placeholder="1 10"
+          />
+        </div>
+        <div className="fc-deck-set-row">
+          <div>
+            <div className="t">Enterrar cards irmãos no mesmo dia</div>
+            <div className="d">Evita revisar duas omissões da mesma nota no mesmo dia.</div>
+          </div>
+          <Toggle label="Enterrar irmãos" on={burySiblings} onChange={setBurySiblings} />
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// =============================================================================
+// Player de Revisão FSRS-5 (atalhos iguais aos do Anki: Espaço, 1–4, Ctrl+Z, E)
+// =============================================================================
+
+type SessionUndoItem =
+  | { kind: 'review'; snap: FlashcardUndoSnapshot }
+  | { kind: 'skip'; cardId: string };
+
+function ReviewSession({
+  scope,
+  allCards,
+  allLogs,
+  fcSettings,
+  subjectMap,
+  onExit,
+  onReview,
+  onUndo,
+  onToggleSuspend,
+  onReset,
+  onChangeFontScale,
+  onChangeCardStyle,
+}: {
+  scope: ReviewScope;
+  allCards: Flashcard[];
+  allLogs: ReturnType<typeof useStore.getState>['data']['flashcardLogs'];
+  fcSettings: ReturnType<typeof resolveFlashcardSettings>;
+  subjectMap: Map<string, Subject>;
+  onExit: () => void;
+  onReview: (id: string, rating: FlashcardRating, durationMs?: number) => FlashcardUndoSnapshot | null;
+  onUndo: (snap: FlashcardUndoSnapshot) => void;
+  onToggleSuspend: (id: string) => void;
+  onReset: (id: string) => void;
+  onChangeFontScale: (scale: number) => void;
+  onChangeCardStyle: (style: FlashcardCardStyle) => void;
+}) {
+  const [revealed, setRevealed] = useState(false);
+  const [sessionDone, setSessionDone] = useState(0);
+  const [sessionRight, setSessionRight] = useState(0);
+  const [skippedIds, setSkippedIds] = useState<string[]>([]);
+  const [undoStack, setUndoStack] = useState<SessionUndoItem[]>([]);
+  const [now, setNow] = useState(() => Date.now());
+  const cardShownAtRef = useRef<number>(Date.now());
+  const initialTotalRef = useRef<number>(0);
+
+  const scopeCards = useMemo(() => {
+    if (!scope.subjectId && !scope.topicId) return allCards;
+    return allCards.filter((c) => {
+      if (scope.subjectId === NO_SUBJECT) {
+        if (c.subjectId) return false;
+      } else if (scope.subjectId && c.subjectId !== scope.subjectId) {
+        return false;
+      }
+      if (scope.topicId && c.topicId !== scope.topicId) return false;
+      return true;
+    });
+  }, [allCards, scope.subjectId, scope.topicId]);
+
+  const breakdown = useMemo(
+    () => buildReviewQueue(scopeCards, allLogs || [], fcSettings, now),
+    [scopeCards, allLogs, fcSettings, now],
+  );
+
+  const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
+  const activeQueue = useMemo(
+    () => (skippedSet.size ? breakdown.queue.filter((c) => !skippedSet.has(c.id)) : breakdown.queue),
+    [breakdown.queue, skippedSet],
+  );
+
+  const queueCounts = useMemo(() => {
+    let n = 0;
+    let l = 0;
+    let r = 0;
+    for (let i = 0; i < activeQueue.length; i++) {
+      const st = activeQueue[i].state;
+      if (st === 'new') n++;
+      else if (st === 'learning' || st === 'relearning') l++;
+      else r++;
+    }
+    return { newCount: n, learnCount: l, revCount: r };
+  }, [activeQueue]);
+
+  if (initialTotalRef.current === 0 && breakdown.totalDue > 0) {
+    initialTotalRef.current = breakdown.totalDue;
+  }
+
+  const currentCard = activeQueue[0] ?? null;
+  const previews = useMemo(
+    () => (currentCard ? previewRatings(currentCard, now, fcSettings) : null),
+    [currentCard, now, fcSettings],
+  );
+
+  useEffect(() => {
+    setRevealed(false);
+    cardShownAtRef.current = Date.now();
+  }, [currentCard?.id]);
+
+  const handleRate = (rating: FlashcardRating) => {
+    if (!currentCard) return;
+    const elapsed = Date.now() - cardShownAtRef.current;
+    const snap = onReview(currentCard.id, rating, elapsed);
+    if (snap) {
+      setUndoStack((prev) => [...prev.slice(-19), { kind: 'review', snap }]);
+      setSessionDone((n) => n + 1);
+      if (rating >= 2) setSessionRight((n) => n + 1);
+      setRevealed(false);
+      setNow(Date.now());
+    }
+  };
+
+  const handleSkip = () => {
+    if (!currentCard) return;
+    const id = currentCard.id;
+    setSkippedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setUndoStack((prev) => [...prev.slice(-19), { kind: 'skip', cardId: id }]);
+    setRevealed(false);
+  };
+
+  const handleUndo = () => {
+    const last = undoStack[undoStack.length - 1];
+    if (!last) return;
+    if (last.kind === 'skip') {
+      setSkippedIds((prev) => prev.filter((id) => id !== last.cardId));
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRevealed(false);
+      return;
+    }
+    onUndo(last.snap);
+    setUndoStack((prev) => prev.slice(0, -1));
+    setSessionDone((n) => Math.max(0, n - 1));
+    setRevealed(false);
+    setNow(Date.now());
+  };
+
+  const fontScale = fcSettings.fontScale ?? 1;
+  const stepFontScale = (delta: number) => {
+    const next = Math.max(0.75, Math.min(1.5, Number((fontScale + delta).toFixed(2))));
+    if (next !== fontScale) onChangeFontScale(next);
+  };
+
+  // Atalhos de teclado estilo Anki (+ S / Seta direita para pular, +/- tamanho do texto)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector('.overlay')) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable)) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+        return;
+      }
+
+      if (!currentCard || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        stepFontScale(0.1);
+        return;
+      }
+      if (e.key === '-') {
+        e.preventDefault();
+        stepFontScale(-0.1);
+        return;
+      }
+
+      if (e.key === 'e' || e.key === 'E') {
+        e.preventDefault();
+        openFlashcardModal({ editCard: currentCard });
+        return;
+      }
+
+      if (e.key === 's' || e.key === 'S' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSkip();
+        return;
+      }
+
+      if (!revealed) {
+        if (e.code === 'Space' || e.key === 'Enter') {
+          e.preventDefault();
+          setRevealed(true);
+        }
+      } else {
+        if (e.key === '1') { e.preventDefault(); handleRate(1); }
+        else if (e.key === '2') { e.preventDefault(); handleRate(2); }
+        else if (e.key === '3' || e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); handleRate(3); }
+        else if (e.key === '4') { e.preventDefault(); handleRate(4); }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const isPaper = (fcSettings.cardStyle ?? 'paper') === 'paper';
+  const paperCardVars = useMemo(
+    () => (isPaper ? (flashcardColorVars(fcSettings, 'light') as CSSProperties) : undefined),
+    [fcSettings, isPaper],
+  );
+
+  const remainingDue = activeQueue.length;
+  const skippedRemaining = breakdown.queue.length - remainingDue;
+  const denom = Math.max(1, sessionDone + remainingDue);
+  const progressPct = Math.min(100, Math.round((sessionDone / denom) * 100));
+
+  const subj = currentCard?.subjectId ? subjectMap.get(currentCard.subjectId) : undefined;
+  const topic = subj && currentCard?.topicId ? subj.topics.find((t) => t.id === currentCard.topicId) : undefined;
+  const headerLabel = currentCard?.header && currentCard.header !== topic?.title ? currentCard.header : undefined;
+
+  return (
+    <div className="fc-review-shell">
+      <div className="fc-review-top">
+        <div className="fc-review-meta">
+          <button type="button" className="btn sm" onClick={onExit}>
+            <ArrowLeft size={14} />Voltar
+          </button>
+          <span className="sep">·</span>
+          <span>{scope.label}</span>
+        </div>
+        <div className="fc-review-right">
+          <div className="fc-style-ctrl" role="group" aria-label="Estilo do cartão">
+            <button
+              type="button"
+              className="fc-font-btn"
+              aria-pressed={isPaper}
+              onClick={() => onChangeCardStyle('paper')}
+              title="Cartão em papel claro com cabeçalho azul"
+            >
+              Papel
+            </button>
+            <button
+              type="button"
+              className="fc-font-btn"
+              aria-pressed={!isPaper}
+              onClick={() => onChangeCardStyle('theme')}
+              title="Cartão seguindo o tema do app"
+            >
+              Tema
+            </button>
+          </div>
+          <div className="fc-font-ctrl" role="group" aria-label="Tamanho do texto">
+            <button
+              type="button"
+              className="fc-font-btn"
+              disabled={fontScale <= 0.75}
+              onClick={() => stepFontScale(-0.1)}
+              title="Diminuir texto (-)"
+              aria-label="Diminuir tamanho do texto"
+            >
+              A−
+            </button>
+            <button
+              type="button"
+              className="fc-font-val num"
+              onClick={() => onChangeFontScale(1)}
+              title="Restaurar tamanho padrão (100%)"
+            >
+              {Math.round(fontScale * 100)}%
+            </button>
+            <button
+              type="button"
+              className="fc-font-btn"
+              disabled={fontScale >= 1.5}
+              onClick={() => stepFontScale(0.1)}
+              title="Aumentar texto (+)"
+              aria-label="Aumentar tamanho do texto"
+            >
+              A+
+            </button>
+          </div>
+          {undoStack.length > 0 && (
+            <button type="button" className="btn sm" onClick={handleUndo} title="Desfazer última ação (Ctrl+Z)">
+              <Undo2 size={13} />Desfazer
+            </button>
+          )}
+          <div className="fc-queue-counters num" title="Novos · Aprendendo · Revisão">
+            <span className={`q-new${currentCard?.state === 'new' ? ' q-cur' : ''}`}>
+              {queueCounts.newCount}
+            </span>
+            <span className={`q-learn${currentCard && (currentCard.state === 'learning' || currentCard.state === 'relearning') ? ' q-cur' : ''}`}>
+              {queueCounts.learnCount}
+            </span>
+            <span className={`q-rev${currentCard?.state === 'review' ? ' q-cur' : ''}`}>
+              {queueCounts.revCount}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="fc-progress-track" aria-hidden="true">
+        <div className="fc-progress-fill" style={{ width: `${currentCard ? progressPct : 100}%` }} />
+      </div>
+
+      {!currentCard ? (
+        <div className="fc-done-box">
+          <div className="fc-done-ico"><CheckCircle2 size={24} /></div>
+          <h2>{skippedRemaining > 0 ? 'Fila restante concluída' : 'Revisão concluída'}</h2>
+          <p>
+            {skippedRemaining > 0
+              ? <>Você pulou <b>{skippedRemaining}</b> {skippedRemaining === 1 ? 'card' : 'cards'} nesta sessão de <b>{scope.label}</b>. Pode revisá-los agora ou deixar para depois.</>
+              : <>Você zerou os flashcards pendentes de <b>{scope.label}</b> por hoje. O algoritmo FSRS já agendou cada card para o momento ideal antes do esquecimento.</>}
+          </p>
+          {sessionDone > 0 && (
+            <div className="fc-done-stats num">
+              <span><b>{sessionDone}</b> {sessionDone === 1 ? 'revisão' : 'revisões'}</span>
+              <span>·</span>
+              <span><b>{Math.round((sessionRight / sessionDone) * 100)}%</b> de acerto</span>
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            {skippedRemaining > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setSkippedIds([]);
+                  setNow(Date.now());
+                }}
+              >
+                <RotateCcw size={14} />Revisar pulados ({skippedRemaining})
+              </button>
+            )}
+            <button type="button" className="btn primary" onClick={onExit}>
+              Voltar aos baralhos <ArrowRight size={14} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <article
+            key={currentCard.id}
+            className={`fc-card-stage${isPaper ? ' paper' : ''}`}
+            style={paperCardVars}
+          >
+            <div className="fc-card-kicker">
+              <div className="fc-card-kicker-left">
+                {subj && <span className="fc-kicker-subj">{subj.name}</span>}
+                {topic && (
+                  <>
+                    <span className="sep">·</span>
+                    <span className="fc-kicker-sub" title={topic.title}>{topic.title}</span>
+                  </>
+                )}
+                {headerLabel && (
+                  <>
+                    <span className="sep">·</span>
+                    <span className="fc-kicker-sub" title={headerLabel}>{headerLabel}</span>
+                  </>
+                )}
+                {!subj && !headerLabel && <span className="fc-kicker-subj">Sem matéria</span>}
+              </div>
+            </div>
+
+            <div className="fc-card-body">
+              {currentCard.kind === 'cloze' ? (
+                <div
+                  className="fc-rich fc-front cloze"
+                  dangerouslySetInnerHTML={{
+                    __html: renderClozeHtml(currentCard.front, currentCard.clozeIndex || 1, revealed),
+                  }}
+                />
+              ) : (
+                <div
+                  className="fc-rich fc-front"
+                  dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.front) }}
+                />
+              )}
+
+              <Collapse open={revealed}>
+                <div>
+                  {currentCard.kind === 'basic' && (
+                    <>
+                      <div className="fc-divider" />
+                      <div
+                        className="fc-rich fc-back"
+                        dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.back) }}
+                      />
+                    </>
+                  )}
+                  {currentCard.extra && (
+                    <div className="fc-extra">
+                      <span className="fc-extra-label">Observação</span>
+                      <div
+                        className="fc-rich"
+                        dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.extra) }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </Collapse>
+
+              <div className="fc-card-foot">
+                <div className="fc-card-foot-left">
+                  {currentCard.source && revealed && (
+                    <button
+                      type="button"
+                      className="fc-source-link"
+                      onClick={() => openCardSource(currentCard.source!)}
+                      title="Abrir material de origem deste flashcard"
+                    >
+                      <SourceIcon kind={currentCard.source.kind} />
+                      <span>
+                        Ver origem: {currentCard.source.title || 'Material'}
+                        {currentCard.source.page ? ` (p. ${currentCard.source.page})` : ''}
+                      </span>
+                    </button>
+                  )}
+                  {currentCard.tags && currentCard.tags.length > 0 && (
+                    <div className="fc-card-tags" aria-label="Tags do cartão">
+                      {currentCard.tags.map((tag) => (
+                        <span key={tag} className="fc-card-tag">#{tag}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="fc-card-tools">
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={handleSkip}
+                    title="Pular card nesta sessão (S ou →)"
+                  >
+                    <SkipForward size={13} />Pular
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onClick={() => openFlashcardModal({ editCard: currentCard })}
+                    title="Editar card (E)"
+                    aria-label="Editar card"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onClick={() => {
+                      onToggleSuspend(currentCard.id);
+                      setNow(Date.now());
+                    }}
+                    title="Suspender este card"
+                    aria-label="Suspender card"
+                  >
+                    <PauseCircle size={14} />
+                  </button>
+                  {currentCard.reps > 0 && (
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      onClick={async () => {
+                        if (await ask('Reiniciar este card?', { text: 'O intervalo será zerado para Novo.', action: 'Reiniciar' })) {
+                          onReset(currentCard.id);
+                          setNow(Date.now());
+                        }
+                      }}
+                      title="Reiniciar progresso FSRS"
+                      aria-label="Reiniciar progresso"
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <div className="fc-answer-bar">
+            {!revealed ? (
+              <button type="button" className="fc-reveal-btn" onClick={() => setRevealed(true)}>
+                Mostrar resposta <kbd>Espaço</kbd>
+              </button>
+            ) : previews ? (
+              <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
+                <button type="button" className="fc-rate-btn again" onClick={() => handleRate(1)}>
+                  <span className="fc-rate-int num">{previews[1].label}</span>
+                  <span className="fc-rate-lbl"><kbd>1</kbd> Errei</span>
+                </button>
+                <button type="button" className="fc-rate-btn hard" onClick={() => handleRate(2)}>
+                  <span className="fc-rate-int num">{previews[2].label}</span>
+                  <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
+                </button>
+                <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)}>
+                  <span className="fc-rate-int num">{previews[3].label}</span>
+                  <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
+                </button>
+                <button type="button" className="fc-rate-btn easy" onClick={() => handleRate(4)}>
+                  <span className="fc-rate-int num">{previews[4].label}</span>
+                  <span className="fc-rate-lbl"><kbd>4</kbd> Fácil</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,18 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown, ArrowLeft, ArrowUp, Bookmark, Check as CheckIcon, Columns2, ExternalLink, FileText,
-  Film, FolderOpen, Globe, Highlighter, Link2, ListChecks, MoreHorizontal, NotebookText,
+  Film, FolderOpen, Globe, Highlighter, Layers, Link2, ListChecks, MoreHorizontal, NotebookText,
   Pause, Pencil, Play, Plus, RotateCcw, RotateCw, StickyNote, Trash2, Upload, Video, X,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { normalizeUrl, useWeb } from '../lib/web';
+import { openFlashcardModal } from '../lib/flashcardDraft';
 import type { PdfDoc, PdfExcerpt, Subject, Summary, Topic, VideoLesson } from '../lib/types';
 import { fmtSeconds, parseYoutubePlaylistId, parseYoutubeVideoId, pct } from '../lib/util';
 import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
 import { useDelayedUnmount } from '../lib/motion';
 import { ask } from '../lib/confirm';
 import Questions from './Questions';
+import Flashcards from './Flashcards';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
 
@@ -39,6 +41,7 @@ export default function TopicClassroom({
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
+  const flashcards = useStore((s) => s.data.flashcards) || [];
   const videos = useStore((s) => s.data.videos) || [];
   const topicTab = useStore((s) => s.topicTab);
   const activeVideoId = useStore((s) => s.activeVideoId);
@@ -151,6 +154,11 @@ export default function TopicClassroom({
   const topicQuestionsCount = useMemo(
     () => questions.filter((q) => q.subjectId === subject.id && q.topicId === topic.id).length,
     [questions, subject.id, topic.id],
+  );
+
+  const topicFlashcardsCount = useMemo(
+    () => flashcards.filter((fc) => fc.subjectId === subject.id && fc.topicId === topic.id).length,
+    [flashcards, subject.id, topic.id],
   );
 
   const topicHighlights = useMemo(() => {
@@ -327,6 +335,14 @@ export default function TopicClassroom({
           <div className="class-head-actions">
             <button
               type="button"
+              className="btn sm"
+              onClick={() => openFlashcardModal({ subjectId: subject.id, topicId: topic.id })}
+              title="Criar um flashcard rápido vinculado a este assunto"
+            >
+              <Layers size={13} />Novo flashcard
+            </button>
+            <button
+              type="button"
               className={`btn sm${isFocusingThisSubject ? ' primary' : ''}`}
               onClick={toggleFocusSubject}
               title={isFocusingThisSubject ? 'Pausar Pomodoro' : `Iniciar Pomodoro em ${subject.name}`}
@@ -411,6 +427,11 @@ export default function TopicClassroom({
             <ListChecks size={14} />
             <span>Questões</span>
             <em className="num">{topicQuestionsCount}</em>
+          </button>
+          <button role="tab" aria-selected={topicTab === 'flashcards'} onClick={() => setTopicTab('flashcards')}>
+            <Layers size={14} />
+            <span>Flashcards</span>
+            <em className="num">{topicFlashcardsCount}</em>
           </button>
           <button role="tab" aria-selected={topicTab === 'notas'} onClick={() => setTopicTab('notas')}>
             <StickyNote size={14} />
@@ -816,6 +837,13 @@ export default function TopicClassroom({
 
           {/* Banco interativo de questões filtrado para este assunto */}
           <Questions embedded scopeSubjectId={subject.id} scopeTopicId={topic.id} />
+        </div>
+      )}
+
+      {/* ==================== ABA: FLASHCARDS ==================== */}
+      {topicTab === 'flashcards' && (
+        <div className="class-body">
+          <Flashcards embedded scopeSubjectId={subject.id} scopeTopicId={topic.id} />
         </div>
       )}
 

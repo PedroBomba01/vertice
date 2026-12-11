@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Eraser, FileText, FolderOpen, Globe, Highlighter, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
+  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Crop, Eraser, FileText, FolderOpen, Globe, Highlighter, Layers, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
   NotebookText, PenLine, PenTool, Pencil, Plus, Redo2, RotateCcw, Save, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
@@ -9,6 +9,8 @@ import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
 import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { startScreenSnip } from '../lib/snip';
 import { googleSearchUrl, uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
 import { Empty, Modal, inkVar, useMenu } from '../components/ui';
@@ -1243,14 +1245,55 @@ export function PdfReader({
     e.clipboardData.setData('text/plain', cleaned);
   };
 
-  const onStageContextMenu = (e: React.MouseEvent) => {
+  const pdfCardSource = () => ({ kind: 'pdf' as const, id: doc.id, page, title: doc.name });
+
+  const createCardFromPdf = () => {
     const sel = window.getSelection();
-    const raw = sel?.toString() || '';
+    const raw = sel && sel.rangeCount && stage.current?.contains(sel.anchorNode) ? sel.toString() : '';
     const text = cleanPdfCopyText(raw);
-    if (!text || !sel || !sel.rangeCount) return;
-    if (!stage.current?.contains(sel.anchorNode)) return;
+    openFlashcardModal({
+      front: text || undefined,
+      aiSourceText: text || undefined,
+      subjectId: doc.subjectId,
+      topicId: doc.topicId,
+      source: pdfCardSource(),
+    });
+  };
+
+  const snipCardFromPdf = () => {
+    startScreenSnip({
+      hint: `Arraste no PDF (p. ${page}) para recortar o print do flashcard`,
+      subjectId: doc.subjectId,
+      topicId: doc.topicId,
+      source: pdfCardSource(),
+    });
+  };
+
+  const onStageContextMenu = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select')) return;
+    const sel = window.getSelection();
+    const raw = sel && sel.rangeCount && stage.current?.contains(sel.anchorNode) ? sel.toString() : '';
+    const text = cleanPdfCopyText(raw);
     e.preventDefault();
     e.stopPropagation();
+
+    if (!text) {
+      textCtxMenu.open(e, [
+        {
+          label: 'Recortar print para flashcard',
+          icon: <Crop />,
+          onClick: snipCardFromPdf,
+        },
+        {
+          label: 'Criar flashcard',
+          icon: <Layers />,
+          onClick: createCardFromPdf,
+        },
+      ]);
+      return;
+    }
+
     const short = text.length > 36 ? `${text.slice(0, 36)}…` : text;
     textCtxMenu.open(e, [
       {
@@ -1271,6 +1314,24 @@ export function PdfReader({
             sourceLabel: `${doc.name} · p. ${page}`,
           });
         },
+      },
+      {
+        label: 'Criar flashcard',
+        icon: <Layers />,
+        onClick: () => {
+          openFlashcardModal({
+            front: text,
+            aiSourceText: text,
+            subjectId: doc.subjectId,
+            topicId: doc.topicId,
+            source: pdfCardSource(),
+          });
+        },
+      },
+      {
+        label: 'Recortar print para flashcard',
+        icon: <Crop />,
+        onClick: snipCardFromPdf,
       },
       {
         label: 'Pesquisar no Google',
@@ -1480,6 +1541,27 @@ export function PdfReader({
         >
           <Sparkles size={13} />
           <span>{isSplit || inBrowser ? 'IA' : 'Perguntar à IA'}</span>
+        </button>
+
+        <button
+          className="pdf-link-chip"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={createCardFromPdf}
+          title="Criar flashcard com o texto selecionado ou sobre esta página do PDF"
+          aria-label="Criar flashcard"
+        >
+          <Layers size={13} />
+          <span>Card</span>
+        </button>
+
+        <button
+          className="pdf-link-chip"
+          onClick={snipCardFromPdf}
+          title="Recortar print do PDF para criar um flashcard"
+          aria-label="Print para flashcard"
+        >
+          <Crop size={13} />
+          <span>Print</span>
         </button>
 
         <div className="reader-right">

@@ -70,6 +70,43 @@ export interface Playlist {
   tracks: PlaylistTrack[];
 }
 
+export type FlashcardFormatColor =
+  | 'default'
+  | 'verde'
+  | 'azul'
+  | 'vermelho'
+  | 'amarelo'
+  | 'laranja'
+  | 'lilas'
+  | 'rosa'
+  | 'menta';
+
+export type FlashcardCardStyle = 'paper' | 'theme';
+
+export interface FlashcardDeckOverride {
+  dailyNewLimit?: number;
+  dailyReviewLimit?: number;
+  desiredRetention?: number;
+  learningSteps?: string;
+  burySiblings?: boolean;
+}
+
+export interface FlashcardSettings {
+  dailyNewLimit: number;
+  dailyReviewLimit: number;
+  desiredRetention: number; // 0.80 – 0.97 (padrão Anki: 0.90)
+  learningSteps: string; // minutos separados por espaço, ex.: "1 10"
+  relearningSteps: string; // minutos separados por espaço, ex.: "10"
+  burySiblings: boolean;
+  semanticColors: boolean;
+  boldColor: FlashcardFormatColor;
+  italicColor: FlashcardFormatColor;
+  underlineColor: FlashcardFormatColor;
+  fontScale?: number; // escala do texto no revisor (0.75 – 1.5, padrão 1)
+  cardStyle?: FlashcardCardStyle; // 'paper' (papel + cabeçalho azul) ou 'theme' (segue tema do app)
+  deckOverrides?: Record<string, FlashcardDeckOverride>;
+}
+
 export interface Settings {
   name: string;
   exam: string;
@@ -85,6 +122,7 @@ export interface Settings {
   notifications: boolean;
   floatingTimer?: boolean;
   theme?: 'dark' | 'light';
+  flashcards?: FlashcardSettings;
 }
 
 export type EssayBanca = 'cebraspe' | 'fgv' | 'fcc' | 'vunesp' | 'aocp' | 'idecan' | 'livre';
@@ -246,10 +284,64 @@ export interface VideoLesson {
   addedAt: number;
 }
 
+export type FlashcardKind = 'basic' | 'cloze';
+export type FlashcardState = 'new' | 'learning' | 'review' | 'relearning';
+export type FlashcardRating = 1 | 2 | 3 | 4; // 1=Errei, 2=Difícil, 3=Bom, 4=Fácil
+
+export interface FlashcardSource {
+  kind: 'pdf' | 'summary' | 'question' | 'web' | 'video' | 'manual';
+  id?: string;
+  page?: number;
+  title?: string;
+  url?: string;
+}
+
+export interface Flashcard {
+  id: string;
+  noteId?: string; // agrupa cards irmãos de uma mesma nota Cloze
+  clozeIndex?: number; // índice da omissão ativa (1, 2, 3…) quando kind === 'cloze'
+  kind: FlashcardKind;
+  header?: string; // título/cabeçalho opcional exibido no topo do card
+  front: string; // HTML sanitizado (suporta <b>, <i>, <u>, <br> e {{c1::...}})
+  back: string; // HTML sanitizado (vazio em cloze; verso em básico)
+  extra?: string; // observação/bizu exibido após revelar
+  subjectId?: string;
+  topicId?: string;
+  tags?: string[];
+  source?: FlashcardSource;
+  suspended?: boolean;
+  buriedUntil?: string; // YYYY-MM-DD (enterrado até esta data)
+  // Estado FSRS-5
+  state: FlashcardState;
+  dueAt: number;
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  step?: number;
+  lastReviewAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FlashcardReviewLog {
+  id: string;
+  cardId: string;
+  subjectId?: string;
+  rating: FlashcardRating;
+  prevState: FlashcardState;
+  nextState: FlashcardState;
+  scheduledDays: number;
+  reviewedAt: number;
+  durationMs?: number;
+}
+
 export interface LastStudied {
   subjectId: string;
   topicId?: string;
-  kind: 'topic' | 'video' | 'pdf' | 'summary';
+  kind: 'topic' | 'video' | 'pdf' | 'summary' | 'flashcards';
   itemId?: string;
   title: string;
   at: number;
@@ -274,13 +366,15 @@ export interface Data {
   essayThemes?: EssayThemeItem[];
   questions?: StudyQuestion[];
   summaries?: Summary[];
+  flashcards?: Flashcard[];
+  flashcardLogs?: FlashcardReviewLog[];
   trash?: TrashItem[];
   seeded?: boolean;
   welcomed?: boolean;
 }
 
 export type TimerMode = 'focus' | 'short' | 'long';
-export type View = 'inicio' | 'edital' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
+export type View = 'inicio' | 'edital' | 'flashcards' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
 
 export interface PdfExcerpt {
   id: string;

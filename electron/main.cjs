@@ -269,32 +269,90 @@ function attachContextMenu(contents) {
       items.push({ type: 'separator' });
     }
     const selected = p.selectionText ? p.selectionText.trim() : '';
+    const pageMeta = () => ({ url: contents.getURL(), title: contents.getTitle() });
     const askAiItem = isWebview && selected
       ? {
           label: 'Perguntar à IA',
           click: () => host && host.send('web:askAi', {
             text: selected.slice(0, 4000),
-            url: contents.getURL(),
-            title: contents.getTitle(),
+            ...pageMeta(),
           }),
         }
       : null;
+    const createFlashcardItem = isWebview && selected
+      ? {
+          label: 'Criar flashcard',
+          click: () => host && host.send('web:flashcard', {
+            text: selected.slice(0, 4000),
+            ...pageMeta(),
+          }),
+        }
+      : null;
+    const snipFlashcardItem = isWebview
+      ? {
+          label: 'Recortar print para flashcard',
+          click: () => host && host.send('web:snip', pageMeta()),
+        }
+      : null;
+    const imageFlashcardItem = isWebview && p.mediaType === 'image' && p.srcURL && /^(https?:|data:image\/)/i.test(p.srcURL)
+      ? {
+          label: 'Criar flashcard com esta imagem',
+          click: async () => {
+            if (!host) return;
+            try {
+              let dataUrl = '';
+              if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(p.srcURL)) {
+                dataUrl = p.srcURL;
+              } else if (/^https?:/i.test(p.srcURL)) {
+                const resp = await contents.session.fetch(p.srcURL);
+                if (resp.ok) {
+                  const buf = Buffer.from(await resp.arrayBuffer());
+                  const img = nativeImage.createFromBuffer(buf);
+                  if (!img.isEmpty()) {
+                    const sz = img.getSize();
+                    const resized = sz.width > 1600 ? img.resize({ width: 1600, quality: 'good' }) : img;
+                    dataUrl = `data:image/jpeg;base64,${resized.toJPEG(90).toString('base64')}`;
+                  }
+                }
+              }
+              if (dataUrl) {
+                host.send('web:flashcard', { imageDataUrl: dataUrl, ...pageMeta() });
+              } else {
+                host.send('web:snip', pageMeta());
+              }
+            } catch {
+              host.send('web:snip', pageMeta());
+            }
+          },
+        }
+      : null;
+
     if (p.isEditable) {
       items.push({ label: 'Recortar', role: 'cut', enabled: p.editFlags.canCut });
       items.push({ label: 'Copiar', role: 'copy', enabled: p.editFlags.canCopy });
       items.push({ label: 'Colar', role: 'paste', enabled: p.editFlags.canPaste });
-      if (askAiItem) {
+      if (askAiItem || createFlashcardItem) {
         items.push({ type: 'separator' });
-        items.push(askAiItem);
+        if (askAiItem) items.push(askAiItem);
+        if (createFlashcardItem) items.push(createFlashcardItem);
       }
       items.push({ type: 'separator' });
       items.push({ label: 'Selecionar tudo', role: 'selectAll' });
     } else if (selected) {
       items.push({ label: 'Copiar', role: 'copy' });
       if (askAiItem) items.push(askAiItem);
+      if (createFlashcardItem) items.push(createFlashcardItem);
+      if (snipFlashcardItem) items.push(snipFlashcardItem);
       if (isWebview) items.push({ label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, click: () => host && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }) });
+    } else if (imageFlashcardItem) {
+      items.push(imageFlashcardItem);
+      if (snipFlashcardItem) items.push(snipFlashcardItem);
     }
     if (isWebview && !items.length) {
+      if (snipFlashcardItem) {
+        items.push(snipFlashcardItem);
+        items.push({ type: 'separator' });
+      }
       items.push({ label: 'Voltar', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() });
       items.push({ label: 'Avançar', enabled: contents.navigationHistory.canGoForward(), click: () => contents.navigationHistory.goForward() });
       items.push({ label: 'Recarregar', click: () => contents.reload() });
@@ -1617,6 +1675,30 @@ ipcMain.handle('web:clear', async () => {
   await ses.clearStorageData();
   await ses.clearCache();
   return true;
+});
+ipcMain.handle('window:captureRect', async (_e, rect) => {
+  if (!win || win.isDestroyed()) return null;
+  try {
+    const bounds = rect && Number(rect.width) > 4 && Number(rect.height) > 4
+      ? {
+          x: Math.max(0, Math.round(Number(rect.x) || 0)),
+          y: Math.max(0, Math.round(Number(rect.y) || 0)),
+          width: Math.max(1, Math.round(Number(rect.width))),
+          height: Math.max(1, Math.round(Number(rect.height))),
+        }
+      : undefined;
+    const img = await win.webContents.capturePage(bounds);
+    if (!img || img.isEmpty()) return null;
+    const sz = img.getSize();
+    const out = sz.width > 1600 ? img.resize({ width: 1600, quality: 'good' }) : img;
+    const outSz = out.getSize();
+    if (outSz.width * outSz.height <= 320000) {
+      return `data:image/png;base64,${out.toPNG().toString('base64')}`;
+    }
+    return `data:image/jpeg;base64,${out.toJPEG(90).toString('base64')}`;
+  } catch {
+    return null;
+  }
 });
 
 /* ---------- IA no Navegador (Gemini) ---------- */

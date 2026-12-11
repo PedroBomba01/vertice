@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, CheckCircle2,
-  Copy, ExternalLink, Eye, FileText, Globe, HelpCircle, ListChecks,
+  Copy, ExternalLink, Eye, FileText, Globe, HelpCircle, Layers, ListChecks,
   RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, XCircle,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { loadPdf } from '../lib/pdf';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { markdownToFlashcardHtml } from '../lib/fsrs';
 import { ask } from '../lib/confirm';
 import { dayKey, parseJsonFromAiResponse, pct, shortDate, subjectPctColor, uid } from '../lib/util';
 import type {
@@ -816,6 +818,30 @@ function QuestionRunnerCard({
             aria-label="Anotação pessoal"
           >
             <StickyNote />
+          </button>
+          <button
+            className="icon-btn sm"
+            onClick={() => {
+              const correctOpt = question.options.find((o) => o.id === question.correctOptionId);
+              const backParts = [
+                correctOpt ? `<b>Gabarito (${correctOpt.id}):</b> ${correctOpt.text}` : '',
+                question.generalExplanation ? markdownToFlashcardHtml(question.generalExplanation) : '',
+                correctOpt?.explanation ? markdownToFlashcardHtml(correctOpt.explanation) : '',
+              ].filter(Boolean);
+              openFlashcardModal({
+                front: markdownToFlashcardHtml(question.stem),
+                back: backParts.join('<br><br>'),
+                extra: question.userNote ? markdownToFlashcardHtml(question.userNote) : undefined,
+                aiSourceText: `${question.stem}\n\nGabarito: ${correctOpt?.text || question.correctOptionId}\n${question.generalExplanation || ''}`,
+                subjectId: question.subjectId,
+                topicId: question.topicId,
+                source: { kind: 'question', id: question.id, title: question.sourceTitle || 'Questão' },
+              });
+            }}
+            title="Transformar questão em flashcard"
+            aria-label="Transformar questão em flashcard"
+          >
+            <Layers />
           </button>
           <button
             className={`icon-btn sm${question.bookmarked ? ' bookmarked' : ''}`}

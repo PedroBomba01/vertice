@@ -1,10 +1,11 @@
-import { Component, useEffect, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Moon, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { BookOpenCheck, CheckSquare, Layers, Moon, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
 import Essays from './views/Essays';
 import News from './views/News';
+import Flashcards from './views/Flashcards';
 import { useNews, unseenCount } from './lib/news';
 import Browser from './views/Browser';
 import { useWeb } from './lib/web';
@@ -12,11 +13,14 @@ import { ANKI_SUBJECT_ID, useStore, durationOf } from './lib/store';
 import { bridge } from './lib/bridge';
 import { STATIONS } from './lib/audio';
 import { fmtClock } from './lib/util';
+import { buildReviewQueue } from './lib/fsrs';
 import type { View } from './lib/types';
 import { Collapse, Logo, Modal, Range } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
 import CommandPalette from './components/CommandPalette';
+import { FlashcardDraftHost } from './components/FlashcardModal';
+import { SnipOverlayHost } from './components/SnipOverlay';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -29,13 +33,14 @@ import Welcome from './views/Welcome';
 const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, key: '1' },
   { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
-  { id: 'redacoes', label: 'Redações', icon: PenTool, key: '3' },
-  { id: 'web', label: 'Navegador', icon: Globe, key: '4' },
+  { id: 'flashcards', label: 'Flashcards', icon: Layers, key: '3' },
+  { id: 'redacoes', label: 'Redações', icon: PenTool, key: '4' },
+  { id: 'web', label: 'Navegador', icon: Globe, key: '5' },
 ];
 
 const NAV_BOTTOM: { id: View; label: string; icon: any; key: string }[] = [
-  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '5' },
-  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '6' },
+  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '6' },
+  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '7' },
 ];
 
 const NAV = [...NAV_TOP, ...NAV_BOTTOM];
@@ -178,6 +183,7 @@ export default function App() {
           <main className="main" key={view}>
             {view === 'inicio' && <Dashboard />}
             {view === 'edital' && <Edital />}
+            {view === 'flashcards' && <Flashcards />}
             {view === 'marcacoes' && <Highlights />}
             {view === 'questoes' && <Questions />}
             {view === 'redacoes' && <Essays />}
@@ -191,6 +197,8 @@ export default function App() {
       <Tasks />
       <CommandPalette />
       <BrowserAiWidget />
+      <FlashcardDraftHost />
+      <SnipOverlayHost />
       <ToastHost />
       <PlaylistHost />
       <ConfirmHost />
@@ -209,8 +217,15 @@ function Sidebar() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
   const playlists = useStore((s) => s.data.playlists) || [];
+  const flashcards = useStore((s) => s.data.flashcards) || [];
+  const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
   const { start, pause, commitAndReset, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
+
+  const dueFlashcardsCount = useMemo(
+    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards).totalDue,
+    [flashcards, flashcardLogs, settings.flashcards],
+  );
 
   const total = durationOf(settings, timer.mode, timer.subjectId);
   const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
@@ -290,7 +305,9 @@ function Sidebar() {
               }}
               title={`${n.label} (${mod}${n.key})`}
             >
-              <n.icon />{n.label}{n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}
+              <n.icon />{n.label}
+              {n.id === 'flashcards' && dueFlashcardsCount > 0 && <kbd className="num">{dueFlashcardsCount}</kbd>}
+              {n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}
             </button>
           );
         })}

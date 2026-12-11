@@ -1,0 +1,552 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_FLASHCARD_SETTINGS,
+  buildDailyReviewSeries,
+  buildReviewQueue,
+  createInitialFlashcardFields,
+  extractClozeIndices,
+  flashcardColorVars,
+  flashcardImageHtml,
+  formatIntervalPt,
+  groupFlashcardsForBrowse,
+  hasFlashcardContent,
+  isSafeFlashcardImageDataUrl,
+  markdownToFlashcardHtml,
+  nextIntervalDays,
+  previewRatings,
+  renderAllClozesHtml,
+  renderClozeHtml,
+  resolveDeckFlashcardSettings,
+  resolveFlashcardSettings,
+  retrievability,
+  sanitizeFlashcardHtml,
+  scheduleCard,
+  tomorrowKey,
+} from '../src/lib/fsrs';
+import JSZip from 'jszip';
+import initSqlJs from 'sql.js';
+import {
+  buildAnkiSemanticCss,
+  exportFlashcardsToAnkiTxt,
+  exportFlashcardsToJson,
+  parseAnkiImport,
+  parseImportedFlashcards,
+} from '../src/lib/ankiTransfer';
+import { parseApkgFile } from '../src/lib/apkg';
+import type { Flashcard, FlashcardReviewLog } from '../src/lib/types';
+
+const NOW = new Date(2026, 6, 15, 10, 0, 0).getTime();
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function makeCard(overrides: Partial<Flashcard> = {}): Flashcard {
+  return {
+    id: 'fc-1',
+    kind: 'basic',
+    front: 'Qual o prazo da <b>prisão temporária</b>?',
+    back: '<b>5 dias</b>, prorrogável por igual período (<i>30 dias</i> em crimes <u>hediondos</u>).',
+    subjectId: 'sub-1',
+    ...createInitialFlashcardFields(NOW),
+    ...overrides,
+  };
+}
+
+describe('motor FSRS-5 de flashcards', () => {
+  it('inicia card novo com passos de aprendizagem e gradua no Fácil', () => {
+    const card = makeCard();
+    const previews = previewRatings(card, NOW);
+
+    assert.equal(previews[1].state, 'learning');
+    assert.equal(previews[2].state, 'learning');
+    assert.equal(previews[3].state, 'learning');
+    assert.equal(previews[4].state, 'review');
+
+    assert.ok(previews[1].intervalMs < previews[2].intervalMs);
+    assert.ok(previews[2].intervalMs < previews[3].intervalMs);
+    assert.ok(previews[3].intervalMs < previews[4].intervalMs);
+    assert.ok(previews[4].scheduledDays >= 1);
+  });
+
+  it('gradua card de aprendizagem para revisão e aplica lapso corretamente', () => {
+    const card = makeCard();
+    const step1 = scheduleCard(card, 3, NOW);
+    assert.equal(step1.state, 'learning');
+
+    const learningCard: Flashcard = {
+      ...card,
+      state: step1.state,
+      dueAt: step1.dueAt,
+      stability: step1.stability,
+      difficulty: step1.difficulty,
+      reps: step1.reps,
+      lapses: step1.lapses,
+      step: step1.step,
+      lastReviewAt: step1.lastReviewAt,
+    };
+
+    const graduated = scheduleCard(learningCard, 3, step1.dueAt);
+    assert.equal(graduated.state, 'review');
+    assert.ok(graduated.scheduledDays >= 1);
+
+    const reviewCard: Flashcard = {
+      ...learningCard,
+      state: graduated.state,
+      dueAt: graduated.dueAt,
+      stability: graduated.stability,
+      difficulty: graduated.difficulty,
+      scheduledDays: graduated.scheduledDays,
+      reps: graduated.reps,
+      lapses: graduated.lapses,
+      step: graduated.step,
+      lastReviewAt: graduated.lastReviewAt,
+    };
+
+    const afterDue = reviewCard.dueAt + DAY_MS;
+    const reviewPreviews = previewRatings(reviewCard, afterDue);
+    assert.equal(reviewPreviews[1].state, 'relearning');
+    assert.equal(reviewPreviews[1].lapses, 1);
+    assert.equal(reviewPreviews[2].state, 'review');
+    assert.equal(reviewPreviews[3].state, 'review');
+    assert.equal(reviewPreviews[4].state, 'review');
+
+    // Ordenação estrita: Difícil < Bom < Fácil
+    assert.ok(reviewPreviews[2].scheduledDays < reviewPreviews[3].scheduledDays);
+    assert.ok(reviewPreviews[3].scheduledDays < reviewPreviews[4].scheduledDays);
+  });
+
+  it('respeita a retenção desejada no cálculo de intervalo', () => {
+    const days90 = nextIntervalDays(10, 0.9);
+    const days95 = nextIntervalDays(10, 0.95);
+    const days80 = nextIntervalDays(10, 0.8);
+
+    assert.ok(days95 < days90, 'Retenção maior exige intervalos menores');
+    assert.ok(days90 < days80, 'Retenção menor permite intervalos maiores');
+    assert.ok(retrievability(0, 10) === 1);
+    assert.ok(retrievability(10, 10) < 0.95 && retrievability(10, 10) > 0.85);
+    assert.equal(formatIntervalPt(10 * 60 * 1000), '10 min');
+    assert.equal(formatIntervalPt(3 * DAY_MS), '3 dias');
+  });
+
+  it('monta fila respeitando limites diários, suspensos e irmãos enterrados', () => {
+    const cards: Flashcard[] = [
+      makeCard({ id: 'due-rev', state: 'review', dueAt: NOW - DAY_MS }),
+      makeCard({ id: 'future-rev', state: 'review', dueAt: NOW + 3 * DAY_MS }),
+      makeCard({ id: 'learn-now', state: 'learning', dueAt: NOW - 60000 }),
+      makeCard({ id: 'new-1', state: 'new', createdAt: NOW - 5000 }),
+      makeCard({ id: 'new-2', state: 'new', createdAt: NOW - 4000 }),
+      makeCard({ id: 'suspended', state: 'new', suspended: true }),
+      makeCard({ id: 'buried', state: 'new', buriedUntil: tomorrowKey(NOW) }),
+    ];
+
+    const logs: FlashcardReviewLog[] = [
+      {
+        id: 'log-1',
+        cardId: 'prev-new',
+        rating: 3,
+        prevState: 'new',
+        nextState: 'learning',
+        scheduledDays: 0,
+        reviewedAt: NOW - 30 * 60 * 1000,
+      },
+    ];
+
+    const breakdown = buildReviewQueue(
+      cards,
+      logs,
+      { ...DEFAULT_FLASHCARD_SETTINGS, dailyNewLimit: 2, dailyReviewLimit: 50 },
+      NOW,
+    );
+
+    // 1 novo já foi feito hoje, logo só entra 1 novo dos 2 disponíveis
+    assert.equal(breakdown.learningCount, 1);
+    assert.equal(breakdown.reviewCount, 1);
+    assert.equal(breakdown.newCount, 1);
+    assert.deepEqual(
+      breakdown.queue.map((c) => c.id),
+      ['learn-now', 'due-rev', 'new-1'],
+    );
+  });
+});
+
+describe('cloze, sanitização semântica e transferência Anki', () => {
+  it('extrai índices de Cloze e renderiza frente/verso corretamente', () => {
+    const text = 'A {{c1::<b>Constituição</b>}} prevê {{c2::<i>habeas corpus</i>::remédio}}.';
+    assert.deepEqual(extractClozeIndices(text), [1, 2]);
+
+    const frontC2 = renderClozeHtml(text, 2, false);
+    assert.ok(frontC2.includes('<b>Constituição</b>'));
+    assert.ok(frontC2.includes('[remédio]'));
+    assert.ok(!frontC2.includes('habeas corpus'));
+
+    const backC2 = renderClozeHtml(text, 2, true);
+    assert.ok(backC2.includes('fc-cloze revealed'));
+    assert.ok(backC2.includes('<i>habeas corpus</i>'));
+  });
+
+  it('sanitiza HTML removendo scripts e preservando <b>, <i>, <u>', () => {
+    const clean = sanitizeFlashcardHtml('<b>ok</b> <i>azul</i> <u>erro</u><script>alert(1)</script>');
+    assert.ok(clean.includes('<b>ok</b>'));
+    assert.ok(clean.includes('<i>azul</i>'));
+    assert.ok(clean.includes('<u>erro</u>'));
+    assert.ok(!clean.includes('script'));
+
+    const fromMd = markdownToFlashcardHtml('**negrito** *itálico* __sublinhado__');
+    assert.ok(fromMd.includes('<b>negrito</b>'));
+    assert.ok(fromMd.includes('<i>itálico</i>'));
+    assert.ok(fromMd.includes('<u>sublinhado</u>'));
+  });
+
+  it('exporta e reimporta cards no formato TSV do Anki e JSON do Vértice', () => {
+    const cards: Flashcard[] = [
+      makeCard({
+        id: 'c1',
+        kind: 'basic',
+        front: 'O que é <b>ato vinculado</b>?',
+        back: 'Aquele sem <i>margem de escolha</i>, sob pena de <u>nulidade</u>.',
+        tags: ['administrativo', 'atos'],
+      }),
+      makeCard({
+        id: 'c2',
+        kind: 'cloze',
+        noteId: 'n1',
+        clozeIndex: 1,
+        front: 'Prazo da prescrição quinquenal: {{c1::<b>5 anos</b>}}.',
+        back: '',
+        extra: 'Decreto 20.910/32',
+      }),
+    ];
+
+    const subjects = [{ id: 'sub-1', name: 'Direito Administrativo', ink: 'azul' as const, topics: [] }];
+    const txt = exportFlashcardsToAnkiTxt(cards, subjects);
+    assert.ok(txt.includes('#separator:tab'));
+    assert.ok(txt.includes('#html:true'));
+
+    const parsedTxt = parseImportedFlashcards(txt);
+    assert.equal(parsedTxt.length, 2);
+    assert.equal(parsedTxt[0].kind, 'basic');
+    assert.ok(parsedTxt[0].front.includes('<b>ato vinculado</b>'));
+    assert.equal(parsedTxt[1].kind, 'cloze');
+    assert.ok(parsedTxt[1].front.includes('{{c1::<b>5 anos</b>}}'));
+
+    const json = exportFlashcardsToJson(cards);
+    const parsedJson = parseImportedFlashcards(json);
+    assert.equal(parsedJson.length, 2);
+    assert.equal(parsedJson[1].extra, 'Decreto 20.910/32');
+
+    const css = buildAnkiSemanticCss(DEFAULT_FLASHCARD_SETTINGS);
+    assert.ok(css.includes('.card b, .card strong'));
+    assert.ok(css.includes('.card i, .card em'));
+    assert.ok(css.includes('.card u {'));
+  });
+
+  it('importa exportação real do Anki com subbaralhos, GUID, tipo de nota, campos multilinhas e estilos inline', () => {
+    const ankiExport = [
+      '#separator:tab',
+      '#html:true',
+      '#guid column:1',
+      '#notetype column:2',
+      '#deck column:3',
+      '#tags column:6',
+      'aB3xY9kL1m\tBásico\tCONCURSOS::Combate a incêndio\t"Qual a classe do incêndio em&nbsp;<span style=""font-weight: 700;"">líquidos inflamáveis</span>?\nEx.: gasolina"\t"<div><b>Classe B</b> — abafamento com <i>espuma</i> ou <u>pó químico</u>.</div><div><br></div><div>Não usar jato pleno de água.</div>"\tincendio classe_b',
+      'zQ8pR4nM2v\tCloze\tCONCURSOS::Direito Constitucional\t"A {{c1::<span style=""font-style: italic;"">casa</span>}} é asilo <span style=""text-decoration: underline;"">inviolável</span> do indivíduo."\t"Art. 5º, XI, CF/88"\tcf88',
+      'mN7tW1cV9x\tBasic\tCONCURSOS::Português\t"<style>.card{color:red}</style>O que é crase?"\t"Fusão de <b>a + a</b>"\tgramatica',
+    ].join('\n');
+
+    const res = parseAnkiImport(ankiExport);
+    assert.equal(res.format, 'anki-txt');
+    assert.equal(res.hasDeckColumn, true);
+    assert.equal(res.cards.length, 3);
+    assert.equal(res.skippedCount, 0);
+
+    // Subbaralhos detectados sem o prefixo comum "CONCURSOS::"
+    assert.deepEqual(
+      res.detectedDecks.map((d) => ({ sub: d.suggestedSubject, n: d.count })),
+      [
+        { sub: 'Combate a incêndio', n: 1 },
+        { sub: 'Direito Constitucional', n: 1 },
+        { sub: 'Português', n: 1 },
+      ],
+    );
+
+    // Card 1: GUID, notetype e deck NÃO vazam para front/back; multiline, &nbsp; e span bold normalizados
+    const c1 = res.cards[0];
+    assert.equal(c1.kind, 'basic');
+    assert.equal(c1.deckSubject, 'Combate a incêndio');
+    assert.ok(!c1.front.includes('aB3xY9kL1m'));
+    assert.ok(!c1.front.includes('&nbsp;'));
+    assert.ok(c1.front.includes('<b>líquidos inflamáveis</b>'));
+    assert.ok(c1.front.includes('Ex.: gasolina'));
+    assert.ok(c1.back.includes('<b>Classe B</b>'));
+    assert.ok(c1.back.includes('<i>espuma</i>'));
+    assert.ok(c1.back.includes('<u>pó químico</u>'));
+    assert.deepEqual(c1.tags, ['incendio', 'classe_b']);
+
+    // Card 2: Cloze com estilo inline convertido em <i> e <u> + campo Extra preservado
+    const c2 = res.cards[1];
+    assert.equal(c2.kind, 'cloze');
+    assert.equal(c2.deckSubject, 'Direito Constitucional');
+    assert.ok(c2.front.includes('{{c1::<i>casa</i>}}'));
+    assert.ok(c2.front.includes('<u>inviolável</u>'));
+    assert.equal(c2.extra, 'Art. 5º, XI, CF/88');
+
+    // Card 3: bloco <style> removido sem vazar CSS no texto
+    const c3 = res.cards[2];
+    assert.equal(c3.deckSubject, 'Português');
+    assert.ok(!c3.front.includes('.card'));
+    assert.equal(c3.front, 'O que é crase?');
+  });
+
+  it('separa corretamente resposta em exportação "Cartões em texto simples" com <hr id=answer>', () => {
+    const cardsTxt = [
+      '#separator:tab',
+      '#html:true',
+      'O que é <b>calor latente</b>?\tO que é <b>calor latente</b>?<hr id=answer>Calor usado na <i>mudança de estado</i> sem variar a temperatura.',
+    ].join('\n');
+
+    const res = parseAnkiImport(cardsTxt);
+    assert.equal(res.cards.length, 1);
+    assert.equal(res.cards[0].front, 'O que é <b>calor latente</b>?');
+    assert.equal(res.cards[0].back, 'Calor usado na <i>mudança de estado</i> sem variar a temperatura.');
+  });
+
+  it('bloqueia conteúdo binário (.apkg lido como texto) sem criar cards corrompidos', () => {
+    const binaryText = 'PK\x03\x04\x14\x00\x00\x00\x08\x00\ufffd\ufffd\ufffd\ufffdcol\tgarbage\nfoo\tbar';
+    const res = parseAnkiImport(binaryText);
+    assert.equal(res.cards.length, 0);
+    assert.ok(res.error && res.error.includes('.apkg'));
+  });
+
+  it('importa pacote nativo .apkg do Anki (schema v18 com subbaralhos e schema clássico anki21)', async () => {
+    const SQL = await initSqlJs();
+
+    // 1) Schema moderno (tabela decks usando \x1f como separador de subbaralhos + notetypes)
+    const db18 = new SQL.Database();
+    db18.run(`
+      CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE notetypes (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, tags TEXT, flds TEXT);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER);
+    `);
+    db18.run(`INSERT INTO decks VALUES (10, 'CONCURSOS\x1fCombate a incêndio'), (20, 'CONCURSOS\x1fDireito Constitucional');`);
+    db18.run(`INSERT INTO notetypes VALUES (100, 'Básico'), (200, 'Cloze');`);
+    db18.run(
+      `INSERT INTO notes VALUES
+        (1, 'g1', 100, ' cbmerj fogo ', 'O que é <b>flashover</b>?\x1fIgnição <i>generalizada</i> de todos os materiais <u>combustíveis</u>.'),
+        (2, 'g2', 200, ' cf88 ', 'A {{c1::<b>soberania</b>}} é fundamento da República.\x1fArt. 1º, I, CF/88');`,
+    );
+    db18.run(`INSERT INTO cards VALUES (1001, 1, 10), (1002, 2, 20);`);
+
+    const zip18 = new JSZip();
+    zip18.file('collection.anki21b', db18.export());
+    db18.close();
+    const apkg18 = await zip18.generateAsync({ type: 'uint8array' });
+
+    const res18 = await parseApkgFile(apkg18);
+    assert.equal(res18.error, undefined);
+    assert.equal(res18.format, 'apkg');
+    assert.equal(res18.hasDeckColumn, true);
+    assert.equal(res18.cards.length, 2);
+    assert.deepEqual(
+      res18.detectedDecks.map((d) => ({ sub: d.suggestedSubject, n: d.count })),
+      [
+        { sub: 'Combate a incêndio', n: 1 },
+        { sub: 'Direito Constitucional', n: 1 },
+      ],
+    );
+    assert.equal(res18.cards[0].deckSubject, 'Combate a incêndio');
+    assert.ok(res18.cards[0].front.includes('<b>flashover</b>'));
+    assert.ok(res18.cards[0].back.includes('<u>combustíveis</u>'));
+    assert.deepEqual(res18.cards[0].tags, ['cbmerj', 'fogo']);
+    assert.equal(res18.cards[1].kind, 'cloze');
+    assert.equal(res18.cards[1].deckSubject, 'Direito Constitucional');
+    assert.equal(res18.cards[1].extra, 'Art. 1º, I, CF/88');
+    assert.deepEqual(res18.cards[1].tags, ['cf88']);
+
+    // 2) Schema clássico (collection.anki21 com JSON em col.decks e col.models)
+    const db21 = new SQL.Database();
+    db21.run(`
+      CREATE TABLE col (id INTEGER PRIMARY KEY, decks TEXT, models TEXT);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, tags TEXT, flds TEXT);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER);
+    `);
+    const decksJson = JSON.stringify({
+      30: { name: 'CONCURSOS::Português' },
+    });
+    const modelsJson = JSON.stringify({
+      300: { name: 'Basic', type: 0 },
+    });
+    db21.run(`INSERT INTO col VALUES (1, ?, ?);`, [decksJson, modelsJson]);
+    db21.run(`INSERT INTO notes VALUES (5, 'g5', 300, ' crase ', 'Antes de verbo usa-se crase?\x1f<u>Não</u>, pois verbo não admite artigo.');`);
+    db21.run(`INSERT INTO cards VALUES (5001, 5, 30);`);
+
+    const zip21 = new JSZip();
+    zip21.file('collection.anki21', db21.export());
+    db21.close();
+    const apkg21 = await zip21.generateAsync({ type: 'uint8array' });
+
+    const res21 = await parseApkgFile(apkg21);
+    assert.equal(res21.error, undefined);
+    assert.equal(res21.cards.length, 1);
+    assert.equal(res21.cards[0].deckSubject, 'Português');
+    assert.ok(res21.cards[0].back.includes('<u>Não</u>'));
+  });
+
+  it('separa campo de Título/Cabeçalho como header e reconhece Cloze ou Pergunta no campo seguinte', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(`
+      CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE notetypes (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE fields (ntid INTEGER, ord INTEGER, name TEXT);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, tags TEXT, flds TEXT);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER);
+    `);
+    db.run(`INSERT INTO decks VALUES (10, 'CONCURSOS\x1fDireito Constitucional'), (20, 'CONCURSOS\x1fCombate a incêndio');`);
+    db.run(`INSERT INTO notetypes VALUES (100, 'Cloze Concursos'), (200, 'Básico com Cabeçalho');`);
+    db.run(`INSERT INTO fields VALUES
+      (100, 0, 'Título'), (100, 1, 'Texto'), (100, 2, 'Observação'),
+      (200, 0, 'Cabeçalho'), (200, 1, 'Frente'), (200, 2, 'Verso'), (200, 3, 'Extra');`);
+    db.run(
+      `INSERT INTO notes VALUES
+        (1, 'g1', 100, ' Direito::Art1 principio_fundamental ', 'Princípios Fundamentais\x1f(Art. 1º) A <b>República</b> tem como {{c1::soberania}} e {{c2::<i>Estados</i>}}.\x1fMNEUMÔNICO -> <i>So Ci Di Va Plu</i>'),
+        (2, 'g2', 200, ' incendio::tetraedro ', 'Combustão\x1fQuais os <b>4 elementos</b> do tetraedro do fogo?\x1fCombustível, comburente, calor e <u>reação em cadeia</u>.\x1fNBR 13860');`,
+    );
+    db.run(`INSERT INTO cards VALUES (101, 1, 10), (102, 2, 20);`);
+
+    const zip = new JSZip();
+    zip.file('collection.anki21b', db.export());
+    db.close();
+    const apkg = await zip.generateAsync({ type: 'uint8array' });
+
+    const res = await parseApkgFile(apkg);
+    assert.equal(res.error, undefined);
+    assert.equal(res.cards.length, 2);
+
+    // Card 1: Cloze no campo 1, Título no campo 0 → vira Cloze com header = "Princípios Fundamentais"
+    const c1 = res.cards[0];
+    assert.equal(c1.kind, 'cloze');
+    assert.equal(c1.header, 'Princípios Fundamentais');
+    assert.ok(c1.front.includes('{{c1::soberania}}'));
+    assert.equal(c1.back, '');
+    assert.ok(c1.extra?.includes('So Ci Di Va Plu'));
+    assert.deepEqual(c1.tags, ['Direito::Art1', 'principio_fundamental']);
+
+    // Card 2: Básico com Cabeçalho no campo 0, Frente no 1, Verso no 2, Extra no 3
+    const c2 = res.cards[1];
+    assert.equal(c2.kind, 'basic');
+    assert.equal(c2.header, 'Combustão');
+    assert.ok(c2.front.includes('tetraedro do fogo'));
+    assert.ok(c2.back.includes('<u>reação em cadeia</u>'));
+    assert.equal(c2.extra, 'NBR 13860');
+    assert.deepEqual(c2.tags, ['incendio::tetraedro']);
+  });
+
+  it('resolve e limita fontScale, cardStyle e overrides por baralho nas configurações', () => {
+    const def = resolveFlashcardSettings(undefined);
+    assert.equal(def.fontScale, 1);
+    assert.equal(def.cardStyle, 'paper');
+    assert.equal(resolveFlashcardSettings({ fontScale: 1.2 }).fontScale, 1.2);
+    assert.equal(resolveFlashcardSettings({ fontScale: 0.2 }).fontScale, 0.75);
+    assert.equal(resolveFlashcardSettings({ fontScale: 3 }).fontScale, 1.5);
+    assert.equal(resolveFlashcardSettings({ cardStyle: 'theme' }).cardStyle, 'theme');
+
+    const vars = flashcardColorVars(resolveFlashcardSettings({ fontScale: 1.3 }), 'dark');
+    assert.equal(vars['--fc-font-scale'], '1.3');
+
+    const nonSemanticLight = flashcardColorVars(
+      resolveFlashcardSettings({ semanticColors: false }),
+      'light',
+    );
+    assert.equal(nonSemanticLight['--fc-bold-color'], '#0f172a');
+    assert.equal(nonSemanticLight['--fc-italic-color'], '#17243a');
+
+    const withDeck = resolveFlashcardSettings({
+      dailyNewLimit: 20,
+      deckOverrides: { 'sub-1': { dailyNewLimit: 45, desiredRetention: 0.94 } },
+    });
+    const resolvedDeck = resolveDeckFlashcardSettings(withDeck, 'sub-1');
+    assert.equal(resolvedDeck.dailyNewLimit, 45);
+    assert.equal(resolvedDeck.desiredRetention, 0.94);
+    assert.equal(resolveDeckFlashcardSettings(withDeck, 'other').dailyNewLimit, 20);
+  });
+
+  it('permite apenas imagens base64 seguras nos flashcards e valida conteúdo somente-imagem', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    assert.equal(isSafeFlashcardImageDataUrl(png), true);
+    assert.equal(isSafeFlashcardImageDataUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), false);
+    assert.equal(isSafeFlashcardImageDataUrl('https://evil.example/a.png'), false);
+    assert.equal(isSafeFlashcardImageDataUrl('javascript:alert(1)'), false);
+
+    const imgHtml = flashcardImageHtml(png, 'Esquema');
+    assert.ok(imgHtml.includes('<img class="fc-img"'));
+    assert.equal(hasFlashcardContent(imgHtml), true);
+
+    const sanitized = sanitizeFlashcardHtml(
+      `${imgHtml}<img src="data:image/svg+xml;base64,PHN2Zz4="><img src="https://x.test/1.png">`,
+    );
+    assert.ok(sanitized.includes(png));
+    assert.ok(!sanitized.includes('svg+xml'));
+    assert.ok(!sanitized.includes('https://x.test'));
+  });
+
+  it('agrupa cards Cloze irmãos em 1 nota no Explorar e renderiza todas as omissões juntas', () => {
+    const clozeFront = 'A {{c1::<b>soberania</b>}} e a {{c2::<i>cidadania</i>}} são fundamentos.';
+    const allHtml = renderAllClozesHtml(clozeFront);
+    assert.ok(allHtml.includes('<b>soberania</b>'));
+    assert.ok(allHtml.includes('<i>cidadania</i>'));
+    assert.ok(!allHtml.includes('{{c1::'));
+    assert.ok(!allHtml.includes('{{c2::'));
+
+    const cards: Flashcard[] = [
+      makeCard({ id: 'cl-2', kind: 'cloze', noteId: 'note-1', clozeIndex: 2, front: clozeFront, back: '', reps: 2, tags: ['cf88'] }),
+      makeCard({ id: 'cl-1', kind: 'cloze', noteId: 'note-1', clozeIndex: 1, front: clozeFront, back: '', reps: 3, tags: ['art1'] }),
+      makeCard({ id: 'bas-1', kind: 'basic', front: 'Pergunta simples', back: 'Resposta simples' }),
+    ];
+
+    const groups = groupFlashcardsForBrowse(cards);
+    assert.equal(groups.length, 2);
+    const clozeGroup = groups[0];
+    assert.equal(clozeGroup.kind, 'cloze');
+    assert.equal(clozeGroup.primary.id, 'cl-1');
+    assert.deepEqual(clozeGroup.clozeIndices, [1, 2]);
+    assert.equal(clozeGroup.totalReps, 5);
+    assert.ok(clozeGroup.tags.includes('cf88') && clozeGroup.tags.includes('art1'));
+    assert.ok(clozeGroup.searchText.includes('soberania'));
+    assert.ok(clozeGroup.searchText.includes('cidadania'));
+  });
+
+  it('agrega revisões por dia para o gráfico respeitando período e filtro por matéria', () => {
+    const logs: FlashcardReviewLog[] = [
+      // Hoje (sub-1): 2 certas, 1 erro -> 67%
+      { id: 'l1', cardId: 'c1', subjectId: 'sub-1', rating: 3, prevState: 'review', nextState: 'review', scheduledDays: 4, reviewedAt: NOW - 60_000 },
+      { id: 'l2', cardId: 'c2', subjectId: 'sub-1', rating: 4, prevState: 'new', nextState: 'review', scheduledDays: 3, reviewedAt: NOW - 30_000 },
+      { id: 'l3', cardId: 'c3', subjectId: 'sub-1', rating: 1, prevState: 'review', nextState: 'relearning', scheduledDays: 0, reviewedAt: NOW - 10_000 },
+      // Hoje (sub-2): 1 certa
+      { id: 'l4', cardId: 'c4', subjectId: 'sub-2', rating: 2, prevState: 'learning', nextState: 'learning', scheduledDays: 0, reviewedAt: NOW - 5_000 },
+      // 3 dias atrás (sub-1): 1 certa -> 100%
+      { id: 'l5', cardId: 'c5', subjectId: 'sub-1', rating: 3, prevState: 'review', nextState: 'review', scheduledDays: 8, reviewedAt: NOW - 3 * DAY_MS },
+      // 20 dias atrás (fora de 14 dias)
+      { id: 'l6', cardId: 'c6', subjectId: 'sub-1', rating: 3, prevState: 'review', nextState: 'review', scheduledDays: 10, reviewedAt: NOW - 20 * DAY_MS },
+    ];
+
+    const all14 = buildDailyReviewSeries(logs, 14, NOW);
+    assert.equal(all14.length, 14);
+    assert.equal(all14[13].total, 4);
+    assert.equal(all14[13].passed, 3);
+    assert.equal(all14[13].accuracy, 75);
+    assert.equal(all14[10].total, 1);
+    assert.equal(all14[10].accuracy, 100);
+    assert.equal(all14[0].total, 0);
+    assert.equal(all14[0].accuracy, null);
+
+    const sub1Only = buildDailyReviewSeries(logs, 14, NOW, 'sub-1');
+    assert.equal(sub1Only[13].total, 3);
+    assert.equal(sub1Only[13].passed, 2);
+    assert.equal(sub1Only[13].accuracy, 67);
+    assert.equal(sub1Only[10].total, 1);
+
+    const all30 = buildDailyReviewSeries(logs, 30, NOW);
+    assert.equal(all30.length, 30);
+    assert.equal(all30.reduce((s, p) => s + p.total, 0), 6);
+  });
+});

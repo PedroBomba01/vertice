@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  BookOpenCheck, CheckSquare, Clock, FileText, Globe, Highlighter, Home, ListChecks,
-  Moon, Newspaper, NotebookText, PenTool, PlayCircle, Search, Settings2, Sun, Zap,
+  BookOpenCheck, CheckSquare, Clock, FileText, Globe, Highlighter, Home, Layers, ListChecks,
+  Moon, Newspaper, NotebookText, PenTool, PlayCircle, Plus, Search, Settings2, Sun, Zap,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { usePresence } from '../lib/motion';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { stripHtmlToText } from '../lib/fsrs';
 import { SessionModal } from './SessionModal';
 import { todayKey } from '../lib/util';
 
@@ -32,6 +34,7 @@ export default function CommandPalette() {
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
+  const flashcards = useStore((s) => s.data.flashcards) || [];
   const essays = useStore((s) => s.data.essays) || [];
   const tasks = useStore((s) => s.data.tasks);
   const shortcuts = useStore((s) => s.data.shortcuts);
@@ -62,6 +65,15 @@ export default function CommandPalette() {
 
     // Ações rápidas e navegação
     items.push(
+      {
+        id: 'act:new-flashcard',
+        group: 'Ações rápidas',
+        title: 'Novo flashcard',
+        subtitle: 'Criar card com cores automáticas ou IA',
+        icon: <Plus size={15} />,
+        keywords: 'novo flashcard criar card anki cloze revisao',
+        run: () => { close(); openFlashcardModal(); },
+      },
       {
         id: 'act:manual-session',
         group: 'Ações rápidas',
@@ -97,6 +109,15 @@ export default function CommandPalette() {
         icon: <BookOpenCheck size={15} />,
         keywords: 'edital materias assuntos topicos aulas progresso',
         run: () => { st.setCourseTab('materias'); st.go('edital'); close(); },
+      },
+      {
+        id: 'nav:flashcards',
+        group: 'Seções',
+        title: 'Flashcards',
+        subtitle: 'Revisão espaçada FSRS e baralhos',
+        icon: <Layers size={15} />,
+        keywords: 'flashcards anki revisao espacada fsrs baralhos cloze cards',
+        run: () => { st.go('flashcards'); close(); },
       },
       {
         id: 'nav:pdf',
@@ -313,6 +334,22 @@ export default function CommandPalette() {
       });
     }
 
+    // Flashcards
+    for (const fc of flashcards) {
+      const sName = fc.subjectId ? subjectNameById.get(fc.subjectId) : undefined;
+      const frontTxt = stripHtmlToText(fc.front);
+      const backTxt = stripHtmlToText(fc.back);
+      items.push({
+        id: `fc:${fc.id}`,
+        group: 'Flashcards',
+        title: frontTxt.length > 96 ? `${frontTxt.slice(0, 96)}…` : frontTxt,
+        subtitle: [sName, fc.kind === 'cloze' ? 'Cloze' : 'Básico'].filter(Boolean).join(' · '),
+        icon: <Layers size={15} />,
+        keywords: `${frontTxt} ${backTxt} ${sName || ''} ${(fc.tags || []).join(' ')}`,
+        run: () => { close(); openFlashcardModal({ editCard: fc }); },
+      });
+    }
+
     // Atalhos
     for (const sc of shortcuts) {
       items.push({
@@ -327,7 +364,7 @@ export default function CommandPalette() {
     }
 
     return items;
-  }, [mounted, subjects, videos, pdfs, summaries, questions, essays, tasks, shortcuts, theme]);
+  }, [mounted, subjects, videos, pdfs, summaries, questions, flashcards, essays, tasks, shortcuts, theme]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());

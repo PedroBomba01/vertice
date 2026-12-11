@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { Check, Copy, ExternalLink, GripHorizontal, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, GripHorizontal, Layers, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
 import { bridge, type AiExplainTurn } from '../lib/bridge';
 import { useAiWidget } from '../lib/aiWidget';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { markdownToFlashcardHtml } from '../lib/fsrs';
 import { useDelayedUnmount } from '../lib/motion';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
@@ -537,6 +539,24 @@ export default function BrowserAiWidget() {
                       <div className="web-ai-msg-acts">
                         <button className="web-ai-mini-btn" onClick={() => copyTurn(turn)}>
                           {copiedId === turn.id ? <><Check size={12} />Copiado</> : <><Copy size={12} />Copiar</>}
+                        </button>
+                        <button
+                          className="web-ai-mini-btn"
+                          onClick={() => {
+                            openFlashcardModal({
+                              front: excerpt ? markdownToFlashcardHtml(excerpt.slice(0, 400)) : '',
+                              back: markdownToFlashcardHtml(turn.text),
+                              aiSourceText: excerpt ? `${excerpt}\n\n${turn.text}` : turn.text,
+                              source: activeRequest?.url
+                                ? { kind: 'web', url: activeRequest.url, title: activeRequest.title || sourceBadge }
+                                : activeRequest?.title
+                                  ? { kind: 'manual', title: activeRequest.title }
+                                  : undefined,
+                            });
+                          }}
+                          title="Transformar esta explicação em flashcard"
+                        >
+                          <Layers size={12} />Flashcard
                         </button>
                         {turn.isInitial && (
                           <button className="web-ai-mini-btn" onClick={retryLast} disabled={loading}>

@@ -10,6 +10,7 @@ import {
   Highlighter,
   IndentDecrease,
   IndentIncrease,
+  Layers,
   Library,
   ListChecks,
   MoreHorizontal,
@@ -34,6 +35,7 @@ import { PdfLibrary, TrashView } from './Pdfs';
 import Summaries from './Summaries';
 import Questions from './Questions';
 import Highlights from './Highlights';
+import Flashcards from './Flashcards';
 
 export default function Edital() {
   const subjects = useStore((s) => s.data.subjects);
@@ -41,6 +43,7 @@ export default function Edital() {
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
+  const flashcards = useStore((s) => s.data.flashcards) || [];
   const videos = useStore((s) => s.data.videos) || [];
   const trash = useStore((s) => s.data.trash) || [];
   const editalPdfId = useStore((s) => s.data.editalPdfId);
@@ -127,6 +130,7 @@ export default function Edital() {
     { id: 'arquivos', label: 'Arquivos PDF', icon: FileText, count: pdfs.length },
     { id: 'resumos', label: 'Resumos', icon: NotebookText, count: summaries.length },
     { id: 'questoes', label: 'Questões', icon: ListChecks, count: questions.length },
+    { id: 'flashcards', label: 'Flashcards', icon: Layers, count: flashcards.length },
     { id: 'marcacoes', label: 'Marcações', icon: Highlighter, count: highlightCount },
     { id: 'lixeira', label: 'Lixeira', icon: Trash2, count: trash.length },
   ];
@@ -203,6 +207,7 @@ export default function Edital() {
           {libraryTab === 'arquivos' && <PdfLibrary embedded />}
           {libraryTab === 'resumos' && <Summaries embedded />}
           {libraryTab === 'questoes' && <Questions embedded />}
+          {libraryTab === 'flashcards' && <Flashcards embedded />}
           {libraryTab === 'marcacoes' && <Highlights embedded />}
           {libraryTab === 'lixeira' && <TrashView embedded />}
         </div>

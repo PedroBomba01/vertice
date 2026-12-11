@@ -1,0 +1,878 @@
+import DOMPurify from 'dompurify';
+import type {
+  Flashcard,
+  FlashcardDeckOverride,
+  FlashcardFormatColor,
+  FlashcardRating,
+  FlashcardReviewLog,
+  FlashcardSettings,
+  FlashcardState,
+} from './types';
+import { addDays, dayKey, todayKey } from './util';
+
+export const DEFAULT_FLASHCARD_SETTINGS: FlashcardSettings = {
+  dailyNewLimit: 20,
+  dailyReviewLimit: 200,
+  desiredRetention: 0.9,
+  learningSteps: '1 10',
+  relearningSteps: '10',
+  burySiblings: true,
+  semanticColors: true,
+  boldColor: 'verde',
+  italicColor: 'azul',
+  underlineColor: 'vermelho',
+  fontScale: 1,
+  cardStyle: 'paper',
+};
+
+function sanitizeDeckOverrides(
+  raw?: Record<string, FlashcardDeckOverride>,
+): Record<string, FlashcardDeckOverride> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, FlashcardDeckOverride> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k || !v || typeof v !== 'object') continue;
+    const item: FlashcardDeckOverride = {};
+    if (typeof v.dailyNewLimit === 'number' && Number.isFinite(v.dailyNewLimit)) {
+      item.dailyNewLimit = clampInt(v.dailyNewLimit, 0, 500);
+    }
+    if (typeof v.dailyReviewLimit === 'number' && Number.isFinite(v.dailyReviewLimit)) {
+      item.dailyReviewLimit = clampInt(v.dailyReviewLimit, 10, 2000);
+    }
+    if (typeof v.desiredRetention === 'number' && Number.isFinite(v.desiredRetention)) {
+      item.desiredRetention = clampFloat(v.desiredRetention, 0.75, 0.97);
+    }
+    if (typeof v.learningSteps === 'string' && v.learningSteps.trim()) {
+      item.learningSteps = v.learningSteps.trim();
+    }
+    if (typeof v.burySiblings === 'boolean') {
+      item.burySiblings = v.burySiblings;
+    }
+    if (Object.keys(item).length > 0) {
+      out[k] = item;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+export function resolveFlashcardSettings(raw?: Partial<FlashcardSettings>): FlashcardSettings {
+  const deckOverrides = sanitizeDeckOverrides(raw?.deckOverrides);
+  return {
+    dailyNewLimit: clampInt(raw?.dailyNewLimit ?? DEFAULT_FLASHCARD_SETTINGS.dailyNewLimit, 0, 500),
+    dailyReviewLimit: clampInt(raw?.dailyReviewLimit ?? DEFAULT_FLASHCARD_SETTINGS.dailyReviewLimit, 10, 2000),
+    desiredRetention: clampFloat(raw?.desiredRetention ?? DEFAULT_FLASHCARD_SETTINGS.desiredRetention, 0.75, 0.97),
+    learningSteps: typeof raw?.learningSteps === 'string' && raw.learningSteps.trim()
+      ? raw.learningSteps.trim()
+      : DEFAULT_FLASHCARD_SETTINGS.learningSteps,
+    relearningSteps: typeof raw?.relearningSteps === 'string' && raw.relearningSteps.trim()
+      ? raw.relearningSteps.trim()
+      : DEFAULT_FLASHCARD_SETTINGS.relearningSteps,
+    burySiblings: raw?.burySiblings !== false,
+    semanticColors: raw?.semanticColors !== false,
+    boldColor: isFormatColor(raw?.boldColor) ? raw.boldColor : DEFAULT_FLASHCARD_SETTINGS.boldColor,
+    italicColor: isFormatColor(raw?.italicColor) ? raw.italicColor : DEFAULT_FLASHCARD_SETTINGS.italicColor,
+    underlineColor: isFormatColor(raw?.underlineColor) ? raw.underlineColor : DEFAULT_FLASHCARD_SETTINGS.underlineColor,
+    fontScale: Number(clampFloat(raw?.fontScale ?? 1, 0.75, 1.5).toFixed(2)),
+    cardStyle: raw?.cardStyle === 'theme' ? 'theme' : 'paper',
+    ...(deckOverrides ? { deckOverrides } : {}),
+  };
+}
+
+export function resolveDeckFlashcardSettings(
+  settings: FlashcardSettings,
+  deckId?: string,
+): FlashcardSettings {
+  if (!deckId || !settings.deckOverrides?.[deckId]) return settings;
+  const ov = settings.deckOverrides[deckId];
+  return resolveFlashcardSettings({
+    ...settings,
+    ...(ov.dailyNewLimit !== undefined ? { dailyNewLimit: ov.dailyNewLimit } : {}),
+    ...(ov.dailyReviewLimit !== undefined ? { dailyReviewLimit: ov.dailyReviewLimit } : {}),
+    ...(ov.desiredRetention !== undefined ? { desiredRetention: ov.desiredRetention } : {}),
+    ...(ov.learningSteps !== undefined ? { learningSteps: ov.learningSteps } : {}),
+    ...(ov.burySiblings !== undefined ? { burySiblings: ov.burySiblings } : {}),
+  });
+}
+
+export const FORMAT_COLORS: {
+  id: FlashcardFormatColor;
+  label: string;
+  dark: string;
+  light: string;
+}[] = [
+  { id: 'verde', label: 'Verde', dark: '#3ddc84', light: '#15803d' },
+  { id: 'azul', label: 'Azul', dark: '#4fb3ff', light: '#0369a1' },
+  { id: 'vermelho', label: 'Vermelho', dark: '#ff5a4e', light: '#dc2626' },
+  { id: 'amarelo', label: 'Amarelo', dark: '#ffc233', light: '#b45309' },
+  { id: 'laranja', label: 'Laranja', dark: '#ff8a4c', light: '#c2410c' },
+  { id: 'lilas', label: 'Lilás', dark: '#b38cff', light: '#7c3aed' },
+  { id: 'rosa', label: 'Rosa', dark: '#ff70a6', light: '#be185d' },
+  { id: 'menta', label: 'Menta', dark: '#2ee5b8', light: '#0f766e' },
+  { id: 'default', label: 'Cor do texto', dark: 'currentColor', light: 'currentColor' },
+];
+
+export function isFormatColor(v: unknown): v is FlashcardFormatColor {
+  return FORMAT_COLORS.some((c) => c.id === v);
+}
+
+export function formatColorHex(color: FlashcardFormatColor, theme: 'dark' | 'light' = 'dark'): string {
+  const found = FORMAT_COLORS.find((c) => c.id === color);
+  if (!found) return 'currentColor';
+  return theme === 'light' ? found.light : found.dark;
+}
+
+export function flashcardColorVars(
+  settings: FlashcardSettings,
+  theme: 'dark' | 'light' = 'dark',
+): Record<string, string> {
+  const scale = String(clampFloat(settings.fontScale ?? 1, 0.75, 1.5));
+  if (!settings.semanticColors) {
+    return {
+      '--fc-bold-color': theme === 'light' ? '#0f172a' : 'var(--white)',
+      '--fc-italic-color': theme === 'light' ? '#17243a' : 'var(--text)',
+      '--fc-underline-color': theme === 'light' ? '#17243a' : 'var(--text)',
+      '--fc-font-scale': scale,
+    };
+  }
+  return {
+    '--fc-bold-color': formatColorHex(settings.boldColor, theme),
+    '--fc-italic-color': formatColorHex(settings.italicColor, theme),
+    '--fc-underline-color': formatColorHex(settings.underlineColor, theme),
+    '--fc-font-scale': scale,
+  };
+}
+
+// =============================================================================
+// FSRS-5 (Free Spaced Repetition Scheduler v5 — parâmetros padrão oficiais Anki)
+// =============================================================================
+
+const FSRS_W = [
+  0.40255, 1.18385, 3.173, 15.69105, // w0..w3: estabilidade inicial S0(1..4)
+  7.1949, 0.5345, 1.4604, 0.0046,    // w4..w7: dificuldade D0, atualização e mean reversion
+  1.54575, 0.1192, 1.01925,          // w8..w10: estabilidade após acerto
+  1.9395, 0.11, 0.29605, 2.2698,     // w11..w14: estabilidade após esquecimento (lapse)
+  0.2315, 2.9898,                    // w15: penalidade Difícil; w16: bônus Fácil
+  0.51655, 0.6621,                   // w17..w18: revisão no mesmo dia (short-term FSRS-5)
+] as const;
+
+const DECAY = -0.5;
+const FACTOR = 19 / 81; // 9^(1/DECAY) - 1, garantindo R(S, S) = 0.9
+const MS_MIN = 60 * 1000;
+const MS_DAY = 24 * 60 * 60 * 1000;
+const MAX_INTERVAL_DAYS = 36500; // 100 anos
+
+function clampFloat(n: number, min: number, max: number): number {
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
+function clampInt(n: number, min: number, max: number): number {
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export function parseStepsMinutes(raw: string, fallback: number[]): number[] {
+  const nums = String(raw || '')
+    .split(/[\s,;]+/)
+    .map((s) => Number(s.replace(',', '.')))
+    .filter((n) => Number.isFinite(n) && n > 0 && n <= 1440);
+  return nums.length ? nums : fallback;
+}
+
+export function retrievability(elapsedDays: number, stability: number): number {
+  if (stability <= 0) return 0;
+  if (elapsedDays <= 0) return 1;
+  return Math.pow(1 + (FACTOR * elapsedDays) / stability, DECAY);
+}
+
+export function nextIntervalDays(stability: number, desiredRetention: number): number {
+  const r = clampFloat(desiredRetention, 0.75, 0.97);
+  const raw = (stability / FACTOR) * (Math.pow(r, 1 / DECAY) - 1);
+  return clampInt(Math.round(raw), 1, MAX_INTERVAL_DAYS);
+}
+
+function initStability(rating: FlashcardRating): number {
+  return Math.max(0.1, FSRS_W[rating - 1]);
+}
+
+function initDifficulty(rating: FlashcardRating): number {
+  const d = FSRS_W[4] - Math.exp(FSRS_W[5] * (rating - 1)) + 1;
+  return clampFloat(d, 1, 10);
+}
+
+function nextDifficulty(d: number, rating: FlashcardRating): number {
+  const d0Easy = initDifficulty(4);
+  const delta = -FSRS_W[6] * (rating - 3);
+  const linearDamped = d + (delta * (10 - d)) / 9;
+  const meanReverted = FSRS_W[7] * d0Easy + (1 - FSRS_W[7]) * linearDamped;
+  return clampFloat(meanReverted, 1, 10);
+}
+
+function shortTermStability(s: number, rating: FlashcardRating): number {
+  return Math.max(0.1, s * Math.exp(FSRS_W[17] * (rating - 3 + FSRS_W[18])));
+}
+
+function nextRecallStability(d: number, s: number, r: number, rating: FlashcardRating): number {
+  const hardPenalty = rating === 2 ? FSRS_W[15] : 1;
+  const easyBonus = rating === 4 ? FSRS_W[16] : 1;
+  const inc =
+    Math.exp(FSRS_W[8]) *
+    (11 - d) *
+    Math.pow(s, -FSRS_W[9]) *
+    (Math.exp((1 - r) * FSRS_W[10]) - 1) *
+    hardPenalty *
+    easyBonus;
+  return Math.max(0.1, s * (1 + inc));
+}
+
+function nextForgetStability(d: number, s: number, r: number): number {
+  const sMin = s / Math.exp(FSRS_W[17] * FSRS_W[18]);
+  const sNew =
+    FSRS_W[11] *
+    Math.pow(d, -FSRS_W[12]) *
+    (Math.pow(s + 1, FSRS_W[13]) - 1) *
+    Math.exp((1 - r) * FSRS_W[14]);
+  return Math.max(0.1, Math.min(sNew, sMin));
+}
+
+export interface ScheduleOutcome {
+  state: FlashcardState;
+  dueAt: number;
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  step: number;
+  lastReviewAt: number;
+  intervalMs: number;
+  label: string;
+}
+
+export function formatIntervalPt(ms: number): string {
+  const mins = Math.max(1, Math.round(ms / MS_MIN));
+  if (mins < 60) return `${mins} min`;
+  const hours = mins / 60;
+  if (hours < 24) {
+    const h = Math.round(hours);
+    return h === 1 ? '1 h' : `${h} h`;
+  }
+  const days = Math.round(ms / MS_DAY);
+  if (days < 30) return days === 1 ? '1 dia' : `${days} dias`;
+  if (days < 365) {
+    const months = days / 30;
+    const rounded = months >= 10 ? Math.round(months).toString() : months.toFixed(1).replace('.', ',');
+    return rounded === '1,0' ? '1 mês' : `${rounded} meses`;
+  }
+  const years = days / 365;
+  const rounded = years >= 10 ? Math.round(years).toString() : years.toFixed(1).replace('.', ',');
+  return rounded === '1,0' ? '1 ano' : `${rounded} anos`;
+}
+
+export function scheduleCard(
+  card: Flashcard,
+  rating: FlashcardRating,
+  now = Date.now(),
+  rawSettings?: Partial<FlashcardSettings>,
+): ScheduleOutcome {
+  const cfg = resolveFlashcardSettings(rawSettings);
+  const learnSteps = parseStepsMinutes(cfg.learningSteps, [1, 10]);
+  const relearnSteps = parseStepsMinutes(cfg.relearningSteps, [10]);
+
+  const elapsedDays = card.lastReviewAt ? Math.max(0, (now - card.lastReviewAt) / MS_DAY) : 0;
+  const curState: FlashcardState = card.state || 'new';
+  const curStep = card.step ?? 0;
+
+  let nextState: FlashcardState = curState;
+  let stability = card.stability || 0;
+  let difficulty = card.difficulty || 0;
+  let reps = (card.reps || 0) + 1;
+  let lapses = card.lapses || 0;
+  let step = 0;
+  let intervalMs = MS_MIN;
+  let scheduledDays = 0;
+
+  if (curState === 'new') {
+    stability = initStability(rating);
+    difficulty = initDifficulty(rating);
+
+    if (rating === 1) {
+      nextState = 'learning';
+      step = 0;
+      intervalMs = learnSteps[0] * MS_MIN;
+    } else if (rating === 2) {
+      nextState = 'learning';
+      step = 0;
+      const hardMin = learnSteps.length >= 2 ? (learnSteps[0] + learnSteps[1]) / 2 : learnSteps[0] * 1.5;
+      intervalMs = Math.max(1, Math.round(hardMin)) * MS_MIN;
+    } else if (rating === 3) {
+      if (learnSteps.length > 1) {
+        nextState = 'learning';
+        step = 1;
+        intervalMs = learnSteps[1] * MS_MIN;
+      } else {
+        nextState = 'review';
+        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention);
+        intervalMs = scheduledDays * MS_DAY;
+      }
+    } else {
+      // Easy graduates immediately
+      nextState = 'review';
+      scheduledDays = Math.max(1, nextIntervalDays(stability, cfg.desiredRetention));
+      intervalMs = scheduledDays * MS_DAY;
+    }
+  } else if (curState === 'learning' || curState === 'relearning') {
+    const steps = curState === 'learning' ? learnSteps : relearnSteps;
+    stability = shortTermStability(Math.max(0.1, stability), rating);
+    difficulty = nextDifficulty(difficulty || initDifficulty(3), rating);
+
+    if (rating === 1) {
+      nextState = curState;
+      step = 0;
+      intervalMs = steps[0] * MS_MIN;
+    } else if (rating === 2) {
+      nextState = curState;
+      step = Math.min(curStep, steps.length - 1);
+      const curMin = steps[step] ?? steps[0];
+      const nextMin = steps[step + 1];
+      const hardMin = nextMin ? (curMin + nextMin) / 2 : curMin * 1.5;
+      intervalMs = Math.max(1, Math.round(hardMin)) * MS_MIN;
+    } else if (rating === 3) {
+      const nextStepIdx = curStep + 1;
+      if (nextStepIdx < steps.length) {
+        nextState = curState;
+        step = nextStepIdx;
+        intervalMs = steps[nextStepIdx] * MS_MIN;
+      } else {
+        nextState = 'review';
+        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention);
+        intervalMs = scheduledDays * MS_DAY;
+      }
+    } else {
+      nextState = 'review';
+      const goodDays = nextIntervalDays(stability, cfg.desiredRetention);
+      const easyS = shortTermStability(stability, 4);
+      scheduledDays = Math.max(goodDays + 1, nextIntervalDays(easyS, cfg.desiredRetention));
+      intervalMs = scheduledDays * MS_DAY;
+    }
+  } else {
+    // curState === 'review'
+    const r = retrievability(elapsedDays, Math.max(0.1, stability));
+    const sameDay = elapsedDays < 1;
+
+    if (rating === 1) {
+      lapses += 1;
+      difficulty = nextDifficulty(difficulty || initDifficulty(3), 1);
+      stability = sameDay ? shortTermStability(stability, 1) : nextForgetStability(difficulty, stability, r);
+      nextState = 'relearning';
+      step = 0;
+      intervalMs = relearnSteps[0] * MS_MIN;
+    } else {
+      const nextD = nextDifficulty(difficulty || initDifficulty(3), rating);
+      const sHard = sameDay ? shortTermStability(stability, 2) : nextRecallStability(difficulty, stability, r, 2);
+      const sGood = sameDay ? shortTermStability(stability, 3) : nextRecallStability(difficulty, stability, r, 3);
+      const sEasy = sameDay ? shortTermStability(stability, 4) : nextRecallStability(difficulty, stability, r, 4);
+
+      let hardDays = nextIntervalDays(sHard, cfg.desiredRetention);
+      let goodDays = nextIntervalDays(sGood, cfg.desiredRetention);
+      let easyDays = nextIntervalDays(sEasy, cfg.desiredRetention);
+
+      // Garantir ordenação estrita dos intervalos (padrão Anki FSRS)
+      hardDays = Math.min(hardDays, goodDays);
+      goodDays = Math.max(goodDays, hardDays + (hardDays === goodDays ? 1 : 0));
+      easyDays = Math.max(easyDays, goodDays + 1);
+
+      difficulty = nextD;
+      nextState = 'review';
+      if (rating === 2) {
+        stability = sHard;
+        scheduledDays = hardDays;
+      } else if (rating === 3) {
+        stability = sGood;
+        scheduledDays = goodDays;
+      } else {
+        stability = sEasy;
+        scheduledDays = easyDays;
+      }
+      intervalMs = scheduledDays * MS_DAY;
+    }
+  }
+
+  return {
+    state: nextState,
+    dueAt: now + intervalMs,
+    stability: Number(stability.toFixed(4)),
+    difficulty: Number(difficulty.toFixed(4)),
+    elapsedDays: Number(elapsedDays.toFixed(3)),
+    scheduledDays,
+    reps,
+    lapses,
+    step,
+    lastReviewAt: now,
+    intervalMs,
+    label: formatIntervalPt(intervalMs),
+  };
+}
+
+export function previewRatings(
+  card: Flashcard,
+  now = Date.now(),
+  rawSettings?: Partial<FlashcardSettings>,
+): Record<FlashcardRating, ScheduleOutcome> {
+  return {
+    1: scheduleCard(card, 1, now, rawSettings),
+    2: scheduleCard(card, 2, now, rawSettings),
+    3: scheduleCard(card, 3, now, rawSettings),
+    4: scheduleCard(card, 4, now, rawSettings),
+  };
+}
+
+// =============================================================================
+// Fila diária de revisão e estatísticas
+// =============================================================================
+
+export interface DueBreakdown {
+  newCount: number;
+  learningCount: number;
+  reviewCount: number;
+  totalDue: number;
+  queue: Flashcard[];
+}
+
+export function isBuriedToday(card: Flashcard, today = todayKey()): boolean {
+  return Boolean(card.buriedUntil && card.buriedUntil >= today);
+}
+
+export interface TodayLogCounts {
+  newDoneToday: number;
+  reviewDoneToday: number;
+  startOfTodayMs: number;
+  endOfTodayMs: number;
+  todayStr: string;
+}
+
+export function countTodayLogs(logs: FlashcardReviewLog[], now = Date.now()): TodayLogCounts {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const startOfTodayMs = start.getTime();
+  const end = new Date(now);
+  end.setHours(23, 59, 59, 999);
+  const endOfTodayMs = end.getTime();
+  const todayStr = dayKey(now);
+
+  let newDoneToday = 0;
+  let reviewDoneToday = 0;
+  for (let i = 0; i < logs.length; i++) {
+    const log = logs[i];
+    if (log.reviewedAt < startOfTodayMs || log.reviewedAt > endOfTodayMs) continue;
+    if (log.prevState === 'new') newDoneToday++;
+    else if (log.prevState === 'review') reviewDoneToday++;
+  }
+  return { newDoneToday, reviewDoneToday, startOfTodayMs, endOfTodayMs, todayStr };
+}
+
+export function buildReviewQueue(
+  cards: Flashcard[],
+  logs: FlashcardReviewLog[],
+  rawSettings?: Partial<FlashcardSettings>,
+  now = Date.now(),
+  precomputedToday?: TodayLogCounts,
+): DueBreakdown {
+  const cfg = resolveFlashcardSettings(rawSettings);
+  const counts = precomputedToday ?? countTodayLogs(logs, now);
+  const today = counts.todayStr;
+  const endOfTodayMs = counts.endOfTodayMs;
+
+  const remainingNew = Math.max(0, cfg.dailyNewLimit - counts.newDoneToday);
+  const remainingReview = Math.max(0, cfg.dailyReviewLimit - counts.reviewDoneToday);
+
+  const learning: Flashcard[] = [];
+  const learningAhead: Flashcard[] = [];
+  const reviews: Flashcard[] = [];
+  const news: Flashcard[] = [];
+  const learnAheadCutoff = now + 20 * MS_MIN;
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (c.suspended) continue;
+    if (c.buriedUntil && c.buriedUntil >= today) continue;
+
+    if (c.state === 'learning' || c.state === 'relearning') {
+      if (c.dueAt <= now) learning.push(c);
+      else if (c.dueAt <= learnAheadCutoff) learningAhead.push(c);
+    } else if (c.state === 'review') {
+      if (c.dueAt <= endOfTodayMs) reviews.push(c);
+    } else {
+      news.push(c);
+    }
+  }
+
+  learning.sort((a, b) => a.dueAt - b.dueAt);
+  learningAhead.sort((a, b) => a.dueAt - b.dueAt);
+  reviews.sort((a, b) => a.dueAt - b.dueAt);
+  news.sort((a, b) => a.createdAt - b.createdAt);
+
+  const selectedReviews = reviews.slice(0, remainingReview);
+  const selectedNew = news.slice(0, remainingNew);
+
+  // Ordem Anki: aprendizagem vencida primeiro, depois revisões + novos intercalados, depois aprendizagem próxima (learn-ahead)
+  const queue: Flashcard[] = [...learning, ...selectedReviews, ...selectedNew, ...learningAhead];
+
+  return {
+    newCount: selectedNew.length,
+    learningCount: learning.length + learningAhead.length,
+    reviewCount: selectedReviews.length,
+    totalDue: queue.length,
+    queue,
+  };
+}
+
+export interface DailyReviewPoint {
+  day: string;
+  total: number;
+  passed: number;
+  accuracy: number | null;
+}
+
+export function buildDailyReviewSeries(
+  logs: FlashcardReviewLog[],
+  rangeDays: number,
+  now = Date.now(),
+  scopeSubjectId?: string,
+): DailyReviewPoint[] {
+  const count = Math.max(1, Math.min(365, Math.round(rangeDays)));
+  const today = dayKey(now);
+  const startDay = addDays(today, -(count - 1));
+
+  // Limite inferior rápido em timestamp (com folga de 1 dia por fuso/horário de verão)
+  const minTs = now - (count + 1) * MS_DAY;
+  const totals = new Map<string, { total: number; passed: number }>();
+
+  for (let i = 0; i < logs.length; i++) {
+    const l = logs[i];
+    if (l.reviewedAt < minTs) continue;
+    if (scopeSubjectId && l.subjectId !== scopeSubjectId) continue;
+    const d = dayKey(l.reviewedAt);
+    if (d < startDay || d > today) continue;
+    const prev = totals.get(d);
+    if (prev) {
+      prev.total++;
+      if (l.rating >= 2) prev.passed++;
+    } else {
+      totals.set(d, { total: 1, passed: l.rating >= 2 ? 1 : 0 });
+    }
+  }
+
+  const series: DailyReviewPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const d = addDays(startDay, i);
+    const stat = totals.get(d);
+    const total = stat?.total ?? 0;
+    const passed = stat?.passed ?? 0;
+    series.push({
+      day: d,
+      total,
+      passed,
+      accuracy: total > 0 ? Math.round((passed / total) * 100) : null,
+    });
+  }
+  return series;
+}
+
+export function tomorrowKey(now = Date.now()): string {
+  return addDays(dayKey(now), 1);
+}
+
+// =============================================================================
+// Formatação HTML segura + Cloze ({{c1::texto::dica}})
+// =============================================================================
+
+const CLOZE_REGEX = /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/gi;
+
+export function extractClozeIndices(text: string): number[] {
+  const set = new Set<number>();
+  let m: RegExpExecArray | null;
+  const re = new RegExp(CLOZE_REGEX.source, 'gi');
+  while ((m = re.exec(text)) !== null) {
+    const idx = Number(m[1]);
+    if (idx >= 1 && idx <= 50) set.add(idx);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+const ALLOWED_FLASHCARD_TAGS = [
+  'b', 'strong', 'i', 'em', 'u', 'br', 'p', 'div', 'ul', 'ol', 'li',
+  'code', 'span', 'sub', 'sup', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr', 'img',
+];
+
+const SAFE_IMG_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+
+export function isSafeFlashcardImageDataUrl(raw: string): boolean {
+  const clean = String(raw || '').trim();
+  return clean.length > 0 && clean.length <= 6_000_000 && SAFE_IMG_DATA_URL_RE.test(clean);
+}
+
+export function flashcardImageHtml(dataUrl: string, alt = 'Print'): string {
+  const clean = String(dataUrl || '').trim();
+  if (!isSafeFlashcardImageDataUrl(clean)) return '';
+  const safeAlt = String(alt || 'Print').replace(/[&<>"']/g, '');
+  return `<img class="fc-img" src="${clean}" alt="${safeAlt}">`;
+}
+
+function filterUnsafeImages(html: string): string {
+  if (!/<img\b/i.test(html)) return html;
+  if (typeof document !== 'undefined') {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    const imgs = tpl.content.querySelectorAll('img');
+    imgs.forEach((img) => {
+      const src = (img.getAttribute('src') || '').trim();
+      if (!isSafeFlashcardImageDataUrl(src)) {
+        img.remove();
+        return;
+      }
+      img.setAttribute('src', src);
+      img.setAttribute('class', 'fc-img');
+      if (!img.getAttribute('alt')) img.setAttribute('alt', 'Imagem');
+    });
+    return tpl.innerHTML;
+  }
+  return html.replace(/<img\b([^>]*)>/gi, (_m, attrs: string) => {
+    const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? '').trim();
+    if (!isSafeFlashcardImageDataUrl(src)) return '';
+    const altMatch = attrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const alt = (altMatch?.[1] ?? altMatch?.[2] ?? 'Imagem').replace(/[&<>"']/g, '');
+    return `<img class="fc-img" src="${src}" alt="${alt}">`;
+  });
+}
+
+const HTML_CACHE_MAX = 2500;
+const sanitizeCache = new Map<string, string>();
+const clozeCache = new Map<string, string>();
+
+function cacheSet(map: Map<string, string>, key: string, value: string) {
+  if (map.size >= HTML_CACHE_MAX) {
+    const first = map.keys().next().value;
+    if (first !== undefined) map.delete(first);
+  }
+  map.set(key, value);
+}
+
+export function sanitizeFlashcardHtml(raw: string): string {
+  if (!raw) return '';
+  const hit = sanitizeCache.get(raw);
+  if (hit !== undefined) return hit;
+
+  let out: string;
+  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    const purified = DOMPurify.sanitize(raw, {
+      ALLOWED_TAGS: ALLOWED_FLASHCARD_TAGS,
+      ALLOWED_ATTR: ['class', 'src', 'alt'],
+      ALLOWED_URI_REGEXP: /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i,
+    });
+    out = filterUnsafeImages(purified);
+  } else {
+    // Fallback seguro para ambientes sem DOM (ex.: testes unitários em Node)
+    const stripped = raw
+      .replace(/<(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<\/?([a-z][a-z0-9]*)([^>]*)>/gi, (match, tagName: string, attrs: string) => {
+        const tag = tagName.toLowerCase();
+        if (!ALLOWED_FLASHCARD_TAGS.includes(tag)) {
+          return '';
+        }
+        if (match.startsWith('</')) return tag === 'img' ? '' : `</${tag}>`;
+        if (tag === 'img') {
+          const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+          const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? '').trim();
+          if (!isSafeFlashcardImageDataUrl(src)) return '';
+          const altMatch = attrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+          const alt = (altMatch?.[1] ?? altMatch?.[2] ?? 'Imagem').replace(/[&<>"']/g, '');
+          return `<img class="fc-img" src="${src}" alt="${alt}">`;
+        }
+        const cls = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+        const classAttr = cls ? ` class="${(cls[1] ?? cls[2] ?? '').replace(/[^a-zA-Z0-9_\-\s]/g, '')}"` : '';
+        return tag === 'br' || tag === 'hr' ? `<${tag}>` : `<${tag}${classAttr}>`;
+      });
+    out = filterUnsafeImages(stripped);
+  }
+  cacheSet(sanitizeCache, raw, out);
+  return out;
+}
+
+export function stripHtmlToText(html: string): string {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li)>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function hasFlashcardContent(html: string): boolean {
+  if (!html) return false;
+  if (stripHtmlToText(html).length > 0) return true;
+  return /<img\b[^>]*\bsrc\s*=\s*(?:"data:image\/|'data:image\/)/i.test(html);
+}
+
+export function renderClozeHtml(html: string, activeIndex: number, reveal: boolean): string {
+  if (!html) return '';
+  const key = `${activeIndex}|${reveal ? 1 : 0}|${html}`;
+  const hit = clozeCache.get(key);
+  if (hit !== undefined) return hit;
+
+  const replaced = html.replace(new RegExp(CLOZE_REGEX.source, 'gi'), (_full, numStr, answer, hint) => {
+    const idx = Number(numStr);
+    if (idx !== activeIndex) {
+      return answer;
+    }
+    if (reveal) {
+      return `<span class="fc-cloze revealed">${answer}</span>`;
+    }
+    const label = hint && hint.trim() ? `[${hint.trim()}]` : '[…]';
+    return `<span class="fc-cloze blank">${label}</span>`;
+  });
+  const out = sanitizeFlashcardHtml(replaced);
+  cacheSet(clozeCache, key, out);
+  return out;
+}
+
+export function renderAllClozesHtml(html: string): string {
+  if (!html) return '';
+  const key = `all|${html}`;
+  const hit = clozeCache.get(key);
+  if (hit !== undefined) return hit;
+
+  const replaced = html.replace(
+    new RegExp(CLOZE_REGEX.source, 'gi'),
+    (_full, _numStr, answer) => `<span class="fc-cloze revealed">${answer}</span>`,
+  );
+  const out = sanitizeFlashcardHtml(replaced);
+  cacheSet(clozeCache, key, out);
+  return out;
+}
+
+export interface BrowseCardGroup {
+  key: string;
+  kind: Flashcard['kind'];
+  primary: Flashcard;
+  cards: Flashcard[];
+  clozeIndices: number[];
+  tags: string[];
+  allSuspended: boolean;
+  totalReps: number;
+  searchText: string;
+}
+
+export function groupFlashcardsForBrowse(cards: Flashcard[]): BrowseCardGroup[] {
+  const groups: BrowseCardGroup[] = [];
+  const clozeMap = new Map<string, BrowseCardGroup>();
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (c.kind === 'cloze') {
+      const gKey = c.noteId
+        ? `note:${c.noteId}`
+        : `cloze:${c.subjectId || ''}:${c.header || ''}:${c.front}`;
+      const existing = clozeMap.get(gKey);
+      if (existing) {
+        existing.cards.push(c);
+        const idx = c.clozeIndex || 1;
+        if (!existing.clozeIndices.includes(idx)) existing.clozeIndices.push(idx);
+        if ((c.clozeIndex || 1) < (existing.primary.clozeIndex || 1)) {
+          existing.primary = c;
+        }
+        if (c.tags?.length) {
+          for (const t of c.tags) {
+            if (t && !existing.tags.includes(t)) existing.tags.push(t);
+          }
+        }
+        if (!c.suspended) existing.allSuspended = false;
+        existing.totalReps += c.reps || 0;
+        continue;
+      }
+
+      const cleanFront = stripHtmlToText(
+        c.front.replace(new RegExp(CLOZE_REGEX.source, 'gi'), '$2'),
+      );
+      const entry: BrowseCardGroup = {
+        key: gKey,
+        kind: 'cloze',
+        primary: c,
+        cards: [c],
+        clozeIndices: [c.clozeIndex || 1],
+        tags: [...(c.tags || [])],
+        allSuspended: Boolean(c.suspended),
+        totalReps: c.reps || 0,
+        searchText: `${c.header || ''} ${cleanFront} ${stripHtmlToText(c.extra || '')} ${(c.tags || []).join(' ')}`.toLowerCase(),
+      };
+      clozeMap.set(gKey, entry);
+      groups.push(entry);
+    } else {
+      groups.push({
+        key: `card:${c.id}`,
+        kind: 'basic',
+        primary: c,
+        cards: [c],
+        clozeIndices: [],
+        tags: [...(c.tags || [])],
+        allSuspended: Boolean(c.suspended),
+        totalReps: c.reps || 0,
+        searchText: `${c.header || ''} ${stripHtmlToText(c.front)} ${stripHtmlToText(c.back)} ${stripHtmlToText(c.extra || '')} ${(c.tags || []).join(' ')}`.toLowerCase(),
+      });
+    }
+  }
+
+  for (const g of clozeMap.values()) {
+    if (g.cards.length > 1) {
+      g.cards.sort((a, b) => (a.clozeIndex || 1) - (b.clozeIndex || 1));
+      g.clozeIndices.sort((a, b) => a - b);
+      if (g.tags.length) {
+        g.searchText = `${g.searchText} ${g.tags.join(' ').toLowerCase()}`;
+      }
+    }
+  }
+
+  return groups;
+}
+
+export function markdownToFlashcardHtml(md: string): string {
+  if (!md) return '';
+  const escaped = md
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const html = escaped
+    .replace(/\*\*([\s\S]+?)\*\*/g, '<b>$1</b>')
+    .replace(/__([\s\S]+?)__/g, '<u>$1</u>')
+    .replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, '$1<i>$2</i>')
+    .replace(/\n/g, '<br>');
+  return sanitizeFlashcardHtml(html);
+}
+
+export function createInitialFlashcardFields(now = Date.now()): Pick<
+  Flashcard,
+  'state' | 'dueAt' | 'stability' | 'difficulty' | 'elapsedDays' | 'scheduledDays' | 'reps' | 'lapses' | 'step' | 'createdAt' | 'updatedAt'
+> {
+  return {
+    state: 'new',
+    dueAt: now,
+    stability: 0,
+    difficulty: 0,
+    elapsedDays: 0,
+    scheduledDays: 0,
+    reps: 0,
+    lapses: 0,
+    step: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+}

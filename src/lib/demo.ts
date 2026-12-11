@@ -1,5 +1,6 @@
-import type { Data, Settings } from './types';
+import type { Data, Flashcard, Settings } from './types';
 import { addDays, newTopic, todayKey, uid } from './util';
+import { DEFAULT_FLASHCARD_SETTINGS, createInitialFlashcardFields } from './fsrs';
 
 export const defaultSettings: Settings = {
   name: '',
@@ -15,6 +16,7 @@ export const defaultSettings: Settings = {
   notifications: true,
   floatingTimer: true,
   theme: 'dark',
+  flashcards: { ...DEFAULT_FLASHCARD_SETTINGS },
 };
 
 export const emptyData = (): Data => ({
@@ -33,8 +35,10 @@ export const emptyData = (): Data => ({
   essayThemes: [],
   questions: [],
   summaries: [],
+  flashcards: [],
+  flashcardLogs: [],
   trash: [],
-  settings: { ...defaultSettings },
+  settings: { ...defaultSettings, flashcards: { ...DEFAULT_FLASHCARD_SETTINGS } },
 });
 
 const DEMO_SVG_EXTINCAO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 250" width="680" height="250">
@@ -254,6 +258,53 @@ export function demoData(): Data {
     { title: 'Assistir aula de segurança da informação', subjectId: subjects[4].id, priority: 0 as const, done: false },
   ].map((x, i) => ({ id: uid(), createdAt: Date.now() - i * 3600000, doneAt: x.done ? Date.now() : undefined, ...x }));
 
+  const adm = subjects.find((s) => s.name === 'Direito Administrativo');
+  const atosTopic = adm?.topics.find((t) => /atos administrativos/i.test(t.title));
+  const port = subjects.find((s) => s.name === 'Língua Portuguesa');
+  const craseTopic = port?.topics.find((t) => /crase/i.test(t.title));
+  const now = Date.now();
+  const baseCard = createInitialFlashcardFields(now);
+  const demoFlashcards: Flashcard[] = [
+    {
+      id: uid(),
+      kind: 'basic',
+      front: 'Qual a diferença entre <b>Anulação</b> e <b>Revogação</b> dos atos administrativos quanto ao motivo, efeitos e competência?',
+      back: '<b>Anulação</b>: motivo de <u>ilegalidade</u>, efeitos <i>ex tunc</i> (retroagem), feita pela <b>Administração ou Judiciário</b>.<br><br><b>Revogação</b>: motivo de <i>mérito</i> (conveniência e oportunidade), efeitos <i>ex nunc</i> (<u>não retroagem</u>), feita <u>somente pela Administração</u>.',
+      extra: 'Súmula 473 do STF — respeitados sempre os direitos adquiridos na revogação.',
+      subjectId: adm?.id,
+      topicId: atosTopic?.id,
+      tags: ['atos', 'sumula-473'],
+      source: { kind: 'summary', id: DEMO_SUMMARY_ID_ATOS, title: 'Atos Administrativos: requisitos, atributos e extinção' },
+      ...baseCard,
+    },
+    {
+      id: uid(),
+      noteId: 'demo-cloze-1',
+      clozeIndex: 1,
+      kind: 'cloze',
+      front: 'Nos atos administrativos, a <b>convalidação</b> é admitida apenas nos vícios sanáveis de {{c1::<b>competência</b> (desde que <u>não exclusiva</u>)}} e {{c2::<b>forma</b> (desde que <u>não essencial</u>)}}.',
+      back: '',
+      extra: 'Finalidade, motivo e objeto <u>nunca</u> se convalidam em regra (salvo objeto plúrimo).',
+      subjectId: adm?.id,
+      topicId: atosTopic?.id,
+      tags: ['atos', 'convalidacao'],
+      source: { kind: 'summary', id: DEMO_SUMMARY_ID_ATOS, title: 'Atos Administrativos: requisitos, atributos e extinção' },
+      ...baseCard,
+      createdAt: now - 1000,
+    },
+    {
+      id: uid(),
+      kind: 'basic',
+      front: 'A crase é <b>facultativa</b> em quais três casos clássicos cobrados em prova?',
+      back: '1. Antes de <b>pronome possessivo feminino singular</b> (<i>refiro-me a / à minha irmã</i>).<br>2. Antes de <b>nome próprio feminino</b> (<i>entreguei a / à Maria</i>).<br>3. Depois da preposição <b>até</b> (<i>fui até a / à praça</i>).<br><br><u>Atenção</u>: se o possessivo estiver no plural sem o "s" no artigo, a crase é <u>proibida</u> (<i>a minhas amigas</i>).',
+      subjectId: port?.id,
+      topicId: craseTopic?.id,
+      tags: ['crase', 'facultativa'],
+      ...baseCard,
+      createdAt: now - 2000,
+    },
+  ];
+
   return {
     version: 1,
     subjects,
@@ -261,6 +312,8 @@ export function demoData(): Data {
     sessions,
     stations: [],
     summaries: createDemoSummaries(subjects),
+    flashcards: demoFlashcards,
+    flashcardLogs: [],
     seeded: true,
     shortcuts: [
       { id: uid(), name: 'Anki', kind: 'app', target: 'C:\\Users\\Você\\AppData\\Local\\Programs\\Anki\\anki.exe', icon: null, pinned: true },
@@ -271,6 +324,6 @@ export function demoData(): Data {
       { id: uid(), name: 'Google Drive', kind: 'site', target: 'https://drive.google.com', icon: null },
       { id: uid(), name: 'Material PDF', kind: 'file', target: 'C:\\Users\\Você\\Documents\\Concurso', icon: null },
     ],
-    settings: { ...defaultSettings, name: '', exam: 'Analista Judiciário', examDate: addDays(t, 87) },
+    settings: { ...defaultSettings, flashcards: { ...DEFAULT_FLASHCARD_SETTINGS }, name: '', exam: 'Analista Judiciário', examDate: addDays(t, 87) },
   };
 }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowRight, BookOpenCheck, FileText, Flame, NotebookText, Pencil, PlayCircle, Plus, RotateCcw } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, FileText, Flame, Layers, NotebookText, Pencil, PlayCircle, Plus, RotateCcw } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
+import { buildReviewQueue } from '../lib/fsrs';
 import { AppIcon, Check, Collapse, Mark, inkVar } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 
@@ -25,12 +26,18 @@ export default function Dashboard() {
   const shortcuts = useStore((s) => s.data.shortcuts);
   const settings = useStore((s) => s.data.settings);
   const questions = useStore((s) => s.data.questions) || [];
+  const flashcards = useStore((s) => s.data.flashcards) || [];
+  const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
   const videos = useStore((s) => s.data.videos) || [];
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const lastStudied = useStore((s) => s.data.lastStudied);
   const { go, openShortcuts, selectSubject, openTopic, openPdf, openSummary, setCourseTab, updateTask, openShortcut, toggleTasks } = useStore.getState();
   const today = todayKey();
+  const dueFlashcards = useMemo(
+    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards),
+    [flashcards, flashcardLogs, settings.flashcards],
+  );
 
   const [rangeDays, setRangeDays] = useState<RangeDays>(loadSavedRange);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
@@ -334,6 +341,25 @@ export default function Dashboard() {
             Retomar <ArrowRight size={14} />
           </span>
         </button>
+      )}
+
+      {dueFlashcards.totalDue > 0 && (
+        <div className="dash-fc-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+            <Layers size={18} style={{ color: 'var(--fire)', flex: 'none' }} />
+            <div className="dash-fc-info">
+              <b className="num">
+                {dueFlashcards.totalDue} {dueFlashcards.totalDue === 1 ? 'flashcard para revisar hoje' : 'flashcards para revisar hoje'}
+              </b>
+              <span className="num">
+                {dueFlashcards.newCount} {dueFlashcards.newCount === 1 ? 'novo' : 'novos'} · {dueFlashcards.learningCount} aprendendo · {dueFlashcards.reviewCount} {dueFlashcards.reviewCount === 1 ? 'revisão' : 'revisões'}
+              </span>
+            </div>
+          </div>
+          <button type="button" className="btn sm primary" onClick={() => go('flashcards')}>
+            Revisar agora <ArrowRight size={13} />
+          </button>
+        </div>
       )}
 
       <section className={`kpis${isInspectingDay || filterSubject ? ' filtered' : ''}`} aria-label="Resumo">

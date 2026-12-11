@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, ExternalLink, FileText, Globe, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, Sparkles, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { flashcardImageHtml } from '../lib/fsrs';
+import { startScreenSnip } from '../lib/snip';
 import { hostOf } from '../lib/util';
 import { useDelayedUnmount } from '../lib/motion';
 import { AppIcon, useMenu } from '../components/ui';
@@ -109,7 +112,25 @@ export default function Browser({ visible }: { visible: boolean }) {
         title: payload.title,
       });
     });
-    return () => { offOpen?.(); offKey?.(); offAskAi?.(); };
+    const offFlashcard = bridge.onWebFlashcard((payload) => {
+      const text = payload?.text?.trim() || '';
+      const imgHtml = payload?.imageDataUrl ? flashcardImageHtml(payload.imageDataUrl, 'Imagem') : '';
+      if (!text && !imgHtml) return;
+      const src = payload?.url ? { kind: 'web' as const, url: payload.url, title: payload.title || hostOf(payload.url) } : undefined;
+      openFlashcardModal({
+        front: imgHtml || text,
+        aiSourceText: text || undefined,
+        source: src,
+      });
+    });
+    const offSnip = bridge.onWebSnip((payload) => {
+      const src = payload?.url ? { kind: 'web' as const, url: payload.url, title: payload.title || hostOf(payload.url) } : undefined;
+      startScreenSnip({
+        hint: 'Arraste na página para recortar o print do flashcard',
+        source: src,
+      });
+    });
+    return () => { offOpen?.(); offKey?.(); offAskAi?.(); offFlashcard?.(); offSnip?.(); };
   }, []);
 
   useEffect(() => {
@@ -258,26 +279,78 @@ export default function Browser({ visible }: { visible: boolean }) {
     ]);
   };
 
-  // Na prévia no navegador (sem webview do Electron), botão direito sobre trecho selecionado abre "Perguntar à IA"
+  const activeWebSource = () =>
+    tab && tab.current !== NEW
+      ? { kind: 'web' as const, url: tab.current, title: tab.title || hostOf(tab.current) }
+      : undefined;
+
+  const createCardFromBrowser = async () => {
+    let selected = window.getSelection()?.toString().trim() || '';
+    if (!selected && bridge.native && el && typeof el.executeJavaScript === 'function') {
+      try {
+        const res = await el.executeJavaScript('window.getSelection ? window.getSelection().toString() : ""');
+        if (typeof res === 'string') selected = res.trim();
+      } catch {
+        // ignora se a página ainda está carregando
+      }
+    }
+    openFlashcardModal({
+      front: selected || undefined,
+      aiSourceText: selected || undefined,
+      source: activeWebSource(),
+    });
+  };
+
+  const snipCardFromBrowser = () => {
+    startScreenSnip({
+      hint: 'Arraste na página para recortar o print do flashcard',
+      source: activeWebSource(),
+    });
+  };
+
+  // Na prévia no navegador (sem webview do Electron), botão direito abre ações de IA, flashcard e recorte de print
   const handleStageContextMenu = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('.web-ai-widget')) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('.web-ai-widget') || target.closest('input, textarea, select')) return;
     const selected = window.getSelection()?.toString().trim() || '';
-    if (!selected) return;
     e.preventDefault();
     stageCtxMenu.open(e, [
+      ...(selected ? [
+        {
+          label: 'Perguntar à IA',
+          icon: <Sparkles />,
+          onClick: () => openAiWidget({
+            text: selected,
+            url: tab && tab.current !== NEW ? tab.current : undefined,
+            title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
+          }),
+        },
+        {
+          label: 'Criar flashcard',
+          icon: <Layers />,
+          onClick: () => openFlashcardModal({
+            front: selected,
+            aiSourceText: selected,
+            source: activeWebSource(),
+          }),
+        },
+        {
+          label: 'Copiar',
+          icon: <Copy />,
+          onClick: () => { navigator.clipboard?.writeText(selected).catch(() => {}); },
+        },
+        'sep' as const,
+      ] : [
+        {
+          label: 'Criar flashcard',
+          icon: <Layers />,
+          onClick: () => { void createCardFromBrowser(); },
+        },
+      ]),
       {
-        label: 'Perguntar à IA',
-        icon: <Sparkles />,
-        onClick: () => openAiWidget({
-          text: selected,
-          url: tab && tab.current !== NEW ? tab.current : undefined,
-          title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
-        }),
-      },
-      {
-        label: 'Copiar',
-        icon: <Copy />,
-        onClick: () => { navigator.clipboard?.writeText(selected).catch(() => {}); },
+        label: 'Recortar print para flashcard',
+        icon: <Crop />,
+        onClick: snipCardFromBrowser,
       },
     ]);
   };
@@ -426,6 +499,25 @@ export default function Browser({ visible }: { visible: boolean }) {
         >
           <Sparkles size={14} />
           <span>Perguntar à IA</span>
+        </button>
+        <button
+          className="web-pdf-btn"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { void createCardFromBrowser(); }}
+          title="Criar flashcard (com o texto selecionado ou em branco)"
+          aria-label="Criar flashcard"
+        >
+          <Layers size={14} />
+          <span>Card</span>
+        </button>
+        <button
+          className="web-pdf-btn"
+          onClick={snipCardFromBrowser}
+          title="Recortar print da página para criar um flashcard"
+          aria-label="Print para flashcard"
+        >
+          <Crop size={14} />
+          <span>Print</span>
         </button>
         <button
           className={`web-pdf-btn${webSummary ? ' on' : ''}`}
