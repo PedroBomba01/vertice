@@ -603,6 +603,86 @@ export function extractClozeIndices(text: string): number[] {
   return Array.from(set).sort((a, b) => a - b);
 }
 
+/**
+ * Remove a marcação de omissão de um índice específico (ex.: c4) mantendo o texto original intacto.
+ * Ex.: "A {{c1::soberania}} e a {{c4::cidadania::dica}}." (targetIndex=4)
+ *   -> "A {{c1::soberania}} e a cidadania."
+ */
+export function removeClozeIndexFromHtml(html: string, targetIndex: number): string {
+  if (!html) return '';
+  return html.replace(new RegExp(CLOZE_REGEX.source, 'gi'), (full, numStr, answer) => {
+    const idx = Number(numStr);
+    return idx === targetIndex ? answer : full;
+  });
+}
+
+/**
+ * Extrai os trechos em texto simples ocultados por um índice Cloze específico (ex.: c4).
+ */
+export function extractClozeTerms(html: string, targetIndex: number): string[] {
+  if (!html) return [];
+  const terms: string[] = [];
+  const re = new RegExp(CLOZE_REGEX.source, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    if (Number(m[1]) !== targetIndex) continue;
+    const text = stripHtmlToText(m[2]);
+    if (text) {
+      terms.push(text);
+    } else if (/<img\b/i.test(m[2])) {
+      terms.push('[imagem]');
+    }
+  }
+  return terms;
+}
+
+export function isSameClozeNote(a: Flashcard, b: Flashcard): boolean {
+  if (a.kind !== 'cloze' || b.kind !== 'cloze') return false;
+  if (a.noteId && b.noteId) return a.noteId === b.noteId;
+  if (a.noteId || b.noteId) return false;
+  return (
+    (a.subjectId || '') === (b.subjectId || '') &&
+    (a.header || '') === (b.header || '') &&
+    a.front === b.front
+  );
+}
+
+/**
+ * Remove apenas o cartão Cloze indicado (ex.: c4), desfazendo {{c4::...}} no texto
+ * dos cartões irmãos restantes para que permaneçam intactos sem ressuscitar o c4.
+ */
+export function removeClozeCardFromList(
+  cards: Flashcard[],
+  cardId: string,
+  now = Date.now(),
+): Flashcard[] {
+  const target = cards.find((c) => c.id === cardId);
+  if (!target) return cards;
+  if (target.kind !== 'cloze') {
+    return cards.filter((c) => c.id !== cardId);
+  }
+
+  const targetIdx = target.clozeIndex || 1;
+  const nextFront = removeClozeIndexFromHtml(target.front, targetIdx);
+
+  const out: Flashcard[] = [];
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (c.id === cardId) continue;
+    if (isSameClozeNote(c, target)) {
+      if ((c.clozeIndex || 1) === targetIdx) continue;
+      out.push({
+        ...c,
+        front: nextFront,
+        updatedAt: now,
+      });
+    } else {
+      out.push(c);
+    }
+  }
+  return out;
+}
+
 const ALLOWED_FLASHCARD_TAGS = [
   'b', 'strong', 'i', 'em', 'u', 'br', 'p', 'div', 'ul', 'ol', 'li',
   'code', 'span', 'sub', 'sup', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr', 'img',

@@ -8,7 +8,7 @@ import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
-import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
+import { openAiWidget } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { startScreenSnip } from '../lib/snip';
 import { googleSearchUrl, uid } from '../lib/util';
@@ -765,7 +765,6 @@ export function PdfReader({
 }) {
   const subjects = useStore((s) => s.data.subjects);
   const pdfJump = useStore((s) => s.pdfJump);
-  const aiOpen = useAiWidget((s) => !!s.request);
   const { openPdf, openWebPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
@@ -1281,14 +1280,28 @@ export function PdfReader({
     if (!text) {
       textCtxMenu.open(e, [
         {
-          label: 'Recortar print para flashcard',
-          icon: <Crop />,
-          onClick: snipCardFromPdf,
+          label: 'Perguntar à IA',
+          icon: <Sparkles />,
+          tone: 'fire',
+          onClick: () => {
+            openAiWidget({
+              text: '',
+              title: doc.name,
+              sourceLabel: `${doc.name} · p. ${page}`,
+            });
+          },
         },
         {
           label: 'Criar flashcard',
           icon: <Layers />,
+          tone: 'amber',
           onClick: createCardFromPdf,
+        },
+        {
+          label: 'Recortar print para flashcard',
+          icon: <Crop />,
+          tone: 'water',
+          onClick: snipCardFromPdf,
         },
       ]);
       return;
@@ -1299,14 +1312,17 @@ export function PdfReader({
       {
         label: 'Copiar',
         icon: <Copy />,
+        shortcut: 'Ctrl+C',
         onClick: () => {
           navigator.clipboard?.writeText(text).catch(() => {});
           notify('Texto copiado.');
         },
       },
+      'sep',
       {
         label: 'Perguntar à IA',
         icon: <Sparkles />,
+        tone: 'fire',
         onClick: () => {
           openAiWidget({
             text,
@@ -1318,6 +1334,7 @@ export function PdfReader({
       {
         label: 'Criar flashcard',
         icon: <Layers />,
+        tone: 'amber',
         onClick: () => {
           openFlashcardModal({
             front: text,
@@ -1331,8 +1348,10 @@ export function PdfReader({
       {
         label: 'Recortar print para flashcard',
         icon: <Crop />,
+        tone: 'water',
         onClick: snipCardFromPdf,
       },
+      'sep',
       {
         label: 'Pesquisar no Google',
         icon: <Search />,
@@ -1345,29 +1364,6 @@ export function PdfReader({
         },
       },
     ]);
-  };
-
-  const toggleAiWidget = () => {
-    const sel = window.getSelection();
-    const raw = sel && sel.rangeCount && stage.current?.contains(sel.anchorNode) ? sel.toString() : '';
-    const text = cleanPdfCopyText(raw);
-    if (text) {
-      openAiWidget({
-        text,
-        title: doc.name,
-        sourceLabel: `${doc.name} · p. ${page}`,
-      });
-      return;
-    }
-    if (aiOpen) {
-      closeAiWidget();
-      return;
-    }
-    openAiWidget({
-      text: '',
-      title: doc.name,
-      sourceLabel: `${doc.name} · p. ${page}`,
-    });
   };
 
   const setZoomSaved = useCallback((z: number | 'fit') => { setZoom(z); try { localStorage.setItem('vertice-pdf-zoom', String(z)); } catch {} }, []);
@@ -1529,39 +1525,6 @@ export function PdfReader({
         >
           <Bookmark size={13} />
           <span>Trechos{excerptsCount ? ` (${excerptsCount})` : ''}</span>
-        </button>
-
-        <button
-          className={`pdf-link-chip${aiOpen ? ' on' : ''}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={toggleAiWidget}
-          title={aiOpen ? 'Fechar Perguntar à IA' : 'Perguntar à IA sobre este PDF ou o trecho selecionado'}
-          aria-pressed={aiOpen}
-          aria-label="Perguntar à IA"
-        >
-          <Sparkles size={13} />
-          <span>{isSplit || inBrowser ? 'IA' : 'Perguntar à IA'}</span>
-        </button>
-
-        <button
-          className="pdf-link-chip"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={createCardFromPdf}
-          title="Criar flashcard com o texto selecionado ou sobre esta página do PDF"
-          aria-label="Criar flashcard"
-        >
-          <Layers size={13} />
-          <span>Card</span>
-        </button>
-
-        <button
-          className="pdf-link-chip"
-          onClick={snipCardFromPdf}
-          title="Recortar print do PDF para criar um flashcard"
-          aria-label="Print para flashcard"
-        >
-          <Crop size={13} />
-          <span>Print</span>
         </button>
 
         <div className="reader-right">

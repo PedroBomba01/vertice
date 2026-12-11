@@ -20,6 +20,7 @@ import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
 import CommandPalette from './components/CommandPalette';
 import { FlashcardDraftHost } from './components/FlashcardModal';
+import { NativeContextMenuHost } from './components/NativeContextMenuHost';
 import { SnipOverlayHost } from './components/SnipOverlay';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
@@ -198,6 +199,7 @@ export default function App() {
       <CommandPalette />
       <BrowserAiWidget />
       <FlashcardDraftHost />
+      <NativeContextMenuHost />
       <SnipOverlayHost />
       <ToastHost />
       <PlaylistHost />

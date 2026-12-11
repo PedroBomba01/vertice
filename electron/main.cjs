@@ -256,49 +256,94 @@ app.whenReady().then(() => {
   handleDownloads(ses);
 });
 
-// Menu do botão direito: copiar, colar e links, no app e nos sites
+// Menu do botão direito: envia os itens para o menu moderno do Vértice no renderer (sem popup cinza nativo do Windows)
+let ctxMenuSeq = 0;
+let activeCtxMenu = { id: 0, actions: new Map() };
+
+ipcMain.handle('ui:contextMenuAction', async (_e, payload) => {
+  const menuId = Number(payload && payload.menuId);
+  const actionId = String((payload && payload.actionId) || '');
+  if (!menuId || menuId !== activeCtxMenu.id) return false;
+  const fn = activeCtxMenu.actions.get(actionId);
+  if (typeof fn !== 'function') return false;
+  activeCtxMenu = { id: 0, actions: new Map() };
+  try {
+    await fn();
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 function attachContextMenu(contents) {
   contents.on('context-menu', (_e, p) => {
-    const items = [];
+    const entries = [];
+    const actions = new Map();
+    let actIdx = 0;
+    const pushItem = (spec, click) => {
+      const id = `a${++actIdx}`;
+      actions.set(id, click);
+      entries.push({
+        id,
+        label: spec.label,
+        icon: spec.icon || undefined,
+        tone: spec.tone || undefined,
+        shortcut: spec.shortcut || undefined,
+        disabled: spec.enabled === false ? true : undefined,
+      });
+    };
+    const pushSep = () => {
+      if (entries.length && entries[entries.length - 1] !== 'sep') entries.push('sep');
+    };
+
     const isWebview = contents.getType() === 'webview';
     const host = isWebview ? contents.hostWebContents : contents;
+    const isMac = process.platform === 'darwin';
+    const modKey = isMac ? '⌘' : 'Ctrl+';
+
     if (p.linkURL && /^https?:/i.test(p.linkURL)) {
-      if (isWebview) items.push({ label: 'Abrir link em nova aba', click: () => host && host.send('web:open', { url: p.linkURL, background: false }) });
-      items.push({ label: 'Abrir no navegador padrão', click: () => shell.openExternal(p.linkURL) });
-      items.push({ label: 'Copiar endereço do link', click: () => clipboard.writeText(p.linkURL) });
-      items.push({ type: 'separator' });
+      if (isWebview) {
+        pushItem(
+          { label: 'Abrir link em nova aba', icon: 'newTab', tone: 'fire' },
+          () => host && !host.isDestroyed() && host.send('web:open', { url: p.linkURL, background: false }),
+        );
+      }
+      pushItem({ label: 'Abrir no navegador padrão', icon: 'external' }, () => shell.openExternal(p.linkURL));
+      pushItem({ label: 'Copiar endereço do link', icon: 'link' }, () => clipboard.writeText(p.linkURL));
+      pushSep();
     }
+
     const selected = p.selectionText ? p.selectionText.trim() : '';
     const pageMeta = () => ({ url: contents.getURL(), title: contents.getTitle() });
-    const askAiItem = isWebview && selected
+    const askAiSpec = isWebview
       ? {
-          label: 'Perguntar à IA',
-          click: () => host && host.send('web:askAi', {
+          spec: { label: 'Perguntar à IA', icon: 'ai', tone: 'fire' },
+          click: () => host && !host.isDestroyed() && host.send('web:askAi', {
             text: selected.slice(0, 4000),
             ...pageMeta(),
           }),
         }
       : null;
-    const createFlashcardItem = isWebview && selected
+    const createFlashcardSpec = isWebview
       ? {
-          label: 'Criar flashcard',
-          click: () => host && host.send('web:flashcard', {
+          spec: { label: 'Criar flashcard', icon: 'flashcard', tone: 'amber' },
+          click: () => host && !host.isDestroyed() && host.send('web:flashcard', {
             text: selected.slice(0, 4000),
             ...pageMeta(),
           }),
         }
       : null;
-    const snipFlashcardItem = isWebview
+    const snipFlashcardSpec = isWebview
       ? {
-          label: 'Recortar print para flashcard',
-          click: () => host && host.send('web:snip', pageMeta()),
+          spec: { label: 'Recortar print para flashcard', icon: 'snip', tone: 'water' },
+          click: () => host && !host.isDestroyed() && host.send('web:snip', pageMeta()),
         }
       : null;
-    const imageFlashcardItem = isWebview && p.mediaType === 'image' && p.srcURL && /^(https?:|data:image\/)/i.test(p.srcURL)
+    const imageFlashcardSpec = isWebview && p.mediaType === 'image' && p.srcURL && /^(https?:|data:image\/)/i.test(p.srcURL)
       ? {
-          label: 'Criar flashcard com esta imagem',
+          spec: { label: 'Criar flashcard com esta imagem', icon: 'image', tone: 'amber' },
           click: async () => {
-            if (!host) return;
+            if (!host || host.isDestroyed()) return;
             try {
               let dataUrl = '';
               if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(p.srcURL)) {
@@ -328,37 +373,89 @@ function attachContextMenu(contents) {
       : null;
 
     if (p.isEditable) {
-      items.push({ label: 'Recortar', role: 'cut', enabled: p.editFlags.canCut });
-      items.push({ label: 'Copiar', role: 'copy', enabled: p.editFlags.canCopy });
-      items.push({ label: 'Colar', role: 'paste', enabled: p.editFlags.canPaste });
-      if (askAiItem || createFlashcardItem) {
-        items.push({ type: 'separator' });
-        if (askAiItem) items.push(askAiItem);
-        if (createFlashcardItem) items.push(createFlashcardItem);
+      pushItem({ label: 'Recortar', icon: 'cut', shortcut: `${modKey}X`, enabled: p.editFlags.canCut }, () => {
+        if (!contents.isDestroyed()) contents.cut();
+      });
+      pushItem({ label: 'Copiar', icon: 'copy', shortcut: `${modKey}C`, enabled: p.editFlags.canCopy }, () => {
+        if (selected) clipboard.writeText(p.selectionText);
+        else if (!contents.isDestroyed()) contents.copy();
+      });
+      pushItem({ label: 'Colar', icon: 'paste', shortcut: `${modKey}V`, enabled: p.editFlags.canPaste }, () => {
+        if (!contents.isDestroyed()) contents.paste();
+      });
+      if (askAiSpec || createFlashcardSpec || snipFlashcardSpec) {
+        pushSep();
+        if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+        if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
+        if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
       }
-      items.push({ type: 'separator' });
-      items.push({ label: 'Selecionar tudo', role: 'selectAll' });
+      pushSep();
+      pushItem({ label: 'Selecionar tudo', icon: 'selectAll', shortcut: `${modKey}A` }, () => {
+        if (!contents.isDestroyed()) contents.selectAll();
+      });
     } else if (selected) {
-      items.push({ label: 'Copiar', role: 'copy' });
-      if (askAiItem) items.push(askAiItem);
-      if (createFlashcardItem) items.push(createFlashcardItem);
-      if (snipFlashcardItem) items.push(snipFlashcardItem);
-      if (isWebview) items.push({ label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, click: () => host && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }) });
-    } else if (imageFlashcardItem) {
-      items.push(imageFlashcardItem);
-      if (snipFlashcardItem) items.push(snipFlashcardItem);
-    }
-    if (isWebview && !items.length) {
-      if (snipFlashcardItem) {
-        items.push(snipFlashcardItem);
-        items.push({ type: 'separator' });
+      pushItem({ label: 'Copiar', icon: 'copy', shortcut: `${modKey}C` }, () => {
+        clipboard.writeText(p.selectionText);
+      });
+      if (askAiSpec || createFlashcardSpec || snipFlashcardSpec) pushSep();
+      if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
+      if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
+      if (isWebview) {
+        pushSep();
+        pushItem(
+          { label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, icon: 'search' },
+          () => host && !host.isDestroyed() && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }),
+        );
       }
-      items.push({ label: 'Voltar', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() });
-      items.push({ label: 'Avançar', enabled: contents.navigationHistory.canGoForward(), click: () => contents.navigationHistory.goForward() });
-      items.push({ label: 'Recarregar', click: () => contents.reload() });
+    } else if (imageFlashcardSpec) {
+      if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      pushItem(imageFlashcardSpec.spec, imageFlashcardSpec.click);
+      if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
+    } else if (isWebview) {
+      if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
+      if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
+      if (!p.linkURL) {
+        pushSep();
+        pushItem(
+          { label: 'Voltar', icon: 'back', enabled: contents.navigationHistory.canGoBack() },
+          () => !contents.isDestroyed() && contents.navigationHistory.goBack(),
+        );
+        pushItem(
+          { label: 'Avançar', icon: 'forward', enabled: contents.navigationHistory.canGoForward() },
+          () => !contents.isDestroyed() && contents.navigationHistory.goForward(),
+        );
+        pushItem(
+          { label: 'Recarregar', icon: 'reload', shortcut: `${modKey}R` },
+          () => !contents.isDestroyed() && contents.reload(),
+        );
+      }
     }
-    while (items.length && items[items.length - 1].type === 'separator') items.pop();
-    if (items.length) Menu.buildFromTemplate(items).popup();
+
+    while (entries.length && entries[entries.length - 1] === 'sep') entries.pop();
+    if (!entries.length) return;
+
+    const hostWin = host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null;
+    if (hostWin && !hostWin.isDestroyed()) {
+      const menuId = ++ctxMenuSeq;
+      activeCtxMenu = { id: menuId, actions };
+      const cursor = screen.getCursorScreenPoint();
+      const bounds = hostWin.getContentBounds();
+      const zf = (typeof host.getZoomFactor === 'function' ? host.getZoomFactor() : 1) || 1;
+      const x = Math.round((cursor.x - bounds.x) / zf);
+      const y = Math.round((cursor.y - bounds.y) / zf);
+      host.send('ui:contextMenu', { menuId, x, y, items: entries });
+      return;
+    }
+
+    // Fallback de segurança caso a janela host não esteja disponível
+    const fallbackTemplate = entries.map((entry) =>
+      entry === 'sep'
+        ? { type: 'separator' }
+        : { label: entry.label, enabled: !entry.disabled, click: () => { const fn = actions.get(entry.id); if (fn) fn(); } },
+    );
+    Menu.buildFromTemplate(fallbackTemplate).popup();
   });
 }
 
@@ -1582,17 +1679,14 @@ ipcMain.handle('news:pci', async (_e, region) => {
 
 /* ---------- Atualização automática (GitHub Releases) ---------- */
 const { spawn } = require('child_process');
+const { fetchLatestRelease, newer } = require('./updater.cjs');
 const UPDATE_REPO = process.env.VERTICE_UPDATE_REPO || (() => { try { return require('../package.json').vertice.updateRepo; } catch { return ''; } })();
 const UPDATE_API = process.env.VERTICE_UPDATE_API || 'https://api.github.com';
+const RELEASE_PAGE_URL = /^[\w.-]+\/[\w.-]+$/.test(UPDATE_REPO) ? `https://github.com/${UPDATE_REPO}/releases/latest` : '';
 const updatesEnabled = () => (!!process.env.VERTICE_UPDATE_API || app.isPackaged) && (process.platform === 'win32' || !!process.env.VERTICE_UPDATE_API) && /^[\w.-]+\/[\w.-]+$/.test(UPDATE_REPO) && !UPDATE_REPO.startsWith('OWNER/');
 let update = { state: 'idle', version: null, notes: '', progress: 0, file: null, error: null, checkedAt: 0 };
 const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return app.getVersion(); } })();
-const sendUpdate = () => BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.webContents.send('update:state', { ...update, current: APP_VERSION }); });
-const newer = (a, b) => {
-  const pa = String(a).replace(/^v/, '').split('.').map(Number), pb = String(b).replace(/^v/, '').split('.').map(Number);
-  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) > (pb[i] || 0)) return true; if ((pa[i] || 0) < (pb[i] || 0)) return false; }
-  return false;
-};
+const sendUpdate = () => BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.webContents.send('update:state', { ...update, current: APP_VERSION, releaseUrl: RELEASE_PAGE_URL }); });
 
 async function checkForUpdate(manual) {
   if (!updatesEnabled()) { if (manual) { update = { ...update, state: 'disabled' }; sendUpdate(); } return; }
@@ -1601,18 +1695,24 @@ async function checkForUpdate(manual) {
   let tmp = '';
   let out = null;
   try {
-    const res = await net.fetch(`${UPDATE_API}/repos/${UPDATE_REPO}/releases/latest`, { headers: { 'User-Agent': 'Vertice-App', Accept: 'application/vnd.github+json' } });
-    if (!res.ok) throw new Error(res.status === 404 ? 'Nenhuma versão publicada ainda.' : 'GitHub respondeu ' + res.status);
-    const rel = await res.json();
+    const rel = await fetchLatestRelease({
+      fetchImpl: (...args) => net.fetch(...args),
+      repo: UPDATE_REPO,
+      appVersion: APP_VERSION,
+      apiBase: UPDATE_API,
+      customApi: !!process.env.VERTICE_UPDATE_API,
+    });
     update.checkedAt = Date.now();
-    const asset = (rel.assets || []).find((a) => /^Vertice-Setup-.*\.exe$/i.test(a.name));
-    if (!newer(rel.tag_name, APP_VERSION) || !asset) { update = { ...update, state: 'latest' }; sendUpdate(); return; }
-    update = { ...update, state: 'downloading', version: String(rel.tag_name).replace(/^v/, ''), notes: String(rel.body || '').slice(0, 2000), progress: 0 };
+    const asset = rel.asset;
+    if (!newer(rel.tag || rel.version, APP_VERSION) || !asset || !asset.url) { update = { ...update, state: 'latest' }; sendUpdate(); return; }
+    update = { ...update, state: 'downloading', version: rel.version || String(rel.tag || '').replace(/^v/i, ''), notes: String(rel.notes || '').slice(0, 2000), progress: 0 };
     sendUpdate();
     const target = path.join(app.getPath('temp'), path.basename(asset.name));
-    if (fs.existsSync(target) && fs.statSync(target).size === asset.size) { update = { ...update, state: 'ready', file: target, progress: 1 }; sendUpdate(); return; }
-    const dl = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'Vertice-App' } });
+    if (asset.size > 0 && fs.existsSync(target) && fs.statSync(target).size === asset.size) { update = { ...update, state: 'ready', file: target, progress: 1 }; sendUpdate(); return; }
+    const dl = await net.fetch(asset.url, { headers: { 'User-Agent': `Vertice-App/${APP_VERSION}` }, redirect: 'follow' });
     if (!dl.ok || !dl.body) throw new Error('Falha ao baixar a atualização.');
+    const headerSize = Number((dl.headers && dl.headers.get && dl.headers.get('content-length')) || 0);
+    const totalSize = asset.size || (Number.isFinite(headerSize) && headerSize > 0 ? headerSize : 0);
     tmp = target + '.part';
     out = fs.createWriteStream(tmp);
     const reader = dl.body.getReader();
@@ -1622,11 +1722,11 @@ async function checkForUpdate(manual) {
       if (done) break;
       got += value.length;
       if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
-      if (Date.now() - lastSent > 400) { lastSent = Date.now(); update.progress = asset.size ? got / asset.size : 0; sendUpdate(); }
+      if (Date.now() - lastSent > 400) { lastSent = Date.now(); update.progress = totalSize ? Math.min(1, got / totalSize) : 0; sendUpdate(); }
     }
     await new Promise((r) => out.end(r));
     out = null;
-    if (asset.size && fs.statSync(tmp).size !== asset.size) { fs.unlinkSync(tmp); throw new Error('Download incompleto. Tentaremos de novo mais tarde.'); }
+    if (totalSize && fs.statSync(tmp).size !== totalSize) { fs.unlinkSync(tmp); throw new Error('Download incompleto. Tentaremos de novo mais tarde.'); }
     fs.renameSync(tmp, target);
     tmp = '';
     update = { ...update, state: 'ready', file: target, progress: 1 };
@@ -1640,7 +1740,7 @@ async function checkForUpdate(manual) {
 }
 
 ipcMain.handle('update:check', async () => { await checkForUpdate(true); return true; });
-ipcMain.handle('update:get', async () => ({ ...update, current: APP_VERSION, enabled: updatesEnabled() }));
+ipcMain.handle('update:get', async () => ({ ...update, current: APP_VERSION, enabled: updatesEnabled(), releaseUrl: RELEASE_PAGE_URL }));
 ipcMain.handle('update:install', async () => {
   if (update.state !== 'ready' || !update.file || !fs.existsSync(update.file)) return false;
   // instala em silêncio e reabre o Vértice ao terminar

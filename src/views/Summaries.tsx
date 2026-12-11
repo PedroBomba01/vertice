@@ -41,7 +41,7 @@ import {
 import { useStore } from '../lib/store';
 import { bridge, type SummaryAssetFile, type SummaryImportResult } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
-import { closeAiWidget, openAiWidget, useAiWidget } from '../lib/aiWidget';
+import { openAiWidget } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { flashcardImageHtml } from '../lib/fsrs';
 import { imageElementToDataUrl, startScreenSnip } from '../lib/snip';
@@ -808,7 +808,6 @@ export function SummaryReader({
   onCloseSplit?: () => void;
 }) {
   const summaryJump = useStore((s) => s.summaryJump);
-  const aiOpen = useAiWidget((s) => !!s.request);
   const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, openSummaries, notify } = useStore.getState();
 
   const [assets, setAssets] = useState<Record<string, string>>({});
@@ -1266,10 +1265,13 @@ export function SummaryReader({
             navigator.clipboard?.writeText(selectedText).catch(() => {});
             notify('Trecho copiado.');
           },
+          shortcut: 'Ctrl+C',
         },
+        'sep',
         {
           label: 'Perguntar à IA',
           icon: <Sparkles />,
+          tone: 'fire',
           onClick: () => {
             openAiWidget({
               text: selectedText,
@@ -1281,6 +1283,7 @@ export function SummaryReader({
         {
           label: 'Criar flashcard',
           icon: <Layers />,
+          tone: 'amber',
           onClick: () => {
             openFlashcardModal({
               front: selectedText,
@@ -1294,8 +1297,10 @@ export function SummaryReader({
         {
           label: 'Recortar print para flashcard',
           icon: <Crop />,
+          tone: 'water',
           onClick: snipCardFromSummary,
         },
+        'sep',
         {
           label: 'Pesquisar no Google',
           icon: <Search />,
@@ -1316,14 +1321,17 @@ export function SummaryReader({
           {
             label: 'Copiar',
             icon: <Copy />,
+            shortcut: 'Ctrl+C',
             onClick: () => {
               navigator.clipboard?.writeText(hl.text).catch(() => {});
               notify('Marcação copiada.');
             },
           },
+          'sep',
           {
             label: 'Perguntar à IA',
             icon: <Sparkles />,
+            tone: 'fire',
             onClick: () => {
               openAiWidget({
                 text: hl.text,
@@ -1335,6 +1343,7 @@ export function SummaryReader({
           {
             label: 'Criar flashcard',
             icon: <Layers />,
+            tone: 'amber',
             onClick: () => {
               openFlashcardModal({
                 front: hl.text,
@@ -1375,10 +1384,23 @@ export function SummaryReader({
         onClick: () => handleEraseHighlight(markId),
       });
     } else {
+      items.push({
+        label: 'Perguntar à IA',
+        icon: <Sparkles />,
+        tone: 'fire',
+        onClick: () => {
+          openAiWidget({
+            text: '',
+            title: summary.title,
+            sourceLabel: summary.title,
+          });
+        },
+      });
       if (imgEl) {
         items.push({
           label: 'Criar flashcard com esta imagem',
           icon: <ImagePlus />,
+          tone: 'amber',
           onClick: () => {
             const dataUrl = imageElementToDataUrl(imgEl);
             if (!dataUrl) {
@@ -1397,33 +1419,21 @@ export function SummaryReader({
       }
       items.push(
         {
-          label: 'Recortar print para flashcard',
-          icon: <Crop />,
-          onClick: snipCardFromSummary,
-        },
-        {
           label: 'Criar flashcard',
           icon: <Layers />,
+          tone: 'amber',
           onClick: createCardFromSummary,
+        },
+        {
+          label: 'Recortar print para flashcard',
+          icon: <Crop />,
+          tone: 'water',
+          onClick: snipCardFromSummary,
         },
       );
     }
 
     ctxMenu.open(e, items);
-  };
-
-  const toggleAiWidget = () => {
-    const sel = window.getSelection();
-    const text = sel && sel.rangeCount && articleRef.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
-    if (text) {
-      openAiWidget({ text, title: summary.title, sourceLabel: summary.title });
-      return;
-    }
-    if (aiOpen) {
-      closeAiWidget();
-      return;
-    }
-    openAiWidget({ text: '', title: summary.title, sourceLabel: summary.title });
   };
 
   if (editing) {
@@ -1738,32 +1748,6 @@ export function SummaryReader({
           <div className="sum-browser-right">
             <button
               className="icon-btn sm"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={createCardFromSummary}
-              title="Criar flashcard com o trecho selecionado ou sobre este resumo"
-              aria-label="Criar flashcard"
-            >
-              <Layers />
-            </button>
-            <button
-              className="icon-btn sm"
-              onClick={snipCardFromSummary}
-              title="Recortar print do resumo para flashcard"
-              aria-label="Print para flashcard"
-            >
-              <Crop />
-            </button>
-            <button
-              className={`icon-btn sm${aiOpen ? ' on' : ''}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={toggleAiWidget}
-              title={aiOpen ? 'Fechar Perguntar à IA' : 'Perguntar à IA sobre este resumo ou o trecho selecionado'}
-              aria-label="Perguntar à IA"
-            >
-              <Sparkles />
-            </button>
-            <button
-              className="icon-btn sm"
               onClick={toggleStatus}
               title={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
               aria-label={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
@@ -1821,32 +1805,6 @@ export function SummaryReader({
         </div>
 
         <div className="sum-reader-actions">
-          <button
-            className="btn"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={createCardFromSummary}
-            title="Criar flashcard com o texto selecionado ou sobre este resumo"
-          >
-            <Layers />Card
-          </button>
-
-          <button
-            className="btn"
-            onClick={snipCardFromSummary}
-            title="Recortar print do resumo para criar um flashcard"
-          >
-            <Crop />Print
-          </button>
-
-          <button
-            className={`btn${aiOpen ? ' primary' : ''}`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={toggleAiWidget}
-            title={aiOpen ? 'Fechar Perguntar à IA' : 'Perguntar à IA sobre este resumo ou o trecho selecionado'}
-          >
-            <Sparkles />Perguntar à IA
-          </button>
-
           <button
             className="btn"
             onClick={() => { openWebSummary(summary.id); go('web'); }}

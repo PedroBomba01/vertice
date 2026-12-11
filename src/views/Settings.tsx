@@ -262,6 +262,7 @@ function FormatColorPicker({
 
 function UpdatesSection() {
   const u = useUpdate((x) => x.s);
+  const releaseUrl = u?.releaseUrl || 'https://github.com/PedroBomba01/vertice/releases/latest';
   return (
     <section className="set-group">
       <h2 className="sec">Atualizações</h2>
@@ -269,6 +270,9 @@ function UpdatesSection() {
       <div className="set-row">
         <div><div className="t">Versão {u?.current || ''}</div><div className="d">{updateText(u)}</div></div>
         <div className="c">
+          {u?.state === 'error' && (
+            <button className="btn ghost" onClick={() => bridge.external(releaseUrl)}>Baixar no GitHub</button>
+          )}
           {u?.state === 'ready'
             ? <button className="btn primary" onClick={() => bridge.updateInstall()}>Reiniciar e atualizar</button>
             : <button className="btn" disabled={!bridge.native || u?.state === 'checking' || u?.state === 'downloading'} onClick={() => bridge.updateCheck()}>Procurar atualizações</button>}

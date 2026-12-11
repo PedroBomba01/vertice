@@ -178,7 +178,18 @@ export function Collapse({
 }
 
 let menuSeq = 0;
-export type MenuItem = { label: string; icon?: ReactNode; onClick: () => void; danger?: boolean } | 'sep';
+export type MenuTone = 'fire' | 'amber' | 'water' | 'go';
+export type MenuItem =
+  | {
+      label: string;
+      icon?: ReactNode;
+      onClick: () => void;
+      danger?: boolean;
+      tone?: MenuTone;
+      shortcut?: string;
+      disabled?: boolean;
+    }
+  | 'sep';
 export function useMenu() {
   const [menu, setMenu] = useState<{ id: number; x: number; y: number; items: MenuItem[]; closing?: boolean } | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -208,7 +219,7 @@ export function useMenu() {
   };
 
   const node = menu ? <Menu key={menu.id} x={menu.x} y={menu.y} items={menu.items} closing={menu.closing} onClose={close} /> : null;
-  return { open, node };
+  return { open, close, node };
 }
 function Menu({ x, y, items, closing, onClose }: { x: number; y: number; items: MenuItem[]; closing?: boolean; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -240,20 +251,51 @@ function Menu({ x, y, items, closing, onClose }: { x: number; y: number; items: 
     };
   }, []);
   return createPortal(
-    <div
-      className={`menu${pos.ready ? ' ready' : ''}${closing ? ' closing' : ''}`}
-      ref={ref}
-      style={{ left: pos.left, top: pos.top, visibility: pos.ready ? 'visible' : 'hidden' }}
-      role="menu"
-    >
-      {items.map((it, i) =>
-        it === 'sep' ? <hr key={i} /> : (
-          <button key={i} role="menuitem" title={it.label} className={it.danger ? 'danger' : ''} onClick={() => { onClose(); it.onClick(); }}>
-            {it.icon}<span className="menu-lbl">{it.label}</span>
-          </button>
-        ),
+    <>
+      {!closing && (
+        <div
+          className="menu-backdrop"
+          aria-hidden="true"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onClose();
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onClose();
+          }}
+        />
       )}
-    </div>,
+      <div
+        className={`menu${pos.ready ? ' ready' : ''}${closing ? ' closing' : ''}`}
+        ref={ref}
+        style={{ left: pos.left, top: pos.top, visibility: pos.ready ? 'visible' : 'hidden' }}
+        role="menu"
+      >
+        {items.map((it, i) =>
+          it === 'sep' ? <hr key={i} /> : (
+            <button
+              key={i}
+              type="button"
+              role="menuitem"
+              title={it.label}
+              disabled={it.disabled}
+              className={`${it.danger ? 'danger' : ''}${it.tone ? ` tone-${it.tone}` : ''}`.trim()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (it.disabled) return;
+                onClose();
+                it.onClick();
+              }}
+            >
+              {it.icon && <span className="menu-ico" aria-hidden="true">{it.icon}</span>}
+              <span className="menu-lbl">{it.label}</span>
+              {it.shortcut && <span className="menu-kbd">{it.shortcut}</span>}
+            </button>
+          ),
+        )}
+      </div>
+    </>,
     document.body,
   );
 }

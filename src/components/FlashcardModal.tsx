@@ -1,20 +1,40 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { ArrowUpDown, Check, Copy, Crop, Download, Eraser, ImagePlus, Layers, Sparkles, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  ArrowUpDown,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Crop,
+  Download,
+  GripHorizontal,
+  ImagePlus,
+  Layers,
+  Maximize2,
+  Minimize2,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge, type AiGeneratedFlashcard } from '../lib/bridge';
-import { useFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
+import { useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
+import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
 import type { Flashcard, FlashcardKind } from '../lib/types';
 import {
   extractClozeIndices,
+  extractClozeTerms,
   flashcardColorVars,
   flashcardImageHtml,
   hasFlashcardContent,
+  removeClozeIndexFromHtml,
   renderClozeHtml,
   resolveFlashcardSettings,
   sanitizeFlashcardHtml,
   stripHtmlToText,
 } from '../lib/fsrs';
+import { ask } from '../lib/confirm';
 import {
   buildAnkiSemanticCss,
   exportFlashcardsToAnkiTxt,
@@ -101,7 +121,7 @@ function RichTextField({
     sync();
   };
 
-  const applyCmd = (cmd: 'bold' | 'italic' | 'underline' | 'removeFormat') => {
+  const applyCmd = (cmd: 'bold' | 'italic' | 'underline') => {
     const el = ref.current;
     if (!el) return;
     el.focus();
@@ -165,49 +185,16 @@ function RichTextField({
     <div className="fc-field-wrap">
       <div className="fc-field-head">
         <label>{label}</label>
-        <div className="fc-fmt-bar" role="toolbar" aria-label={`Formatação de ${label}`}>
-          <button
-            type="button"
-            className="fc-fmt-btn bold"
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('bold'); }}
-            title="Negrito (Ctrl+B)"
-          >
-            B
-          </button>
-          <button
-            type="button"
-            className="fc-fmt-btn italic"
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('italic'); }}
-            title="Itálico (Ctrl+I)"
-          >
-            I
-          </button>
-          <button
-            type="button"
-            className="fc-fmt-btn underline"
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('underline'); }}
-            title="Sublinhado (Ctrl+U)"
-          >
-            U
-          </button>
-          {allowCloze && (
-            <button
-              type="button"
-              className="fc-fmt-btn cloze"
-              onMouseDown={(e) => { e.preventDefault(); wrapCloze(e.altKey); }}
-              title="Criar omissão Cloze com o texto selecionado (Ctrl+Shift+C)"
-            >
-              […] Cloze
-            </button>
-          )}
+        <div className="fc-fmt-bar" role="toolbar" aria-label={`Ações de ${label}`}>
           {onRequestSnip && (
             <button
               type="button"
               className="fc-fmt-btn"
               onMouseDown={(e) => { e.preventDefault(); onRequestSnip(); }}
               title="Tirar print de uma área da tela e inserir neste campo"
+              aria-label="Tirar print da tela"
             >
-              <Crop size={12} />Print
+              <Crop size={12} />
             </button>
           )}
           <button
@@ -215,6 +202,7 @@ function RichTextField({
             className="fc-fmt-btn"
             onMouseDown={(e) => { e.preventDefault(); fileInputRef.current?.click(); }}
             title="Inserir imagem do computador (ou cole com Ctrl+V)"
+            aria-label="Inserir imagem"
           >
             <ImagePlus size={12} />
           </button>
@@ -231,14 +219,6 @@ function RichTextField({
               if (dataUrl) insertImageDataUrl(dataUrl);
             }}
           />
-          <button
-            type="button"
-            className="fc-fmt-btn"
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('removeFormat'); }}
-            title="Limpar formatação"
-          >
-            <Eraser size={12} />
-          </button>
         </div>
       </div>
       <div
@@ -277,14 +257,92 @@ function RichTextField({
 }
 
 // =============================================================================
-// Modal de Criação / Edição + Geração assistida por IA
+// Widget Flutuante de Criação / Edição + Geração assistida por IA
+// (móvel, redimensionável, minimizável e utilizável sobre qualquer aba)
 // =============================================================================
+
+type FcResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+interface FcWidgetRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const FC_WIDGET_STORAGE_KEY = 'vertice-fc-widget-rect-v1';
+const FC_MIN_W = 360;
+const FC_MIN_H = 320;
+const FC_DEFAULT_W = 500;
+const FC_DEFAULT_H = 620;
+const FC_PAD = 12;
+const FC_MIN_TOP = 42;
+const FC_COLLAPSED_H = 44;
+
+const FC_CURSOR_BY_DIR: Record<FcResizeDir, string> = {
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+};
+
+function clampFcRect(r: FcWidgetRect, collapsed = false): FcWidgetRect {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const maxW = Math.max(FC_MIN_W, vw - FC_PAD * 2);
+  const maxH = Math.max(FC_MIN_H, vh - FC_MIN_TOP - FC_PAD);
+  const w = Math.max(Math.min(FC_MIN_W, maxW), Math.min(r.w, maxW));
+  const h = Math.max(Math.min(FC_MIN_H, maxH), Math.min(r.h, maxH));
+  const effH = collapsed ? FC_COLLAPSED_H : h;
+  const maxX = Math.max(FC_PAD, vw - w - FC_PAD);
+  const maxY = Math.max(FC_MIN_TOP, vh - effH - FC_PAD);
+  const x = Math.max(FC_PAD, Math.min(r.x, maxX));
+  const y = Math.max(FC_MIN_TOP, Math.min(r.y, maxY));
+  return { x, y, w, h };
+}
+
+function loadFcWidgetRect(): FcWidgetRect {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const fallback = { x: vw - FC_DEFAULT_W - 24, y: 56, w: FC_DEFAULT_W, h: FC_DEFAULT_H };
+  try {
+    const raw = localStorage.getItem(FC_WIDGET_STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (
+        typeof p?.w === 'number' && typeof p?.h === 'number'
+        && Number.isFinite(p.w) && Number.isFinite(p.h)
+      ) {
+        const x = typeof p.x === 'number' && Number.isFinite(p.x) ? p.x : vw - p.w - 24;
+        const y = typeof p.y === 'number' && Number.isFinite(p.y) ? p.y : 56;
+        return clampFcRect({ x, y, w: p.w, h: p.h });
+      }
+    }
+  } catch {}
+  return clampFcRect(fallback);
+}
+
+function saveFcWidgetRect(r: FcWidgetRect) {
+  try {
+    localStorage.setItem(
+      FC_WIDGET_STORAGE_KEY,
+      JSON.stringify({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }),
+    );
+  } catch {}
+}
 
 export function FlashcardEditorModal({
   draft,
+  closing = false,
+  focusSeq = 0,
   onClose,
 }: {
-  draft: FlashcardDraft;
+  draft: FlashcardDraft | ActiveFlashcardDraft;
+  closing?: boolean;
+  focusSeq?: number;
   onClose: () => void;
 }) {
   const subjects = useStore((s) => s.data.subjects);
@@ -292,6 +350,7 @@ export function FlashcardEditorModal({
   const fcSettings = resolveFlashcardSettings(useStore((s) => s.data.settings.flashcards));
   const { addFlashcard, addFlashcardsBatch, updateFlashcard, notify } = useStore.getState();
 
+  const draftId = 'id' in draft ? draft.id : 0;
   const editing = draft.editCard;
   const [kind, setKind] = useState<FlashcardKind>(editing?.kind ?? draft.kind ?? 'basic');
   const [front, setFront] = useState(editing?.front ?? draft.front ?? '');
@@ -304,6 +363,20 @@ export function FlashcardEditorModal({
   const [formKey, setFormKey] = useState(0);
   const [snipHidden, setSnipHidden] = useState(false);
 
+  // Estado do widget flutuante (posição, tamanho, expandir e minimizar)
+  const [rect, setRect] = useState<FcWidgetRect>(() => loadFcWidgetRect());
+  const [expanded, setExpanded] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [boundsAnim, setBoundsAnim] = useState(false);
+  const [interaction, setInteraction] = useState<{ kind: 'drag' | 'resize'; cursor: string } | null>(null);
+
+  const widgetRef = useRef<HTMLDivElement>(null);
+  const rectRef = useRef<FcWidgetRect>(rect);
+  const prevRectRef = useRef<FcWidgetRect | null>(null);
+  const boundsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDraftIdRef = useRef<number>(draftId);
+  rectRef.current = rect;
+
   // Assistente de geração com IA
   const [aiOpen, setAiOpen] = useState(Boolean(!editing && draft.aiSourceText));
   const [aiText, setAiText] = useState(draft.aiSourceText || '');
@@ -313,9 +386,81 @@ export function FlashcardEditorModal({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiSuggestions, setAiSuggestions] = useState<(AiGeneratedFlashcard & { selected: boolean })[]>([]);
 
+  // Quando um novo rascunho/edição chega com o widget já aberto, atualiza os campos
+  useEffect(() => {
+    if (draftId === lastDraftIdRef.current) return;
+    lastDraftIdRef.current = draftId;
+    const nextEdit = draft.editCard;
+    setKind(nextEdit?.kind ?? draft.kind ?? 'basic');
+    setFront(nextEdit?.front ?? draft.front ?? '');
+    setBack(nextEdit?.back ?? draft.back ?? '');
+    setExtra(nextEdit?.extra ?? draft.extra ?? '');
+    setSubjectId(nextEdit?.subjectId ?? draft.subjectId ?? '');
+    setTopicId(nextEdit?.topicId ?? draft.topicId ?? '');
+    setTagsText((nextEdit?.tags ?? draft.tags ?? []).join(', '));
+    setAiOpen(Boolean(!nextEdit && draft.aiSourceText));
+    setAiText(draft.aiSourceText || '');
+    setAiError(null);
+    setAiSuggestions([]);
+    setMinimized(false);
+    setFormKey((k) => k + 1);
+  }, [draftId, draft]);
+
+  // Ao chamar openFlashcardModal() novamente com o widget minimizado, restaura
+  useEffect(() => {
+    if (focusSeq > 0) setMinimized(false);
+  }, [focusSeq]);
+
+  // Mantém o widget sempre dentro da janela quando ela mudar de tamanho
+  useEffect(() => {
+    const onResize = () => setRect((cur) => clampFcRect(cur, minimized));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [minimized]);
+
+  useEffect(() => () => {
+    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current);
+  }, []);
+
+  // Evita conflito com regiões arrastáveis da janela do Electron durante drag/resize
+  useEffect(() => {
+    const active = Boolean(interaction);
+    document.documentElement.classList.toggle('tasks-dragging', active);
+    return () => {
+      document.documentElement.classList.remove('tasks-dragging');
+    };
+  }, [interaction]);
+
   const selectedSubject = useMemo(() => subjects.find((s) => s.id === subjectId), [subjects, subjectId]);
   const colorVars = useMemo(() => flashcardColorVars(fcSettings, theme) as CSSProperties, [fcSettings, theme]);
   const clozeIndices = useMemo(() => (kind === 'cloze' ? extractClozeIndices(front) : []), [kind, front]);
+  const confirmedRemovedClozesRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    confirmedRemovedClozesRef.current = new Set();
+  }, [draftId, editing?.clozeIndex]);
+
+  const stripClozeIndex = async (idx: number) => {
+    const terms = extractClozeTerms(front, idx);
+    const snippet = terms.length
+      ? ` (“${terms.join(' · ').slice(0, 64)}${terms.join(' · ').length > 64 ? '…' : ''}”)`
+      : '';
+    const remaining = clozeIndices.filter((n) => n !== idx).length;
+    const text = remaining > 0
+      ? editing
+        ? `O cartão c${idx}${snippet} será excluído ao salvar, mantendo o texto normal e ${remaining === 1 ? 'a outra omissão' : `as outras ${remaining} omissões`}.`
+        : `A omissão c${idx}${snippet} será retirada, mantendo o texto normal e ${remaining === 1 ? 'a outra omissão' : `as outras ${remaining} omissões`}.`
+      : `A omissão c${idx}${snippet} será retirada e o texto continuará normal.`;
+
+    const ok = await ask(`Excluir apenas a omissão c${idx}?`, {
+      text,
+      action: `Excluir c${idx}`,
+      danger: true,
+    });
+    if (!ok) return;
+    confirmedRemovedClozesRef.current.add(idx);
+    setFront((prev) => removeClozeIndexFromHtml(prev, idx));
+  };
 
   const parsedTags = () =>
     tagsText
@@ -351,13 +496,170 @@ export function FlashcardEditorModal({
 
   if (snipHidden) return null;
 
-  const handleSave = (closeModal: () => void) => {
+  const currentRect = (): FcWidgetRect => {
+    if (rectRef.current) return rectRef.current;
+    const box = widgetRef.current;
+    if (box) {
+      const br = box.getBoundingClientRect();
+      return { x: br.left, y: br.top, w: br.width, h: br.height };
+    }
+    return loadFcWidgetRect();
+  };
+
+  const startDrag = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const init = currentRect();
+    let latest = init;
+    setInteraction({ kind: 'drag', cursor: 'grabbing' });
+
+    const onMove = (ev: MouseEvent) => {
+      latest = clampFcRect(
+        {
+          ...init,
+          x: init.x + (ev.clientX - startX),
+          y: init.y + (ev.clientY - startY),
+        },
+        minimized,
+      );
+      setRect(latest);
+    };
+    const onUp = () => {
+      setInteraction(null);
+      saveFcWidgetRect(latest);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const startResize = (dir: FcResizeDir, e: ReactMouseEvent) => {
+    if (e.button !== 0 || minimized) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const init = currentRect();
+    let latest = init;
+    setExpanded(false);
+    setInteraction({ kind: 'resize', cursor: FC_CURSOR_BY_DIR[dir] });
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let { x, y, w, h } = init;
+
+      if (dir.includes('e')) {
+        w = Math.max(FC_MIN_W, Math.min(vw - x - FC_PAD, init.w + dx));
+      }
+      if (dir.includes('s')) {
+        h = Math.max(FC_MIN_H, Math.min(vh - y - FC_PAD, init.h + dy));
+      }
+      if (dir.includes('w')) {
+        const maxLeft = init.x + init.w - FC_MIN_W;
+        const newX = Math.max(FC_PAD, Math.min(maxLeft, init.x + dx));
+        w = init.w + (init.x - newX);
+        x = newX;
+      }
+      if (dir.includes('n')) {
+        const maxTop = init.y + init.h - FC_MIN_H;
+        const newY = Math.max(FC_MIN_TOP, Math.min(maxTop, init.y + dy));
+        h = init.h + (init.y - newY);
+        y = newY;
+      }
+
+      latest = clampFcRect({ x, y, w, h });
+      setRect(latest);
+    };
+
+    const onUp = () => {
+      setInteraction(null);
+      saveFcWidgetRect(latest);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const toggleExpand = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const cur = currentRect();
+
+    setMinimized(false);
+    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current);
+    setBoundsAnim(true);
+    boundsTimerRef.current = setTimeout(() => {
+      boundsTimerRef.current = null;
+      setBoundsAnim(false);
+    }, 260);
+
+    if (!expanded) {
+      prevRectRef.current = cur;
+      const targetW = Math.min(Math.max(660, Math.round(vw * 0.54)), vw - FC_PAD * 2);
+      const targetH = Math.min(Math.max(680, Math.round(vh * 0.86)), vh - FC_MIN_TOP - FC_PAD);
+      const next = clampFcRect({ x: cur.x + cur.w - targetW, y: cur.y, w: targetW, h: targetH });
+      setRect(next);
+      setExpanded(true);
+    } else {
+      const restore = prevRectRef.current || { x: vw - FC_DEFAULT_W - 24, y: 56, w: FC_DEFAULT_W, h: FC_DEFAULT_H };
+      const next = clampFcRect(restore);
+      setRect(next);
+      saveFcWidgetRect(next);
+      setExpanded(false);
+    }
+  };
+
+  const toggleMinimize = () => {
+    setMinimized((prev) => {
+      const next = !prev;
+      setRect((cur) => clampFcRect(cur, next));
+      return next;
+    });
+  };
+
+  const handleSave = async () => {
     if (!canSave) {
       notify(kind === 'cloze' ? 'Marque ao menos uma omissão com […] Cloze.' : 'Preencha a frente e o verso do flashcard.');
       return;
     }
     const tags = parsedTags();
     if (editing) {
+      if (editing.kind === 'cloze' && kind === 'cloze') {
+        const origIndices = extractClozeIndices(editing.front);
+        const unconfirmedRemoved = origIndices.filter(
+          (idx) => !clozeIndices.includes(idx) && !confirmedRemovedClozesRef.current.has(idx),
+        );
+        if (unconfirmedRemoved.length > 0 && origIndices.length > 1) {
+          const listLabel = unconfirmedRemoved.map((n) => `c${n}`).join(', ');
+          const single = unconfirmedRemoved.length === 1;
+          const ok = await ask(
+            single ? `Excluir a omissão ${listLabel} ao salvar?` : `Excluir as omissões ${listLabel} ao salvar?`,
+            {
+              text: single
+                ? `O cartão ${listLabel} não está mais no texto e será removido permanentemente, mantendo os demais cartões.`
+                : `Os cartões ${listLabel} não estão mais no texto e serão removidos permanentemente, mantendo os demais cartões.`,
+              action: single ? `Excluir ${listLabel}` : 'Salvar e excluir',
+              danger: true,
+            },
+          );
+          if (!ok) return;
+        }
+      }
       updateFlashcard(editing.id, {
         kind,
         front,
@@ -368,7 +670,7 @@ export function FlashcardEditorModal({
         tags,
       });
       notify('Flashcard atualizado.');
-      closeModal();
+      onClose();
       return;
     }
 
@@ -389,7 +691,7 @@ export function FlashcardEditorModal({
       setExtra('');
       setFormKey((k) => k + 1);
     } else {
-      closeModal();
+      onClose();
     }
   };
 
@@ -421,7 +723,7 @@ export function FlashcardEditorModal({
     setAiSuggestions(res.cards.map((c) => ({ ...c, selected: true })));
   };
 
-  const saveSelectedAiCards = (closeModal: () => void) => {
+  const saveSelectedAiCards = () => {
     const chosen = aiSuggestions.filter((c) => c.selected);
     if (!chosen.length) {
       notify('Selecione pelo menos um flashcard para salvar.');
@@ -441,294 +743,396 @@ export function FlashcardEditorModal({
       })),
     );
     notify(ids.length === 1 ? '1 flashcard salvo.' : `${ids.length} flashcards salvos.`);
-    closeModal();
+    onClose();
   };
 
   const selectedAiCount = aiSuggestions.filter((s) => s.selected).length;
+  const interacting = Boolean(interaction);
+  const narrow = rect.w < 430;
+  const sourceLabel = draft.source?.title
+    ? `${draft.source.title}${draft.source.page ? ` · p. ${draft.source.page}` : ''}`
+    : '';
 
   return (
-    <Modal
-      title={editing ? 'Editar flashcard' : 'Novo flashcard'}
-      wide
-      onClose={onClose}
-      footer={(closeModal) => (
-        <>
-          {!editing && !aiSuggestions.length && (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, marginRight: 'auto', fontSize: 12.5, color: 'var(--text-2)', cursor: 'pointer' }}>
-              <CheckBox on={keepOpen} onChange={setKeepOpen} label="Criar outro em seguida" />
-              <span>Criar outro em seguida</span>
-            </label>
-          )}
-          <button type="button" className="btn ghost" onClick={closeModal}>Cancelar</button>
-          {aiSuggestions.length > 0 ? (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={selectedAiCount === 0}
-              onClick={() => saveSelectedAiCards(closeModal)}
-            >
-              Salvar {selectedAiCount} {selectedAiCount === 1 ? 'flashcard' : 'flashcards'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!canSave}
-              onClick={() => handleSave(closeModal)}
-            >
-              {editing ? 'Salvar alterações' : 'Salvar flashcard'}
-            </button>
-          )}
-        </>
+    <>
+      {interacting && (
+        <div
+          className="fc-widget-shield"
+          style={{ cursor: interaction?.cursor }}
+          aria-hidden="true"
+        />
       )}
-    >
-      {(closeModal) => (
-        <div className="fc-editor-form" style={colorVars}>
-          <div className="fc-editor-toprow">
-            <div className="seg" role="tablist" aria-label="Tipo do flashcard">
-              <button
-                type="button"
-                role="tab"
-                aria-pressed={kind === 'basic'}
-                disabled={Boolean(editing && editing.kind === 'cloze')}
-                onClick={() => setKind('basic')}
-              >
-                Básico (Frente / Verso)
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-pressed={kind === 'cloze'}
-                disabled={Boolean(editing && editing.kind === 'basic')}
-                onClick={() => setKind('cloze')}
-              >
-                Omissão (Cloze)
-              </button>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              {kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)) && (
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  onClick={() => {
-                    const prevFront = front;
-                    setFront(back);
-                    setBack(prevFront);
-                  }}
-                  title="Inverter conteúdo entre Frente e Verso"
-                >
-                  <ArrowUpDown size={13} />Trocar frente ↔ verso
-                </button>
-              )}
-              {!editing && (
-                <button
-                  type="button"
-                  className={`btn sm${aiOpen ? ' primary' : ''}`}
-                  onClick={() => setAiOpen((v) => !v)}
-                >
-                  <Sparkles size={13} />
-                  {aiOpen ? 'Ocultar gerador IA' : 'Gerar com IA'}
-                </button>
-              )}
-            </div>
+      <aside
+        ref={widgetRef}
+        className={`fc-widget${interacting ? ' dragging' : ''}${boundsAnim && !interacting ? ' bounds-anim' : ''}${minimized ? ' minimized' : ''}${closing ? ' closing' : ''}`}
+        style={{
+          left: rect.x,
+          top: rect.y,
+          width: rect.w,
+          height: minimized ? 'auto' : rect.h,
+        }}
+        role="dialog"
+        aria-modal="false"
+        aria-label={editing ? 'Editar flashcard' : 'Novo flashcard'}
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            onClose();
+          }
+        }}
+      >
+        {!minimized && (
+          <>
+            <div className="ai-resizer n" onMouseDown={(e) => startResize('n', e)} />
+            <div className="ai-resizer s" onMouseDown={(e) => startResize('s', e)} />
+            <div className="ai-resizer e" onMouseDown={(e) => startResize('e', e)} />
+            <div className="ai-resizer w" onMouseDown={(e) => startResize('w', e)} />
+            <div className="ai-resizer ne" onMouseDown={(e) => startResize('ne', e)} />
+            <div className="ai-resizer nw" onMouseDown={(e) => startResize('nw', e)} />
+            <div className="ai-resizer sw" onMouseDown={(e) => startResize('sw', e)} />
+            <div className="ai-resizer se" onMouseDown={(e) => startResize('se', e)} title="Arraste para ajustar o tamanho" />
+          </>
+        )}
+
+        <div
+          className="fc-widget-head"
+          onMouseDown={startDrag}
+          onDragStart={(e) => e.preventDefault()}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            if (minimized) toggleMinimize();
+            else toggleExpand();
+          }}
+          title="Arraste para mover o widget"
+        >
+          <div className="fc-widget-title">
+            <Layers size={14} className="web-ai-ico" />
+            <b>{editing ? 'Editar flashcard' : 'Novo flashcard'}</b>
+            {sourceLabel && <span className="fc-widget-source" title={sourceLabel}>{sourceLabel}</span>}
           </div>
-
-          {!editing && (
-            <Collapse open={aiOpen}>
-              <div className="fc-ai-panel">
-                <div className="fc-field-head">
-                  <label>Trecho de estudo para a IA transformar em flashcards</label>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Você escolhe quais cards aprovar</span>
-                </div>
-                <textarea
-                  className="field"
-                  rows={3}
-                  value={aiText}
-                  onChange={(e) => setAiText(e.target.value)}
-                  placeholder="Cole um artigo de lei, trecho de PDF, resumo ou explicação de questão…"
-                />
-                <div className="fc-ai-controls">
-                  <select className="field" style={{ width: 'auto' }} value={aiMode} onChange={(e) => setAiMode(e.target.value as any)}>
-                    <option value="mixed">Misto (Básico + Cloze)</option>
-                    <option value="basic">Apenas Frente / Verso</option>
-                    <option value="cloze">Apenas Omissão (Cloze)</option>
-                  </select>
-                  <select className="field" style={{ width: 'auto' }} value={aiCount} onChange={(e) => setAiCount(Number(e.target.value))}>
-                    {[1, 2, 3, 4, 5, 6].map((n) => (
-                      <option key={n} value={n}>{n} {n === 1 ? 'card' : 'cards'}</option>
-                    ))}
-                  </select>
-                  <button type="button" className="btn sm primary" disabled={aiLoading} onClick={runAiGenerate}>
-                    <Sparkles size={13} />
-                    {aiLoading ? 'Gerando…' : 'Sugerir flashcards'}
-                  </button>
-                  {aiSuggestions.length > 0 && (
-                    <button type="button" className="btn sm ghost" onClick={() => setAiSuggestions([])}>
-                      Voltar ao editor manual
-                    </button>
-                  )}
-                </div>
-                {aiError && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--red)' }}>{aiError}</p>}
-                {aiSuggestions.length > 0 && (
-                  <div className="fc-ai-list">
-                    {aiSuggestions.map((item, idx) => (
-                      <div key={idx} className={`fc-ai-item${item.selected ? '' : ' off'}`}>
-                        <CheckBox
-                          on={item.selected}
-                          onChange={(on) => setAiSuggestions((prev) => prev.map((x, i) => (i === idx ? { ...x, selected: on } : x)))}
-                          label={`Selecionar sugestão ${idx + 1}`}
-                        />
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-                            {item.kind === 'cloze' ? 'Omissão (Cloze)' : 'Básico'}
-                          </div>
-                          <div
-                            className="fc-rich"
-                            style={{ fontSize: 13.5 }}
-                            dangerouslySetInnerHTML={{
-                              __html: item.kind === 'cloze'
-                                ? renderClozeHtml(item.front, extractClozeIndices(item.front)[0] || 1, true)
-                                : sanitizeFlashcardHtml(item.front),
-                            }}
-                          />
-                          {item.kind === 'basic' && item.back && (
-                            <div
-                              className="fc-rich"
-                              style={{ fontSize: 13, color: 'var(--text-2)', paddingTop: 4, borderTop: '1px solid var(--line)' }}
-                              dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(item.back) }}
-                            />
-                          )}
-                          {item.extra && (
-                            <div
-                              className="fc-rich"
-                              style={{ fontSize: 12, color: 'var(--text-3)' }}
-                              dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(item.extra) }}
-                            />
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </Collapse>
-          )}
-
-          {aiSuggestions.length === 0 && (
-            <div key={formKey} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <RichTextField
-                label={kind === 'cloze' ? 'Texto com omissões' : 'Frente (pergunta)'}
-                value={front}
-                onChange={setFront}
-                allowCloze={kind === 'cloze'}
-                autoFocus={!aiOpen}
-                onCtrlEnter={() => handleSave(closeModal)}
-                onRequestSnip={() => snipIntoField('front')}
-                placeholder={
-                  kind === 'cloze'
-                    ? 'Digite a frase, selecione a palavra-chave e clique em […] Cloze (ou Ctrl+Shift+C).'
-                    : 'Pergunta objetiva, trecho ou print (use Print acima ou Ctrl+V)…'
-                }
-              />
-
-              {kind === 'cloze' ? (
-                <div className="fc-cloze-preview">
-                  <div className="fc-cloze-preview-lbl">
-                    {clozeIndices.length > 0
-                      ? `Prévia da omissão c${clozeIndices[0]} (${clozeIndices.length} ${clozeIndices.length === 1 ? 'card será criado' : 'cards irmãos serão criados'})`
-                      : 'Selecione um trecho acima e aperte Ctrl+Shift+C para criar a lacuna {{c1::...}}'}
-                  </div>
-                  {clozeIndices.length > 0 && (
-                    <div
-                      className="fc-rich"
-                      dangerouslySetInnerHTML={{ __html: renderClozeHtml(front, clozeIndices[0], false) }}
-                    />
-                  )}
-                </div>
-              ) : (
-                <RichTextField
-                  label="Verso (resposta)"
-                  value={back}
-                  onChange={setBack}
-                  onCtrlEnter={() => handleSave(closeModal)}
-                  onRequestSnip={() => snipIntoField('back')}
-                  placeholder="Resposta concisa, explicação ou print (Ctrl+V para colar imagem)."
-                />
-              )}
-
-              <RichTextField
-                label="Observação / bizu (opcional, aparece após revelar)"
-                value={extra}
-                onChange={setExtra}
-                compact
-                onCtrlEnter={() => handleSave(closeModal)}
-                onRequestSnip={() => snipIntoField('extra')}
-                placeholder="Súmula, artigo de lei, exceção ou dica rápida…"
-              />
-            </div>
-          )}
-
-          <div className="fc-meta-grid">
-            <div className="fc-field-wrap">
-              <div className="fc-field-head"><label>Matéria</label></div>
-              <select
-                className="field"
-                value={subjectId}
-                onChange={(e) => {
-                  setSubjectId(e.target.value);
-                  setTopicId('');
-                }}
-              >
-                <option value="">Sem matéria</option>
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="fc-field-wrap">
-              <div className="fc-field-head"><label>Assunto</label></div>
-              <select
-                className="field"
-                value={topicId}
-                disabled={!selectedSubject}
-                onChange={(e) => setTopicId(e.target.value)}
-              >
-                <option value="">Geral da matéria</option>
-                {(selectedSubject?.topics || []).map((t) => (
-                  <option key={t.id} value={t.id}>{t.title}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="fc-field-wrap">
-            <div className="fc-field-head">
-              <label>Tags (opcional, separadas por vírgula)</label>
-              {draft.source?.title && (
-                <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-                  Origem: {draft.source.title}{draft.source.page ? ` · p. ${draft.source.page}` : ''}
-                </span>
-              )}
-            </div>
-            <input
-              className="field"
-              value={tagsText}
-              onChange={(e) => setTagsText(e.target.value)}
-              placeholder="Ex.: lei-seca, prazo, sumula"
-            />
+          <div className="fc-widget-head-acts">
+            <GripHorizontal size={14} className="web-ai-grip" aria-hidden="true" />
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={toggleMinimize}
+              aria-label={minimized ? 'Restaurar widget de flashcard' : 'Recolher widget de flashcard'}
+              title={minimized ? 'Restaurar' : 'Recolher'}
+            >
+              {minimized ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={toggleExpand}
+              aria-label={expanded ? 'Restaurar tamanho do widget' : 'Expandir widget'}
+              title={expanded ? 'Restaurar tamanho' : 'Expandir'}
+            >
+              {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={onClose}
+              aria-label="Fechar widget de flashcard"
+              title="Fechar (Esc)"
+            >
+              <X size={14} />
+            </button>
           </div>
         </div>
-      )}
-    </Modal>
+
+        {!minimized && (
+          <>
+            <div className="fc-widget-body" style={colorVars}>
+              <div className="fc-editor-form">
+                <div className="fc-editor-toprow">
+                  <div className="seg" role="tablist" aria-label="Tipo do flashcard">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-pressed={kind === 'basic'}
+                      disabled={Boolean(editing && editing.kind === 'cloze')}
+                      onClick={() => setKind('basic')}
+                    >
+                      Básico
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-pressed={kind === 'cloze'}
+                      disabled={Boolean(editing && editing.kind === 'basic')}
+                      onClick={() => setKind('cloze')}
+                    >
+                      Omissão (Cloze)
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)) && (
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        onClick={() => {
+                          const prevFront = front;
+                          setFront(back);
+                          setBack(prevFront);
+                        }}
+                        title="Inverter conteúdo entre Frente e Verso"
+                      >
+                        <ArrowUpDown size={13} />Trocar
+                      </button>
+                    )}
+                    {!editing && (
+                      <button
+                        type="button"
+                        className={`btn sm${aiOpen ? ' primary' : ''}`}
+                        onClick={() => setAiOpen((v) => !v)}
+                      >
+                        <Sparkles size={13} />
+                        {aiOpen ? 'Ocultar IA' : 'Gerar com IA'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {!editing && (
+                  <Collapse open={aiOpen}>
+                    <div className="fc-ai-panel">
+                      <div className="fc-field-head">
+                        <label>Trecho de estudo para a IA transformar em flashcards</label>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Você escolhe quais cards aprovar</span>
+                      </div>
+                      <textarea
+                        className="field"
+                        rows={3}
+                        value={aiText}
+                        onChange={(e) => setAiText(e.target.value)}
+                        placeholder="Cole um artigo de lei, trecho de PDF, resumo ou explicação de questão…"
+                      />
+                      <div className="fc-ai-controls">
+                        <select className="field" style={{ width: 'auto' }} value={aiMode} onChange={(e) => setAiMode(e.target.value as any)}>
+                          <option value="mixed">Misto (Básico + Cloze)</option>
+                          <option value="basic">Apenas Frente / Verso</option>
+                          <option value="cloze">Apenas Omissão (Cloze)</option>
+                        </select>
+                        <select className="field" style={{ width: 'auto' }} value={aiCount} onChange={(e) => setAiCount(Number(e.target.value))}>
+                          {[1, 2, 3, 4, 5, 6].map((n) => (
+                            <option key={n} value={n}>{n} {n === 1 ? 'card' : 'cards'}</option>
+                          ))}
+                        </select>
+                        <button type="button" className="btn sm primary" disabled={aiLoading} onClick={runAiGenerate}>
+                          <Sparkles size={13} />
+                          {aiLoading ? 'Gerando…' : 'Sugerir flashcards'}
+                        </button>
+                        {aiSuggestions.length > 0 && (
+                          <button type="button" className="btn sm ghost" onClick={() => setAiSuggestions([])}>
+                            Voltar ao editor manual
+                          </button>
+                        )}
+                      </div>
+                      {aiError && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--red)' }}>{aiError}</p>}
+                      {aiSuggestions.length > 0 && (
+                        <div className="fc-ai-list">
+                          {aiSuggestions.map((item, idx) => (
+                            <div key={idx} className={`fc-ai-item${item.selected ? '' : ' off'}`}>
+                              <CheckBox
+                                on={item.selected}
+                                onChange={(on) => setAiSuggestions((prev) => prev.map((x, i) => (i === idx ? { ...x, selected: on } : x)))}
+                                label={`Selecionar sugestão ${idx + 1}`}
+                              />
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+                                <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
+                                  {item.kind === 'cloze' ? 'Omissão (Cloze)' : 'Básico'}
+                                </div>
+                                <div
+                                  className="fc-rich"
+                                  style={{ fontSize: 13.5 }}
+                                  dangerouslySetInnerHTML={{
+                                    __html: item.kind === 'cloze'
+                                      ? renderClozeHtml(item.front, extractClozeIndices(item.front)[0] || 1, true)
+                                      : sanitizeFlashcardHtml(item.front),
+                                  }}
+                                />
+                                {item.kind === 'basic' && item.back && (
+                                  <div
+                                    className="fc-rich"
+                                    style={{ fontSize: 13, color: 'var(--text-2)', paddingTop: 4, borderTop: '1px solid var(--line)' }}
+                                    dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(item.back) }}
+                                  />
+                                )}
+                                {item.extra && (
+                                  <div
+                                    className="fc-rich"
+                                    style={{ fontSize: 12, color: 'var(--text-3)' }}
+                                    dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(item.extra) }}
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </Collapse>
+                )}
+
+                {aiSuggestions.length === 0 && (
+                  <div key={formKey} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <RichTextField
+                      label={kind === 'cloze' ? 'Texto com omissões' : 'Frente (pergunta)'}
+                      value={front}
+                      onChange={setFront}
+                      allowCloze={kind === 'cloze'}
+                      autoFocus={!aiOpen}
+                      onCtrlEnter={handleSave}
+                      onRequestSnip={() => snipIntoField('front')}
+                      placeholder={
+                        kind === 'cloze'
+                          ? 'Digite a frase, selecione a palavra-chave e aperte Ctrl+Shift+C para criar a lacuna {{c1::...}}.'
+                          : 'Pergunta objetiva, trecho ou print (Ctrl+V para colar imagem)…'
+                      }
+                    />
+
+                    {kind === 'cloze' ? (
+                      clozeIndices.length > 0 && (
+                        <div className="fc-cloze-bar">
+                          <span className="fc-cloze-bar-lbl">
+                            {clozeIndices.length === 1 ? '1 omissão' : `${clozeIndices.length} omissões`}
+                          </span>
+                          <div className="fc-cloze-chips" role="group" aria-label="Omissões deste card">
+                            {clozeIndices.map((idx) => (
+                              <span key={idx} className="fc-cloze-chip num">
+                                <span className="fc-cloze-chip-lbl">c{idx}</span>
+                                <button
+                                  type="button"
+                                  className="fc-cloze-chip-rm"
+                                  onClick={() => stripClozeIndex(idx)}
+                                  title={`Excluir omissão c${idx} (mantém o texto)`}
+                                  aria-label={`Excluir omissão c${idx}`}
+                                >
+                                  <X size={11} />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    ) : (
+                      <RichTextField
+                        label="Verso (resposta)"
+                        value={back}
+                        onChange={setBack}
+                        onCtrlEnter={handleSave}
+                        onRequestSnip={() => snipIntoField('back')}
+                        placeholder="Resposta concisa, explicação ou print (Ctrl+V para colar imagem)."
+                      />
+                    )}
+
+                    <RichTextField
+                      label="Observações"
+                      value={extra}
+                      onChange={setExtra}
+                      compact
+                      onCtrlEnter={handleSave}
+                      onRequestSnip={() => snipIntoField('extra')}
+                      placeholder="Súmula, artigo de lei, exceção ou dica rápida…"
+                    />
+                  </div>
+                )}
+
+                <div className={`fc-meta-grid${narrow ? ' single' : ''}`}>
+                  <div className="fc-field-wrap">
+                    <div className="fc-field-head"><label>Matéria</label></div>
+                    <select
+                      className="field"
+                      value={subjectId}
+                      onChange={(e) => {
+                        setSubjectId(e.target.value);
+                        setTopicId('');
+                      }}
+                    >
+                      <option value="">Sem matéria</option>
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="fc-field-wrap">
+                    <div className="fc-field-head"><label>Assunto</label></div>
+                    <select
+                      className="field"
+                      value={topicId}
+                      disabled={!selectedSubject}
+                      onChange={(e) => setTopicId(e.target.value)}
+                    >
+                      <option value="">Geral da matéria</option>
+                      {(selectedSubject?.topics || []).map((t) => (
+                        <option key={t.id} value={t.id}>{t.title}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="fc-field-wrap">
+                  <div className="fc-field-head">
+                    <label>Tags (opcional, separadas por vírgula)</label>
+                  </div>
+                  <input
+                    className="field"
+                    value={tagsText}
+                    onChange={(e) => setTagsText(e.target.value)}
+                    placeholder="Ex.: lei-seca, prazo, sumula"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="fc-widget-foot">
+              {!editing && !aiSuggestions.length && (
+                <label className="fc-widget-keep">
+                  <CheckBox on={keepOpen} onChange={setKeepOpen} label="Criar outro em seguida" />
+                  <span>Criar outro</span>
+                </label>
+              )}
+              <div className="fc-widget-foot-acts">
+                <button type="button" className="btn sm ghost" onClick={onClose}>Cancelar</button>
+                {aiSuggestions.length > 0 ? (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={selectedAiCount === 0}
+                    onClick={saveSelectedAiCards}
+                  >
+                    Salvar {selectedAiCount} {selectedAiCount === 1 ? 'card' : 'cards'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={!canSave}
+                    onClick={handleSave}
+                  >
+                    {editing ? 'Salvar alterações' : 'Salvar flashcard'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </aside>
+    </>
   );
 }
 
-// Host global montado em App.tsx para capturar flashcards de qualquer tela
+// Host global montado em App.tsx para capturar flashcards em widget flutuante sobre qualquer aba
 export function FlashcardDraftHost() {
   const draft = useFlashcardDraft((s) => s.draft);
+  const focusSeq = useFlashcardDraft((s) => s.focusSeq);
   const close = useFlashcardDraft((s) => s.close);
-  if (!draft) return null;
-  return <FlashcardEditorModal draft={draft} onClose={close} />;
+  const { rendered: activeDraft, closing } = useDelayedUnmount(draft, 185);
+  if (!activeDraft) return null;
+  return <FlashcardEditorModal draft={activeDraft} closing={closing} focusSeq={focusSeq} onClose={close} />;
 }
 
 // =============================================================================

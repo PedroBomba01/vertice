@@ -13,6 +13,7 @@ import {
   ArrowRight,
   ArrowUpDown,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Download,
   ExternalLink,
@@ -53,9 +54,11 @@ import {
   buildDailyReviewSeries,
   buildReviewQueue,
   countTodayLogs,
+  extractClozeTerms,
   flashcardColorVars,
   formatIntervalPt,
   groupFlashcardsForBrowse,
+  isSameClozeNote,
   previewRatings,
   renderAllClozesHtml,
   renderClozeHtml,
@@ -104,6 +107,23 @@ function groupStateLabel(group: BrowseCardGroup): { text: string; cls: string } 
   if (hasLearning) return { text: 'Aprendendo', cls: 'learning' };
   if (hasReview) return { text: 'Revisão', cls: 'review' };
   return { text: 'Novo', cls: 'new' };
+}
+
+function cardStateLabel(card: Flashcard): { text: string; cls: string } {
+  if (card.suspended) return { text: 'Suspenso', cls: 'suspended' };
+  if (card.state === 'relearning') return { text: 'Reaprendendo', cls: 'relearning' };
+  if (card.state === 'learning') return { text: 'Aprendendo', cls: 'learning' };
+  if (card.state === 'review') return { text: 'Revisão', cls: 'review' };
+  return { text: 'Novo', cls: 'new' };
+}
+
+function cardNextDueText(card: Flashcard, now: number): string {
+  if (card.suspended) return 'Pausado';
+  if (card.state === 'new') return 'Novo';
+  const diff = card.dueAt - now;
+  if (diff <= 0) return 'Vencido agora';
+  if (diff < 24 * 60 * 60 * 1000) return `em ${formatIntervalPt(diff)}`;
+  return shortDate(dayKey(card.dueAt));
 }
 
 function groupNextDueText(group: BrowseCardGroup, now: number): string {
@@ -169,6 +189,8 @@ export default function Flashcards({
     setSettingsTab,
     addSubject,
     updateSubject,
+    removeFlashcard,
+    removeClozeCard,
     removeFlashcardsBatch,
     toggleSuspendFlashcard,
     setFlashcardsSuspendedBatch,
@@ -460,6 +482,14 @@ export default function Flashcards({
           onReset={(id) => {
             resetFlashcardProgress(id);
             notify('Progresso do flashcard reiniciado.');
+          }}
+          onDeleteCard={(id) => {
+            removeFlashcard(id);
+            notify('Flashcard excluído.');
+          }}
+          onDeleteCloze={(card) => {
+            removeClozeCard(card.id);
+            notify(`Omissão c${card.clozeIndex || 1} removida.`);
           }}
           onChangeFontScale={(fontScale) => updateFlashcardSettings({ fontScale })}
           onChangeCardStyle={(cardStyle) => updateFlashcardSettings({ cardStyle })}
@@ -867,6 +897,11 @@ export default function Flashcards({
                           setFlashcardsSuspendedBatch(group.cards.map((x) => x.id), nextSuspended);
                           notify(nextSuspended ? 'Flashcard suspenso.' : 'Flashcard reativado.');
                         }}
+                        onToggleSuspendSingle={(card) => {
+                          const nextSuspended = !card.suspended;
+                          toggleSuspendFlashcard(card.id);
+                          notify(nextSuspended ? `Omissão c${card.clozeIndex || 1} suspensa.` : `Omissão c${card.clozeIndex || 1} reativada.`);
+                        }}
                         onReset={async () => {
                           const label = group.cards.length > 1
                             ? `Reiniciar progresso das ${group.cards.length} omissões deste card?`
@@ -883,6 +918,25 @@ export default function Flashcards({
                           if (await ask(label, { text: 'Esta ação não pode ser desfeita.', action: 'Excluir', danger: true })) {
                             removeFlashcardsBatch(group.cards.map((x) => x.id));
                             notify('Flashcard excluído.');
+                          }
+                        }}
+                        onDeleteSingleCloze={async (card) => {
+                          const idx = card.clozeIndex || 1;
+                          const remaining = group.cards.length - 1;
+                          const terms = extractClozeTerms(card.front, idx);
+                          const joined = terms.join(' · ');
+                          const snippet = joined ? ` (“${joined.slice(0, 64)}${joined.length > 64 ? '…' : ''}”)` : '';
+                          const ok = await ask(
+                            `Excluir apenas a omissão c${idx}?`,
+                            {
+                              text: `O cartão c${idx}${snippet} será retirado e o texto continuará normal ${remaining === 1 ? 'na outra omissão' : `nas outras ${remaining} omissões`} desta nota.`,
+                              action: `Excluir c${idx}`,
+                              danger: true,
+                            },
+                          );
+                          if (ok) {
+                            removeClozeCard(card.id);
+                            notify(`Omissão c${idx} removida.`);
                           }
                         }}
                       />
@@ -1195,8 +1249,10 @@ const BrowseRow = memo(function BrowseRow({
   topicTitle,
   nowTick,
   onToggleSuspend,
+  onToggleSuspendSingle,
   onReset,
   onDelete,
+  onDeleteSingleCloze,
 }: {
   group: BrowseCardGroup;
   expanded: boolean;
@@ -1205,8 +1261,10 @@ const BrowseRow = memo(function BrowseRow({
   topicTitle?: string;
   nowTick: number;
   onToggleSuspend: () => void;
+  onToggleSuspendSingle: (card: Flashcard) => void;
   onReset: () => void;
   onDelete: () => void;
+  onDeleteSingleCloze: (card: Flashcard) => void;
 }) {
   const c = group.primary;
   const st = groupStateLabel(group);
@@ -1260,6 +1318,56 @@ const BrowseRow = memo(function BrowseRow({
                 <div className="fc-rich" dangerouslySetInnerHTML={{ __html: extraHtml }} />
               </div>
             )}
+            {group.kind === 'cloze' && group.cards.length > 1 && (
+              <div className="fc-cloze-cards" onClick={(e) => e.stopPropagation()}>
+                <div className="fc-cloze-cards-head">
+                  <span>Omissões desta nota ({group.cards.length})</span>
+                </div>
+                <div className="fc-cloze-cards-list">
+                  {group.cards.map((card) => {
+                    const idx = card.clozeIndex || 1;
+                    const terms = extractClozeTerms(card.front, idx);
+                    const termText = terms.length > 0 ? terms.join(' · ') : `Omissão c${idx}`;
+                    const cst = cardStateLabel(card);
+                    return (
+                      <div key={card.id} className={`fc-cloze-subrow${card.suspended ? ' suspended' : ''}`}>
+                        <span className="fc-cloze-idx num">c{idx}</span>
+                        <span className="fc-cloze-term" title={termText}>{termText}</span>
+                        <span className="fc-cloze-submeta num">
+                          <span className={`fc-state-txt ${cst.cls}`}>{cst.text}</span>
+                          {card.state !== 'new' && !card.suspended && (
+                            <>
+                              <span className="dot">·</span>
+                              <span>{cardNextDueText(card, nowTick)}</span>
+                            </>
+                          )}
+                        </span>
+                        <div className="fc-cloze-subacts">
+                          <button
+                            type="button"
+                            className="icon-btn sm"
+                            onClick={() => onToggleSuspendSingle(card)}
+                            title={card.suspended ? `Reativar apenas c${idx}` : `Suspender apenas c${idx}`}
+                            aria-label={card.suspended ? `Reativar c${idx}` : `Suspender c${idx}`}
+                          >
+                            {card.suspended ? <PlayCircle size={13} /> : <PauseCircle size={13} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn sm fc-cloze-del"
+                            onClick={() => onDeleteSingleCloze(card)}
+                            title={`Excluir apenas c${idx}`}
+                            aria-label={`Excluir apenas c${idx}`}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="fc-list-meta num">
               <span className={`fc-state-txt ${st.cls}`}>{st.text}</span>
               <span className="dot">·</span>
@@ -1268,7 +1376,7 @@ const BrowseRow = memo(function BrowseRow({
                 <>
                   <span className="dot">·</span>
                   <span>
-                    {clozeCount > 1 ? `Cloze · ${clozeCount} omissões` : 'Cloze'}
+                    {clozeCount > 1 ? `Cloze · ${clozeCount} omissões` : `Cloze · c${group.clozeIndices[0] || 1}`}
                   </span>
                 </>
               )}
@@ -1592,6 +1700,8 @@ function ReviewSession({
   onUndo,
   onToggleSuspend,
   onReset,
+  onDeleteCard,
+  onDeleteCloze,
   onChangeFontScale,
   onChangeCardStyle,
 }: {
@@ -1605,6 +1715,8 @@ function ReviewSession({
   onUndo: (snap: FlashcardUndoSnapshot) => void;
   onToggleSuspend: (id: string) => void;
   onReset: (id: string) => void;
+  onDeleteCard: (id: string) => void;
+  onDeleteCloze: (card: Flashcard) => void;
   onChangeFontScale: (scale: number) => void;
   onChangeCardStyle: (style: FlashcardCardStyle) => void;
 }) {
@@ -1782,6 +1894,15 @@ function ReviewSession({
   const subj = currentCard?.subjectId ? subjectMap.get(currentCard.subjectId) : undefined;
   const topic = subj && currentCard?.topicId ? subj.topics.find((t) => t.id === currentCard.topicId) : undefined;
   const headerLabel = currentCard?.header && currentCard.header !== topic?.title ? currentCard.header : undefined;
+  const currentSiblingsCount = useMemo(() => {
+    if (!currentCard || currentCard.kind !== 'cloze') return 0;
+    let count = 0;
+    for (let i = 0; i < allCards.length; i++) {
+      const c = allCards[i];
+      if (c.id === currentCard.id || isSameClozeNote(c, currentCard)) count++;
+    }
+    return count;
+  }, [allCards, currentCard]);
 
   return (
     <div className="fc-review-shell">
@@ -1901,173 +2022,237 @@ function ReviewSession({
             </button>
           </div>
         </div>
-      ) : (
-        <>
-          <article
-            key={currentCard.id}
-            className={`fc-card-stage${isPaper ? ' paper' : ''}`}
-            style={paperCardVars}
-          >
-            <div className="fc-card-kicker">
-              <div className="fc-card-kicker-left">
-                {subj && <span className="fc-kicker-subj">{subj.name}</span>}
-                {topic && (
-                  <>
-                    <span className="sep">·</span>
-                    <span className="fc-kicker-sub" title={topic.title}>{topic.title}</span>
-                  </>
-                )}
-                {headerLabel && (
-                  <>
-                    <span className="sep">·</span>
-                    <span className="fc-kicker-sub" title={headerLabel}>{headerLabel}</span>
-                  </>
-                )}
-                {!subj && !headerLabel && <span className="fc-kicker-subj">Sem matéria</span>}
-              </div>
-            </div>
-
-            <div className="fc-card-body">
-              {currentCard.kind === 'cloze' ? (
-                <div
-                  className="fc-rich fc-front cloze"
-                  dangerouslySetInnerHTML={{
-                    __html: renderClozeHtml(currentCard.front, currentCard.clozeIndex || 1, revealed),
-                  }}
-                />
-              ) : (
-                <div
-                  className="fc-rich fc-front"
-                  dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.front) }}
-                />
+      ) : (() => {
+        const hasPocketAnswer = currentCard.kind === 'basic' || Boolean(currentCard.extra);
+        const cardFoot = (
+          <div className="fc-card-foot">
+            <div className="fc-card-foot-left">
+              {currentCard.source && revealed && (
+                <button
+                  type="button"
+                  className="fc-source-link"
+                  onClick={() => openCardSource(currentCard.source!)}
+                  title="Abrir material de origem deste flashcard"
+                >
+                  <SourceIcon kind={currentCard.source.kind} />
+                  <span>
+                    Ver origem: {currentCard.source.title || 'Material'}
+                    {currentCard.source.page ? ` (p. ${currentCard.source.page})` : ''}
+                  </span>
+                </button>
               )}
+            </div>
+            <div className="fc-card-tools">
+              <button
+                type="button"
+                className="btn sm ghost"
+                onClick={handleSkip}
+                title="Pular card nesta sessão (S ou →)"
+              >
+                <SkipForward size={13} />Pular
+              </button>
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => openFlashcardModal({ editCard: currentCard })}
+                title="Editar card (E)"
+                aria-label="Editar card"
+              >
+                <Pencil size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => {
+                  onToggleSuspend(currentCard.id);
+                  setNow(Date.now());
+                }}
+                title="Suspender este card"
+                aria-label="Suspender card"
+              >
+                <PauseCircle size={14} />
+              </button>
+              {currentCard.reps > 0 && (
+                <button
+                  type="button"
+                  className="icon-btn sm"
+                  onClick={async () => {
+                    if (await ask('Reiniciar este card?', { text: 'O intervalo será zerado para Novo.', action: 'Reiniciar' })) {
+                      onReset(currentCard.id);
+                      setNow(Date.now());
+                    }
+                  }}
+                  title="Reiniciar progresso FSRS"
+                  aria-label="Reiniciar progresso"
+                >
+                  <RotateCcw size={14} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn sm fc-cloze-del"
+                onClick={async () => {
+                  if (currentCard.kind === 'cloze' && currentSiblingsCount > 1) {
+                    const idx = currentCard.clozeIndex || 1;
+                    const remaining = currentSiblingsCount - 1;
+                    const terms = extractClozeTerms(currentCard.front, idx);
+                    const joined = terms.join(' · ');
+                    const snippet = joined ? ` (“${joined.slice(0, 64)}${joined.length > 64 ? '…' : ''}”)` : '';
+                    const ok = await ask(`Excluir apenas a omissão c${idx}?`, {
+                      text: `O cartão c${idx}${snippet} será retirado e o texto continuará normal ${remaining === 1 ? 'na outra omissão' : `nas outras ${remaining} omissões`} desta nota.`,
+                      action: `Excluir c${idx}`,
+                      danger: true,
+                    });
+                    if (ok) {
+                      onDeleteCloze(currentCard);
+                      setRevealed(false);
+                      setNow(Date.now());
+                    }
+                  } else {
+                    const ok = await ask('Excluir este flashcard?', {
+                      text: 'Esta ação não pode ser desfeita.',
+                      action: 'Excluir',
+                      danger: true,
+                    });
+                    if (ok) {
+                      onDeleteCard(currentCard.id);
+                      setRevealed(false);
+                      setNow(Date.now());
+                    }
+                  }
+                }}
+                title={
+                  currentCard.kind === 'cloze' && currentSiblingsCount > 1
+                    ? `Excluir apenas c${currentCard.clozeIndex || 1}`
+                    : 'Excluir este flashcard'
+                }
+                aria-label={
+                  currentCard.kind === 'cloze' && currentSiblingsCount > 1
+                    ? `Excluir apenas c${currentCard.clozeIndex || 1}`
+                    : 'Excluir flashcard'
+                }
+              >
+                <Trash2 size={14} />
+              </button>
+            </div>
+          </div>
+        );
 
-              <Collapse open={revealed}>
-                <div>
-                  {currentCard.kind === 'basic' && (
+        return (
+          <>
+            <article
+              key={currentCard.id}
+              className={`fc-card-stage${isPaper ? ' paper' : ''}${revealed ? ' revealed' : ''}${hasPocketAnswer ? ' has-pocket' : ''}`}
+              style={paperCardVars}
+            >
+              <div className="fc-card-kicker">
+                <div className="fc-card-kicker-left">
+                  {subj && <span className="fc-kicker-subj">{subj.name}</span>}
+                  {topic && (
                     <>
-                      <div className="fc-divider" />
-                      <div
-                        className="fc-rich fc-back"
-                        dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.back) }}
-                      />
+                      <span className="sep">·</span>
+                      <span className="fc-kicker-sub" title={topic.title}>{topic.title}</span>
                     </>
                   )}
-                  {currentCard.extra && (
-                    <div className="fc-extra">
-                      <span className="fc-extra-label">Observação</span>
-                      <div
-                        className="fc-rich"
-                        dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.extra) }}
-                      />
-                    </div>
+                  {headerLabel && (
+                    <>
+                      <span className="sep">·</span>
+                      <span className="fc-kicker-sub" title={headerLabel}>{headerLabel}</span>
+                    </>
                   )}
+                  {!subj && !headerLabel && <span className="fc-kicker-subj">Sem matéria</span>}
                 </div>
-              </Collapse>
+                {currentCard.kind === 'cloze' && currentSiblingsCount > 1 && (
+                  <span
+                    className="fc-kicker-cloze num"
+                    title={`Omissão c${currentCard.clozeIndex || 1} de ${currentSiblingsCount} cartões desta nota`}
+                  >
+                    c{currentCard.clozeIndex || 1} · {currentSiblingsCount} omissões
+                  </span>
+                )}
+              </div>
 
-              <div className="fc-card-foot">
-                <div className="fc-card-foot-left">
-                  {currentCard.source && revealed && (
-                    <button
-                      type="button"
-                      className="fc-source-link"
-                      onClick={() => openCardSource(currentCard.source!)}
-                      title="Abrir material de origem deste flashcard"
-                    >
-                      <SourceIcon kind={currentCard.source.kind} />
-                      <span>
-                        Ver origem: {currentCard.source.title || 'Material'}
-                        {currentCard.source.page ? ` (p. ${currentCard.source.page})` : ''}
-                      </span>
-                    </button>
-                  )}
-                  {currentCard.tags && currentCard.tags.length > 0 && (
-                    <div className="fc-card-tags" aria-label="Tags do cartão">
-                      {currentCard.tags.map((tag) => (
-                        <span key={tag} className="fc-card-tag">#{tag}</span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="fc-card-tools">
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    onClick={handleSkip}
-                    title="Pular card nesta sessão (S ou →)"
-                  >
-                    <SkipForward size={13} />Pular
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn sm"
-                    onClick={() => openFlashcardModal({ editCard: currentCard })}
-                    title="Editar card (E)"
-                    aria-label="Editar card"
-                  >
-                    <Pencil size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn sm"
-                    onClick={() => {
-                      onToggleSuspend(currentCard.id);
-                      setNow(Date.now());
+              <div className="fc-card-body">
+                {currentCard.kind === 'cloze' ? (
+                  <div
+                    className="fc-rich fc-front cloze"
+                    dangerouslySetInnerHTML={{
+                      __html: renderClozeHtml(currentCard.front, currentCard.clozeIndex || 1, revealed),
                     }}
-                    title="Suspender este card"
-                    aria-label="Suspender card"
-                  >
-                    <PauseCircle size={14} />
-                  </button>
-                  {currentCard.reps > 0 && (
+                  />
+                ) : (
+                  <div
+                    className="fc-rich fc-front"
+                    dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.front) }}
+                  />
+                )}
+
+                {(!revealed || !hasPocketAnswer) && cardFoot}
+              </div>
+
+              {(!revealed || hasPocketAnswer) && (
+                <div className={`fc-answer-pocket${revealed ? ' open' : ''}`}>
+                  {!revealed && (
                     <button
                       type="button"
-                      className="icon-btn sm"
-                      onClick={async () => {
-                        if (await ask('Reiniciar este card?', { text: 'O intervalo será zerado para Novo.', action: 'Reiniciar' })) {
-                          onReset(currentCard.id);
-                          setNow(Date.now());
-                        }
-                      }}
-                      title="Reiniciar progresso FSRS"
-                      aria-label="Reiniciar progresso"
+                      className="fc-reveal-flap"
+                      onClick={() => setRevealed(true)}
                     >
-                      <RotateCcw size={14} />
+                      <ChevronDown size={15} className="fc-reveal-flap-ic" aria-hidden="true" />
+                      <span>Mostrar resposta</span>
+                      <kbd>Espaço</kbd>
                     </button>
                   )}
+
+                  <Collapse open={revealed && hasPocketAnswer}>
+                    <div className="fc-answer-pocket-inner">
+                      {currentCard.kind === 'basic' && (
+                        <div
+                          className="fc-rich fc-back"
+                          dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.back) }}
+                        />
+                      )}
+                      {currentCard.extra && (
+                        <div className={`fc-extra${currentCard.kind === 'cloze' ? ' standalone' : ''}`}>
+                          <span className="fc-extra-label">Observações</span>
+                          <div
+                            className="fc-rich"
+                            dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.extra) }}
+                          />
+                        </div>
+                      )}
+                      {cardFoot}
+                    </div>
+                  </Collapse>
+                </div>
+              )}
+            </article>
+
+            {revealed && previews && (
+              <div className="fc-answer-bar">
+                <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
+                  <button type="button" className="fc-rate-btn again" onClick={() => handleRate(1)}>
+                    <span className="fc-rate-int num">{previews[1].label}</span>
+                    <span className="fc-rate-lbl"><kbd>1</kbd> Errei</span>
+                  </button>
+                  <button type="button" className="fc-rate-btn hard" onClick={() => handleRate(2)}>
+                    <span className="fc-rate-int num">{previews[2].label}</span>
+                    <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
+                  </button>
+                  <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)}>
+                    <span className="fc-rate-int num">{previews[3].label}</span>
+                    <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
+                  </button>
+                  <button type="button" className="fc-rate-btn easy" onClick={() => handleRate(4)}>
+                    <span className="fc-rate-int num">{previews[4].label}</span>
+                    <span className="fc-rate-lbl"><kbd>4</kbd> Fácil</span>
+                  </button>
                 </div>
               </div>
-            </div>
-          </article>
-
-          <div className="fc-answer-bar">
-            {!revealed ? (
-              <button type="button" className="fc-reveal-btn" onClick={() => setRevealed(true)}>
-                Mostrar resposta <kbd>Espaço</kbd>
-              </button>
-            ) : previews ? (
-              <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
-                <button type="button" className="fc-rate-btn again" onClick={() => handleRate(1)}>
-                  <span className="fc-rate-int num">{previews[1].label}</span>
-                  <span className="fc-rate-lbl"><kbd>1</kbd> Errei</span>
-                </button>
-                <button type="button" className="fc-rate-btn hard" onClick={() => handleRate(2)}>
-                  <span className="fc-rate-int num">{previews[2].label}</span>
-                  <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
-                </button>
-                <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)}>
-                  <span className="fc-rate-int num">{previews[3].label}</span>
-                  <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
-                </button>
-                <button type="button" className="fc-rate-btn easy" onClick={() => handleRate(4)}>
-                  <span className="fc-rate-int num">{previews[4].label}</span>
-                  <span className="fc-rate-lbl"><kbd>4</kbd> Fácil</span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </>
-      )}
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }

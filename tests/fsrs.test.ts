@@ -6,6 +6,7 @@ import {
   buildReviewQueue,
   createInitialFlashcardFields,
   extractClozeIndices,
+  extractClozeTerms,
   flashcardColorVars,
   flashcardImageHtml,
   formatIntervalPt,
@@ -15,6 +16,8 @@ import {
   markdownToFlashcardHtml,
   nextIntervalDays,
   previewRatings,
+  removeClozeCardFromList,
+  removeClozeIndexFromHtml,
   renderAllClozesHtml,
   renderClozeHtml,
   resolveDeckFlashcardSettings,
@@ -513,6 +516,51 @@ describe('cloze, sanitização semântica e transferência Anki', () => {
     assert.ok(clozeGroup.tags.includes('cf88') && clozeGroup.tags.includes('art1'));
     assert.ok(clozeGroup.searchText.includes('soberania'));
     assert.ok(clozeGroup.searchText.includes('cidadania'));
+  });
+
+  it('remove apenas uma omissão específica (ex.: c4) mantendo o texto e os demais cartões intactos', () => {
+    const front = 'A {{c1::<b>soberania</b>}}, a {{c2::cidadania}}, a {{c3::dignidade}} e os {{c4::<i>valores sociais</i>::dica}} são {{c4::fundamentos}}.';
+    assert.deepEqual(extractClozeTerms(front, 4), ['valores sociais', 'fundamentos']);
+    assert.deepEqual(extractClozeTerms(front, 1), ['soberania']);
+
+    const withoutC4 = removeClozeIndexFromHtml(front, 4);
+    assert.equal(
+      withoutC4,
+      'A {{c1::<b>soberania</b>}}, a {{c2::cidadania}}, a {{c3::dignidade}} e os <i>valores sociais</i> são fundamentos.',
+    );
+    assert.deepEqual(extractClozeIndices(withoutC4), [1, 2, 3]);
+
+    const cards: Flashcard[] = [
+      makeCard({ id: 'cl-1', kind: 'cloze', noteId: 'n-art1', clozeIndex: 1, front, back: '', state: 'review', reps: 4, stability: 12 }),
+      makeCard({ id: 'cl-2', kind: 'cloze', noteId: 'n-art1', clozeIndex: 2, front, back: '', state: 'learning', reps: 1 }),
+      makeCard({ id: 'cl-3', kind: 'cloze', noteId: 'n-art1', clozeIndex: 3, front, back: '', state: 'new', reps: 0 }),
+      makeCard({ id: 'cl-4', kind: 'cloze', noteId: 'n-art1', clozeIndex: 4, front, back: '', state: 'new', reps: 0 }),
+      makeCard({ id: 'other-1', kind: 'basic', front: 'Outro card', back: 'Outra resposta' }),
+    ];
+
+    const afterRemoveC4 = removeClozeCardFromList(cards, 'cl-4', NOW + 5000);
+    assert.equal(afterRemoveC4.length, 4);
+    assert.equal(afterRemoveC4.find((c) => c.id === 'cl-4'), undefined);
+
+    const remainingClozes = afterRemoveC4.filter((c) => c.noteId === 'n-art1');
+    assert.deepEqual(remainingClozes.map((c) => c.clozeIndex), [1, 2, 3]);
+    for (const c of remainingClozes) {
+      assert.equal(c.front, withoutC4);
+      assert.ok(!c.front.includes('{{c4::'));
+      assert.ok(c.front.includes('<i>valores sociais</i>'));
+    }
+    // Progresso FSRS dos irmãos preservado
+    const c1 = remainingClozes.find((c) => c.id === 'cl-1')!;
+    assert.equal(c1.state, 'review');
+    assert.equal(c1.reps, 4);
+    assert.equal(c1.stability, 12);
+
+    // Card de outra nota não foi alterado
+    assert.equal(afterRemoveC4.find((c) => c.id === 'other-1')?.front, 'Outro card');
+
+    // Remover o último cloze restante remove o cartão completamente
+    const singleCloze = [makeCard({ id: 'solo', kind: 'cloze', noteId: 'n-solo', clozeIndex: 1, front: '{{c1::único}}', back: '' })];
+    assert.equal(removeClozeCardFromList(singleCloze, 'solo', NOW).length, 0);
   });
 
   it('agrega revisões por dia para o gráfico respeitando período e filtro por matéria', () => {

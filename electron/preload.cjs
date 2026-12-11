@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('vertice', {
   onWebAskAi: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:askAi', h); return () => ipcRenderer.removeListener('web:askAi', h); },
   onWebFlashcard: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:flashcard', h); return () => ipcRenderer.removeListener('web:flashcard', h); },
   onWebSnip: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:snip', h); return () => ipcRenderer.removeListener('web:snip', h); },
+  onContextMenu: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('ui:contextMenu', h); return () => ipcRenderer.removeListener('ui:contextMenu', h); },
+  runContextMenuAction: (menuId, actionId) => ipcRenderer.invoke('ui:contextMenuAction', { menuId, actionId }),
   captureRect: (rect) => ipcRenderer.invoke('window:captureRect', rect),
   askAi: (payload) => ipcRenderer.invoke('ai:explain', payload),
   setTheme: (theme) => ipcRenderer.invoke('theme:set', theme),

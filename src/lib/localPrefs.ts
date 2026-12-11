@@ -9,6 +9,7 @@ export const BACKUP_PREF_KEYS = [
   'vertice-news-baseline',
   'vertice-tasks-pad-v1',
   'vertice-ai-widget-size-v1',
+  'vertice-fc-widget-rect-v1',
   'vertice-web-side-v2',
   'vertice-web-pdf-ratio',
   'vertice-pdf-zoom',

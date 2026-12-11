@@ -7,7 +7,7 @@ import { restoreLocalPrefs, snapshotLocalPrefs } from './localPrefs';
 import { captureRectInBrowser, type CaptureRect } from './snip';
 
 type Found = { path: string; name: string; icon: string | null };
-export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'disabled'; version: string | null; notes: string; progress: number; error: string | null; current: string; enabled?: boolean; checkedAt: number }
+export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'disabled'; version: string | null; notes: string; progress: number; error: string | null; current: string; enabled?: boolean; checkedAt: number; releaseUrl?: string }
 export interface TimerOverlayState { running: boolean; enabled: boolean; clock: string; progress: number; mode: 'focus' | 'short' | 'long'; label: string; theme: 'dark' | 'light'; lastMinute: boolean }
 export interface SummaryAssetFile { relPath: string; dataUrl: string }
 export interface SummaryImportResult { markdown: string; fileName: string; assets: SummaryAssetFile[] }
@@ -16,6 +16,38 @@ export interface SummaryBatchImportResult { sourceName: string; items: SummaryBa
 export interface WebAskAiPayload { text: string; url?: string; title?: string }
 export interface WebFlashcardPayload { text?: string; imageDataUrl?: string; url?: string; title?: string }
 export interface WebSnipPayload { url?: string; title?: string }
+export type NativeContextMenuIcon =
+  | 'copy'
+  | 'cut'
+  | 'paste'
+  | 'selectAll'
+  | 'ai'
+  | 'flashcard'
+  | 'snip'
+  | 'image'
+  | 'search'
+  | 'external'
+  | 'newTab'
+  | 'link'
+  | 'back'
+  | 'forward'
+  | 'reload';
+export type NativeContextMenuItem =
+  | {
+      id: string;
+      label: string;
+      icon?: NativeContextMenuIcon;
+      tone?: 'fire' | 'amber' | 'water' | 'go';
+      shortcut?: string;
+      disabled?: boolean;
+    }
+  | 'sep';
+export interface NativeContextMenuPayload {
+  menuId: number;
+  x: number;
+  y: number;
+  items: NativeContextMenuItem[];
+}
 export interface AiExplainTurn { role: 'user' | 'model'; text: string }
 export interface AiExplainRequest {
   excerpt: string;
@@ -97,6 +129,8 @@ export interface Bridge {
   onWebAskAi(fn: (p: WebAskAiPayload) => void): (() => void) | void;
   onWebFlashcard(fn: (p: WebFlashcardPayload) => void): (() => void) | void;
   onWebSnip(fn: (p: WebSnipPayload) => void): (() => void) | void;
+  onContextMenu(fn: (p: NativeContextMenuPayload) => void): (() => void) | void;
+  runContextMenuAction(menuId: number, actionId: string): Promise<boolean>;
   captureRect(rect: CaptureRect): Promise<string | null>;
   askAi(payload: AiExplainRequest, signal?: AbortSignal): Promise<AiExplainResult>;
   generateFlashcards(payload: AiFlashcardRequest, signal?: AbortSignal): Promise<AiFlashcardResult>;
@@ -637,6 +671,8 @@ const web: Bridge = {
   onWebAskAi() { return () => {}; },
   onWebFlashcard() { return () => {}; },
   onWebSnip() { return () => {}; },
+  onContextMenu() { return () => {}; },
+  async runContextMenuAction() { return false; },
   captureRect(rect) { return captureRectInBrowser(rect); },
   async askAi(payload, signal) {
     try {
@@ -847,6 +883,9 @@ export const bridge: Bridge = w.vertice
       onWebAskAi: (fn: (p: WebAskAiPayload) => void) => (w.vertice.onWebAskAi ? w.vertice.onWebAskAi(fn) : () => {}),
       onWebFlashcard: (fn: (p: WebFlashcardPayload) => void) => (w.vertice.onWebFlashcard ? w.vertice.onWebFlashcard(fn) : () => {}),
       onWebSnip: (fn: (p: WebSnipPayload) => void) => (w.vertice.onWebSnip ? w.vertice.onWebSnip(fn) : () => {}),
+      onContextMenu: (fn: (p: NativeContextMenuPayload) => void) => (w.vertice.onContextMenu ? w.vertice.onContextMenu(fn) : () => {}),
+      runContextMenuAction: (menuId: number, actionId: string) =>
+        typeof w.vertice.runContextMenuAction === 'function' ? w.vertice.runContextMenuAction(menuId, actionId) : Promise.resolve(false),
       captureRect: async (rect: CaptureRect) => {
         if (typeof w.vertice.captureRect === 'function') {
           const nativeShot = await w.vertice.captureRect(rect);

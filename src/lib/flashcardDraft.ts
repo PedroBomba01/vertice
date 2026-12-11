@@ -11,19 +11,53 @@ export interface FlashcardDraft {
   topicId?: string;
   tags?: string[];
   source?: FlashcardSource;
-  /** Trecho bruto opcional para gerar sugestões com IA dentro do modal */
+  /** Trecho bruto opcional para gerar sugestões com IA dentro do widget */
   aiSourceText?: string;
 }
 
+export interface ActiveFlashcardDraft extends FlashcardDraft {
+  id: number;
+}
+
 interface FlashcardDraftStore {
-  draft: FlashcardDraft | null;
+  draft: ActiveFlashcardDraft | null;
+  focusSeq: number;
   open: (draft?: FlashcardDraft) => void;
   close: () => void;
 }
 
+let nextDraftId = 1;
+
+function hasDraftPayload(draft?: FlashcardDraft): boolean {
+  if (!draft) return false;
+  return Boolean(
+    draft.editCard
+    || draft.front
+    || draft.back
+    || draft.extra
+    || draft.aiSourceText
+    || draft.source
+    || (draft.tags && draft.tags.length > 0),
+  );
+}
+
 export const useFlashcardDraft = create<FlashcardDraftStore>((set) => ({
   draft: null,
-  open: (draft = {}) => set({ draft }),
+  focusSeq: 0,
+  open: (draft = {}) =>
+    set((state) => {
+      // Se o widget já está aberto criando um card e o usuário clicou só em "Novo flashcard",
+      // apenas traz o widget de volta/desminimiza sem apagar o que estava digitando.
+      if (state.draft && !state.draft.editCard && !hasDraftPayload(draft)) {
+        return {
+          focusSeq: state.focusSeq + 1,
+        };
+      }
+      return {
+        draft: { ...draft, id: nextDraftId++ },
+        focusSeq: state.focusSeq + 1,
+      };
+    }),
   close: () => set({ draft: null }),
 }));
 
