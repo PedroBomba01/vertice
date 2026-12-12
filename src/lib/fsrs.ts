@@ -1605,7 +1605,7 @@ export function renderInteractiveFlashcardHtml(
 export function stripHtmlToText(html: string): string {
   return String(html || '')
     .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/<\/(p|div|li)>/gi, ' ')
+    .replace(/<\/(p|div|li|td|th|tr)>/gi, ' ')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')

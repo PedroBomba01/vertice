@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpDown,
   Check,
@@ -18,6 +19,8 @@ import {
   Sparkles,
   Subscript,
   Superscript,
+  Table2,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -82,7 +85,13 @@ function RichTextField({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const tableBtnRef = useRef<HTMLButtonElement>(null);
+  const tablePopRef = useRef<HTMLDivElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
   const lastHtmlRef = useRef<string>(value);
+  const [tablePicker, setTablePicker] = useState<{ left: number; top: number } | null>(null);
+  const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({ rows: 2, cols: 2 });
+  const [tableWithHeader, setTableWithHeader] = useState(true);
   const [fmtActive, setFmtActive] = useState({
     bold: false,
     italic: false,
@@ -92,14 +101,64 @@ function RichTextField({
     quote: false,
     sup: false,
     sub: false,
+    table: false,
+    tableHasHeader: false,
   });
+
+  const getActiveTableCell = () => {
+    const el = ref.current;
+    if (!el) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const node = sel.anchorNode;
+    if (!node || !el.contains(node)) return null;
+    const anchorEl = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement;
+    const cell = anchorEl?.closest('td, th') as HTMLTableCellElement | null;
+    const row = cell?.closest('tr') as HTMLTableRowElement | null;
+    const table = row?.closest('table') as HTMLTableElement | null;
+    if (!cell || !row || !table || !el.contains(table)) return null;
+    return { table, row, cell, colIndex: cell.cellIndex };
+  };
+
+  const tableHasHeaderRow = (table: HTMLTableElement): boolean => {
+    if (table.tHead && table.tHead.rows.length > 0) return true;
+    const firstRow = table.rows[0];
+    if (!firstRow || firstRow.cells.length === 0) return false;
+    return Array.from(firstRow.cells).every((c) => c.tagName === 'TH');
+  };
+
+  const focusCell = (cell: HTMLTableCellElement | undefined | null) => {
+    const el = ref.current;
+    if (!el || !cell) return;
+    if (document.activeElement !== el) el.focus();
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    // Se a célula só tem um <br> vazio, posiciona antes dele; caso contrário vai para o fim do texto
+    const onlyBr = cell.childNodes.length === 1 && cell.firstChild?.nodeName === 'BR';
+    range.collapse(onlyBr);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
 
   const refreshFmtState = () => {
     const el = ref.current;
     if (!el || document.activeElement !== el) {
       setFmtActive((cur) =>
-        cur.bold || cur.italic || cur.underline || cur.ul || cur.ol || cur.quote || cur.sup || cur.sub
-          ? { bold: false, italic: false, underline: false, ul: false, ol: false, quote: false, sup: false, sub: false }
+        cur.bold || cur.italic || cur.underline || cur.ul || cur.ol || cur.quote || cur.sup || cur.sub || cur.table
+          ? {
+              bold: false,
+              italic: false,
+              underline: false,
+              ul: false,
+              ol: false,
+              quote: false,
+              sup: false,
+              sub: false,
+              table: false,
+              tableHasHeader: false,
+            }
           : cur,
       );
       return;
@@ -110,6 +169,7 @@ function RichTextField({
         ? (sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode?.parentElement)
         : null;
     const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
+    const activeTable = getActiveTableCell();
     const next = {
       bold: document.queryCommandState('bold'),
       italic: document.queryCommandState('italic'),
@@ -119,6 +179,8 @@ function RichTextField({
       quote: inQuote,
       sup: document.queryCommandState('superscript'),
       sub: document.queryCommandState('subscript'),
+      table: Boolean(activeTable),
+      tableHasHeader: activeTable ? tableHasHeaderRow(activeTable.table) : false,
     };
     setFmtActive((cur) =>
       cur.bold === next.bold &&
@@ -128,7 +190,9 @@ function RichTextField({
       cur.ol === next.ol &&
       cur.quote === next.quote &&
       cur.sup === next.sup &&
-      cur.sub === next.sub
+      cur.sub === next.sub &&
+      cur.table === next.table &&
+      cur.tableHasHeader === next.tableHasHeader
         ? cur
         : next,
     );
@@ -140,6 +204,30 @@ function RichTextField({
     return () => document.removeEventListener('selectionchange', onSelChange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Fecha o seletor de grade de tabela ao clicar fora ou apertar Esc
+  useEffect(() => {
+    if (!tablePicker) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (tablePopRef.current?.contains(target) || tableBtnRef.current?.contains(target)) return;
+      setTablePicker(null);
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setTablePicker(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [tablePicker]);
 
   useEffect(() => {
     const el = ref.current;
@@ -167,7 +255,8 @@ function RichTextField({
     const el = ref.current;
     if (!el) return;
     const raw = el.innerHTML;
-    const clean = hasFlashcardContent(raw) ? sanitizeFlashcardHtml(raw) : '';
+    const keep = hasFlashcardContent(raw) || /<table\b/i.test(raw);
+    const clean = keep ? sanitizeFlashcardHtml(raw) : '';
     lastHtmlRef.current = clean;
     onChange(clean);
   };
@@ -250,6 +339,275 @@ function RichTextField({
     refreshFmtState();
   };
 
+  const toggleTablePicker = () => {
+    if (tablePicker) {
+      setTablePicker(null);
+      return;
+    }
+    const el = ref.current;
+    const sel = window.getSelection();
+    if (el && sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+    } else {
+      savedRangeRef.current = null;
+    }
+    const btn = tableBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const popW = 196;
+    const popH = 224;
+    const pad = 10;
+    const left = Math.max(pad, Math.min(window.innerWidth - popW - pad, rect.right - popW));
+    const below = rect.bottom + 6;
+    const top = below + popH <= window.innerHeight - pad ? below : Math.max(pad, rect.top - popH - 6);
+    setTableHover({ rows: 2, cols: 2 });
+    setTablePicker({ left, top });
+  };
+
+  const insertTable = (rows: number, cols: number, withHeader: boolean) => {
+    const el = ref.current;
+    if (!el) return;
+    setTablePicker(null);
+
+    const table = document.createElement('table');
+    if (withHeader) {
+      const thead = document.createElement('thead');
+      const tr = document.createElement('tr');
+      for (let c = 0; c < cols; c++) {
+        const th = document.createElement('th');
+        th.innerHTML = '<br>';
+        tr.appendChild(th);
+      }
+      thead.appendChild(tr);
+      table.appendChild(thead);
+    }
+
+    const bodyRows = withHeader ? Math.max(0, rows - 1) : rows;
+    if (bodyRows > 0) {
+      const tbody = document.createElement('tbody');
+      for (let r = 0; r < bodyRows; r++) {
+        const tr = document.createElement('tr');
+        for (let c = 0; c < cols; c++) {
+          const td = document.createElement('td');
+          td.innerHTML = '<br>';
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+    }
+
+    el.focus();
+    const saved = savedRangeRef.current;
+    savedRangeRef.current = null;
+
+    let insertedAfterTable: HTMLTableElement | null = null;
+    if (saved && el.contains(saved.commonAncestorContainer)) {
+      const ancEl =
+        saved.commonAncestorContainer.nodeType === 1
+          ? (saved.commonAncestorContainer as HTMLElement)
+          : saved.commonAncestorContainer.parentElement;
+      const existingTable = ancEl?.closest('table') as HTMLTableElement | null;
+      if (existingTable && el.contains(existingTable)) {
+        insertedAfterTable = existingTable;
+      }
+    }
+
+    if (insertedAfterTable) {
+      insertedAfterTable.after(table);
+    } else if (saved && el.contains(saved.commonAncestorContainer)) {
+      saved.deleteContents();
+      saved.insertNode(table);
+    } else {
+      el.appendChild(table);
+    }
+
+    // Garante um parágrafo logo após a tabela para o usuário conseguir continuar digitando abaixo dela
+    if (!table.nextSibling) {
+      const spacer = document.createElement('div');
+      spacer.innerHTML = '<br>';
+      table.after(spacer);
+    }
+
+    const firstCell = table.querySelector<HTMLTableCellElement>('th, td');
+    focusCell(firstCell);
+    sync();
+    refreshFmtState();
+  };
+
+  const addTableRow = (where: 'above' | 'below' = 'below', focusFirstCol = false) => {
+    const info = getActiveTableCell();
+    if (!info) return;
+    const { table, row, colIndex } = info;
+    const colCount = Math.max(1, row.cells.length);
+    const inThead = row.parentElement?.tagName === 'THEAD';
+
+    const newRow = document.createElement('tr');
+    const cellTag = inThead && where === 'above' ? 'th' : 'td';
+    for (let c = 0; c < colCount; c++) {
+      const cell = document.createElement(cellTag);
+      cell.innerHTML = '<br>';
+      newRow.appendChild(cell);
+    }
+
+    if (inThead && where === 'below') {
+      let tbody = table.tBodies[0];
+      if (!tbody) {
+        tbody = document.createElement('tbody');
+        table.appendChild(tbody);
+      }
+      tbody.insertBefore(newRow, tbody.firstChild);
+    } else if (where === 'above') {
+      row.before(newRow);
+    } else {
+      row.after(newRow);
+    }
+
+    const targetCol = focusFirstCol ? 0 : Math.min(colIndex, newRow.cells.length - 1);
+    focusCell(newRow.cells[targetCol]);
+    sync();
+    refreshFmtState();
+  };
+
+  const removeTableRow = () => {
+    const el = ref.current;
+    const info = getActiveTableCell();
+    if (!el || !info) return;
+    const { table, row, colIndex } = info;
+    const allRows = Array.from(table.rows);
+    if (allRows.length <= 1) {
+      removeTable();
+      return;
+    }
+    const idx = allRows.indexOf(row);
+    const parentSection = row.parentElement;
+    row.remove();
+    if (parentSection && (parentSection.tagName === 'THEAD' || parentSection.tagName === 'TBODY') && parentSection.children.length === 0) {
+      parentSection.remove();
+    }
+    const remaining = Array.from(table.rows);
+    const nextRow = remaining[Math.min(idx, remaining.length - 1)];
+    if (nextRow) {
+      focusCell(nextRow.cells[Math.min(colIndex, nextRow.cells.length - 1)]);
+    }
+    sync();
+    refreshFmtState();
+  };
+
+  const addTableCol = () => {
+    const info = getActiveTableCell();
+    if (!info) return;
+    const { table, row, colIndex } = info;
+    const allRows = Array.from(table.rows);
+    for (const r of allRows) {
+      const isHeaderRow =
+        r.parentElement?.tagName === 'THEAD' ||
+        (r.cells.length > 0 && Array.from(r.cells).every((c) => c.tagName === 'TH'));
+      const cell = document.createElement(isHeaderRow ? 'th' : 'td');
+      cell.innerHTML = '<br>';
+      const insertAt = Math.min(colIndex + 1, r.cells.length);
+      if (insertAt >= r.cells.length) r.appendChild(cell);
+      else r.insertBefore(cell, r.cells[insertAt]);
+    }
+    focusCell(row.cells[Math.min(colIndex + 1, row.cells.length - 1)]);
+    sync();
+    refreshFmtState();
+  };
+
+  const removeTableCol = () => {
+    const info = getActiveTableCell();
+    if (!info) return;
+    const { table, row, colIndex } = info;
+    if (row.cells.length <= 1) {
+      removeTable();
+      return;
+    }
+    for (const r of Array.from(table.rows)) {
+      if (colIndex < r.cells.length) r.cells[colIndex].remove();
+    }
+    focusCell(row.cells[Math.min(colIndex, row.cells.length - 1)]);
+    sync();
+    refreshFmtState();
+  };
+
+  const toggleTableHeader = () => {
+    const info = getActiveTableCell();
+    if (!info) return;
+    const { table, row, colIndex } = info;
+    const allRows = Array.from(table.rows);
+    const firstRow = allRows[0];
+    if (!firstRow) return;
+    const activeRowIdx = Math.max(0, allRows.indexOf(row));
+    const hasHeader = tableHasHeaderRow(table);
+
+    const convertRowCells = (tr: HTMLTableRowElement, targetTag: 'th' | 'td') => {
+      const nextTr = document.createElement('tr');
+      for (const oldCell of Array.from(tr.cells)) {
+        const nextCell = document.createElement(targetTag);
+        nextCell.innerHTML = oldCell.innerHTML || '<br>';
+        nextTr.appendChild(nextCell);
+      }
+      return nextTr;
+    };
+
+    if (hasHeader) {
+      const converted = convertRowCells(firstRow, 'td');
+      let tbody = table.tBodies[0];
+      if (!tbody) {
+        tbody = document.createElement('tbody');
+        table.appendChild(tbody);
+      }
+      const oldHead = firstRow.parentElement?.tagName === 'THEAD' ? firstRow.parentElement : null;
+      firstRow.remove();
+      if (oldHead && oldHead.children.length === 0) oldHead.remove();
+      tbody.insertBefore(converted, tbody.firstChild);
+    } else {
+      const converted = convertRowCells(firstRow, 'th');
+      const oldBody = firstRow.parentElement?.tagName === 'TBODY' ? firstRow.parentElement : null;
+      firstRow.remove();
+      if (oldBody && oldBody.children.length === 0) oldBody.remove();
+      let thead = table.tHead;
+      if (!thead) {
+        thead = document.createElement('thead');
+        table.insertBefore(thead, table.firstChild);
+      }
+      thead.appendChild(converted);
+    }
+
+    const updatedRows = Array.from(table.rows);
+    const targetRow = updatedRows[Math.min(activeRowIdx, updatedRows.length - 1)];
+    if (targetRow) {
+      focusCell(targetRow.cells[Math.min(colIndex, targetRow.cells.length - 1)]);
+    }
+    sync();
+    refreshFmtState();
+  };
+
+  const removeTable = () => {
+    const el = ref.current;
+    const info = getActiveTableCell();
+    if (!el || !info) return;
+    const { table } = info;
+    const nextFocus = table.nextSibling || table.previousSibling;
+    table.remove();
+    el.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      if (nextFocus && el.contains(nextFocus)) {
+        range.selectNodeContents(nextFocus);
+        range.collapse(true);
+      } else {
+        range.selectNodeContents(el);
+        range.collapse(false);
+      }
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    sync();
+    refreshFmtState();
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key === 'Enter') {
@@ -258,6 +616,22 @@ function RichTextField({
       return;
     }
     if (e.key === 'Tab') {
+      const cellInfo = getActiveTableCell();
+      if (cellInfo) {
+        e.preventDefault();
+        const allCells = Array.from(cellInfo.table.querySelectorAll<HTMLTableCellElement>('th, td'));
+        const curIdx = allCells.indexOf(cellInfo.cell);
+        if (curIdx !== -1) {
+          if (e.shiftKey) {
+            if (curIdx > 0) focusCell(allCells[curIdx - 1]);
+          } else if (curIdx + 1 < allCells.length) {
+            focusCell(allCells[curIdx + 1]);
+          } else {
+            addTableRow('below', true);
+          }
+        }
+        return;
+      }
       const sel = window.getSelection();
       const anchorEl =
         sel && sel.rangeCount > 0
@@ -393,6 +767,18 @@ function RichTextField({
           >
             <Subscript size={13} />
           </button>
+          <button
+            ref={tableBtnRef}
+            type="button"
+            className={`fc-fmt-btn${fmtActive.table || tablePicker ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); toggleTablePicker(); }}
+            title="Inserir tabela"
+            aria-label="Inserir tabela"
+            aria-expanded={Boolean(tablePicker)}
+            aria-haspopup="dialog"
+          >
+            <Table2 size={13} />
+          </button>
 
           {allowCloze && (
             <>
@@ -446,6 +832,118 @@ function RichTextField({
           />
         </div>
       </div>
+      {fmtActive.table && (
+        <div className="fc-table-bar" role="toolbar" aria-label="Controles da tabela">
+          <span className="fc-table-bar-lbl">Tabela</span>
+          <button
+            type="button"
+            className="fc-table-bar-btn"
+            onMouseDown={(e) => { e.preventDefault(); addTableRow('below'); }}
+            title="Adicionar linha abaixo (ou pressione Tab na última célula)"
+          >
+            + Linha
+          </button>
+          <button
+            type="button"
+            className="fc-table-bar-btn"
+            onMouseDown={(e) => { e.preventDefault(); removeTableRow(); }}
+            title="Remover linha atual"
+          >
+            − Linha
+          </button>
+          <span className="fc-fmt-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="fc-table-bar-btn"
+            onMouseDown={(e) => { e.preventDefault(); addTableCol(); }}
+            title="Adicionar coluna à direita"
+          >
+            + Coluna
+          </button>
+          <button
+            type="button"
+            className="fc-table-bar-btn"
+            onMouseDown={(e) => { e.preventDefault(); removeTableCol(); }}
+            title="Remover coluna atual"
+          >
+            − Coluna
+          </button>
+          <span className="fc-fmt-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`fc-table-bar-btn${fmtActive.tableHasHeader ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); toggleTableHeader(); }}
+            title="Ativar ou desativar linha de cabeçalho"
+            aria-pressed={fmtActive.tableHasHeader}
+          >
+            Cabeçalho
+          </button>
+          <button
+            type="button"
+            className="fc-table-bar-btn danger"
+            onMouseDown={(e) => { e.preventDefault(); removeTable(); }}
+            title="Excluir tabela"
+            aria-label="Excluir tabela"
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      )}
+      {tablePicker && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={tablePopRef}
+          className="fc-table-pop"
+          style={{ left: tablePicker.left, top: tablePicker.top }}
+          role="dialog"
+          aria-label="Escolher dimensões da tabela"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="fc-table-pop-head">
+            <span>Inserir tabela</span>
+            <b className="num">{tableHover.cols} × {tableHover.rows}</b>
+          </div>
+          <div className="fc-table-grid" role="grid" aria-label="Grade de colunas e linhas">
+            {Array.from({ length: 6 }, (_, rIdx) => {
+              const r = rIdx + 1;
+              return Array.from({ length: 6 }, (_, cIdx) => {
+                const c = cIdx + 1;
+                const active = r <= tableHover.rows && c <= tableHover.cols;
+                const isHead = tableWithHeader && r === 1 && active;
+                return (
+                  <button
+                    key={`${r}-${c}`}
+                    type="button"
+                    className={`fc-table-cell${active ? ' on' : ''}${isHead ? ' head' : ''}`}
+                    onMouseEnter={() => setTableHover({ rows: r, cols: c })}
+                    onFocus={() => setTableHover({ rows: r, cols: c })}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertTable(r, c, tableWithHeader);
+                    }}
+                    aria-label={`Tabela de ${c} ${c === 1 ? 'coluna' : 'colunas'} por ${r} ${r === 1 ? 'linha' : 'linhas'}`}
+                  />
+                );
+              });
+            })}
+          </div>
+          <label
+            className="fc-table-pop-opt"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setTableWithHeader((v) => !v);
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={tableWithHeader}
+              onChange={() => {}}
+              tabIndex={-1}
+            />
+            <span>Linha de cabeçalho</span>
+          </label>
+        </div>,
+        document.body,
+      )}
       <div
         ref={ref}
         contentEditable
