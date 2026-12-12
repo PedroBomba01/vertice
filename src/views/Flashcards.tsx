@@ -76,6 +76,13 @@ import { dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
 import { Collapse, Empty, Mark, Modal, Toggle } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
+import {
+  buildTagTree,
+  FilterSelectPopover,
+  matchesTagPath,
+  TagTreePopover,
+  type FilterSelectOption,
+} from '../components/FlashcardFilterPopovers';
 
 const NO_SUBJECT = '_none';
 const INITIAL_VISIBLE_ROWS = 40;
@@ -237,6 +244,7 @@ export default function Flashcards({
   const [filterSubj, setFilterSubj] = useState<string>(scopeSubjectId || 'all');
   const [filterState, setFilterState] = useState<'all' | 'due' | 'new' | 'learning' | 'review' | 'suspended'>('all');
   const [filterTag, setFilterTag] = useState<string>('all');
+  const [openFilterMenu, setOpenFilterMenu] = useState<'subj' | 'state' | 'tag' | null>(null);
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -463,15 +471,59 @@ export default function Flashcards({
   // Agrupa notas Cloze irmãs (c1, c2, ...) em 1 único item no Explorar + pré-calcula busca
   const browseGroups = useMemo(() => groupFlashcardsForBrowse(scopedCards), [scopedCards]);
 
-  const allTags = useMemo(() => {
-    const set = new Set<string>();
+  const tagTree = useMemo(() => buildTagTree(browseGroups), [browseGroups]);
+
+  const subjectFilterOptions = useMemo<FilterSelectOption[]>(() => {
+    const countsByDeck = new Map<string, number>();
     for (let i = 0; i < browseGroups.length; i++) {
-      for (const t of browseGroups[i].tags) {
-        if (t.trim()) set.add(t.trim());
+      const key = browseGroups[i].primary.subjectId || NO_SUBJECT;
+      countsByDeck.set(key, (countsByDeck.get(key) || 0) + 1);
+    }
+    const subtreeCount = (deckId: string) => {
+      const sub = deckTree.subtreeMap.get(deckId);
+      if (!sub) return countsByDeck.get(deckId) || 0;
+      let sum = 0;
+      for (const id of sub) sum += countsByDeck.get(id) || 0;
+      return sum;
+    };
+
+    const opts: FilterSelectOption[] = [
+      { value: 'all', label: 'Todas as matérias', count: browseGroups.length },
+    ];
+    for (const d of deckTree.allDecks) {
+      opts.push({
+        value: d.id,
+        label: d.name,
+        depth: d.depth,
+        count: subtreeCount(d.id),
+      });
+    }
+    for (const s of subjects) {
+      if (!deckTree.subtreeMap.has(s.id)) {
+        opts.push({ value: s.id, label: s.name, count: countsByDeck.get(s.id) || 0 });
       }
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
-  }, [browseGroups]);
+    if (!deckTree.subtreeMap.has(NO_SUBJECT)) {
+      opts.push({
+        value: NO_SUBJECT,
+        label: 'Sem matéria',
+        count: countsByDeck.get(NO_SUBJECT) || 0,
+      });
+    }
+    return opts;
+  }, [browseGroups, deckTree.allDecks, deckTree.subtreeMap, subjects]);
+
+  const statusFilterOptions = useMemo<FilterSelectOption[]>(
+    () => [
+      { value: 'all', label: 'Todos os status' },
+      { value: 'due', label: 'Para revisar hoje', dotColor: 'var(--amber)' },
+      { value: 'new', label: 'Novos', dotColor: 'var(--water)' },
+      { value: 'learning', label: 'Aprendendo', dotColor: 'var(--fire)' },
+      { value: 'review', label: 'Em revisão', dotColor: 'var(--go)' },
+      { value: 'suspended', label: 'Suspensos', dotColor: 'var(--text-3)' },
+    ],
+    [],
+  );
 
   const filteredBrowse = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -491,7 +543,7 @@ export default function Flashcards({
           return false;
         }
       }
-      if (filterTag !== 'all' && !g.tags.includes(filterTag)) return false;
+      if (filterTag !== 'all' && !matchesTagPath(g.tags, filterTag)) return false;
 
       if (filterState === 'suspended') {
         if (!g.cards.some((c) => c.suspended)) return false;
@@ -515,6 +567,31 @@ export default function Flashcards({
       return true;
     });
   }, [browseGroups, scopeSubjectId, filterSubj, deckTree.subtreeMap, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, nowTick]);
+
+  const filteredSuspendStats = useMemo(() => {
+    const activeIds: string[] = [];
+    const suspendedIds: string[] = [];
+    let activeGroups = 0;
+    let suspendedGroups = 0;
+    for (let i = 0; i < filteredBrowse.length; i++) {
+      const g = filteredBrowse[i];
+      let hasActive = false;
+      let hasSuspended = false;
+      for (let j = 0; j < g.cards.length; j++) {
+        const c = g.cards[j];
+        if (c.suspended) {
+          suspendedIds.push(c.id);
+          hasSuspended = true;
+        } else {
+          activeIds.push(c.id);
+          hasActive = true;
+        }
+      }
+      if (hasActive) activeGroups++;
+      if (hasSuspended) suspendedGroups++;
+    }
+    return { activeIds, suspendedIds, activeGroups, suspendedGroups };
+  }, [filteredBrowse]);
 
   // Reinicia paginação ao mudar filtros ou aba
   useEffect(() => {
@@ -1041,69 +1118,83 @@ export default function Flashcards({
                   />
                 </div>
                 {!scopeSubjectId && (
-                  <select
-                    className="field"
-                    style={{ width: 'auto' }}
+                  <FilterSelectPopover
+                    open={openFilterMenu === 'subj'}
+                    onOpenChange={(next) => setOpenFilterMenu(next ? 'subj' : null)}
                     value={filterSubj}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      startTransition(() => setFilterSubj(val));
-                    }}
-                  >
-                    <option value="all">Todas as matérias</option>
-                    {deckTree.allDecks.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.depth > 0 ? `${'\u00A0\u00A0'.repeat(d.depth)}↳ ` : ''}
-                        {d.name}
-                      </option>
-                    ))}
-                    {subjects
-                      .filter((s) => !deckTree.subtreeMap.has(s.id))
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    {!deckTree.subtreeMap.has(NO_SUBJECT) && (
-                      <option value={NO_SUBJECT}>Sem matéria</option>
-                    )}
-                  </select>
+                    onChange={(val) => startTransition(() => setFilterSubj(val))}
+                    options={subjectFilterOptions}
+                    searchable
+                    searchPlaceholder="Buscar matéria…"
+                    ariaLabel="Filtrar por matéria"
+                  />
                 )}
-                <select
-                  className="field"
-                  style={{ width: 'auto' }}
+                <FilterSelectPopover
+                  open={openFilterMenu === 'state'}
+                  onOpenChange={(next) => setOpenFilterMenu(next ? 'state' : null)}
                   value={filterState}
-                  onChange={(e) => {
-                    const val = e.target.value as typeof filterState;
-                    startTransition(() => setFilterState(val));
-                  }}
-                >
-                  <option value="all">Todos os status</option>
-                  <option value="due">Para revisar hoje</option>
-                  <option value="new">Novos</option>
-                  <option value="learning">Aprendendo</option>
-                  <option value="review">Em revisão</option>
-                  <option value="suspended">Suspensos</option>
-                </select>
-                {allTags.length > 0 && (
-                  <select
-                    className="field"
-                    style={{ width: 'auto', maxWidth: 200 }}
+                  onChange={(val) => startTransition(() => setFilterState(val as typeof filterState))}
+                  options={statusFilterOptions}
+                  ariaLabel="Filtrar por status"
+                />
+                {tagTree.length > 0 && (
+                  <TagTreePopover
+                    open={openFilterMenu === 'tag'}
+                    onOpenChange={(next) => setOpenFilterMenu(next ? 'tag' : null)}
                     value={filterTag}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      startTransition(() => setFilterTag(val));
-                    }}
-                  >
-                    <option value="all">Todas as tags</option>
-                    {allTags.map((t) => (
-                      <option key={t} value={t}>#{t}</option>
-                    ))}
-                  </select>
+                    onChange={(val) => startTransition(() => setFilterTag(val))}
+                    tree={tagTree}
+                    totalCount={browseGroups.length}
+                  />
                 )}
+                {filteredBrowse.length > 0 && (() => {
+                  const willReactivate = filterState === 'suspended' || filteredSuspendStats.activeIds.length === 0;
+                  const targetIds = willReactivate ? filteredSuspendStats.suspendedIds : filteredSuspendStats.activeIds;
+                  const targetGroups = willReactivate ? filteredSuspendStats.suspendedGroups : filteredSuspendStats.activeGroups;
+                  if (targetIds.length === 0) return null;
+                  const title = willReactivate
+                    ? `Reativar ${targetGroups === 1 ? '1 card filtrado' : `${targetGroups} cards filtrados`}`
+                    : `Suspender ${targetGroups === 1 ? '1 card filtrado' : `${targetGroups} cards filtrados`}`;
+                  return (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={title}
+                      aria-label={title}
+                      onClick={async () => {
+                        const cardsSuffix = targetIds.length !== targetGroups ? ` (${targetIds.length} cartões)` : '';
+                        const countLabel = targetGroups === 1 ? '1 card' : `${targetGroups} cards`;
+                        const ok = await ask(
+                          willReactivate
+                            ? `Reativar ${countLabel}${cardsSuffix}?`
+                            : `Suspender ${countLabel}${cardsSuffix}?`,
+                          {
+                            text: willReactivate
+                              ? 'Todos os cards suspensos no filtro atual voltarão para a fila de revisões.'
+                              : 'Todos os cards ativos no filtro atual ficarão pausados e não aparecerão nas revisões até serem reativados.',
+                            action: willReactivate ? 'Reativar cards' : 'Suspender cards',
+                          },
+                        );
+                        if (ok) {
+                          setFlashcardsSuspendedBatch(targetIds, !willReactivate);
+                          notify(
+                            willReactivate
+                              ? `${targetIds.length} ${targetIds.length === 1 ? 'cartão reativado' : 'cartões reativados'}.`
+                              : `${targetIds.length} ${targetIds.length === 1 ? 'cartão suspenso' : 'cartões suspensos'}.`,
+                          );
+                        }
+                      }}
+                    >
+                      {willReactivate ? <PlayCircle size={15} /> : <PauseCircle size={15} />}
+                    </button>
+                  );
+                })()}
                 {filteredBrowse.length > 1 && (
                   <button
                     type="button"
-                    className="btn sm ghost"
-                    title="Apagar todos os cards exibidos neste filtro"
+                    className="icon-btn"
+                    title={`Apagar todos os ${filteredBrowse.length} cards exibidos neste filtro`}
+                    aria-label={`Apagar ${filteredBrowse.length} cards filtrados`}
                     onClick={async () => {
                       const ids: string[] = [];
                       for (const g of filteredBrowse) {
@@ -1123,7 +1214,7 @@ export default function Flashcards({
                       }
                     }}
                   >
-                    <Trash2 size={13} />Limpar ({filteredBrowse.length})
+                    <Trash2 size={15} />
                   </button>
                 )}
               </div>
@@ -2097,7 +2188,7 @@ function ReviewSession({
   // Atalhos de teclado estilo Anki (+ S / Seta direita para pular, +/- tamanho do texto)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.overlay')) return;
+      if (document.querySelector('.overlay:not(.closing)')) return;
       const t = e.target as HTMLElement | null;
       if (t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable)) return;
 
@@ -2134,20 +2225,30 @@ function ReviewSession({
         return;
       }
 
+      const isSpace = e.code === 'Space' || e.key === ' ';
+      const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter';
+
       if (!revealed) {
-        if (e.code === 'Space' || e.key === 'Enter') {
+        if (isSpace || isEnter) {
           e.preventDefault();
+          if (e.repeat) return;
+          t?.blur?.();
           setRevealed(true);
         }
       } else {
-        if (e.key === '1') { e.preventDefault(); handleRate(1); }
-        else if (e.key === '2') { e.preventDefault(); handleRate(2); }
-        else if (e.key === '3' || e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); handleRate(3); }
-        else if (e.key === '4') { e.preventDefault(); handleRate(4); }
+        if (e.key === '1') { e.preventDefault(); t?.blur?.(); handleRate(1); }
+        else if (e.key === '2') { e.preventDefault(); t?.blur?.(); handleRate(2); }
+        else if (e.key === '3' || isSpace || isEnter) {
+          e.preventDefault();
+          if (e.repeat) return;
+          t?.blur?.();
+          handleRate(3);
+        }
+        else if (e.key === '4') { e.preventDefault(); t?.blur?.(); handleRate(4); }
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   });
 
   const isPaper = (fcSettings.cardStyle ?? 'paper') === 'paper';
@@ -2433,14 +2534,6 @@ function ReviewSession({
                   )}
                   {!deckLabel && !headerLabel && <span className="fc-kicker-subj">Sem matéria</span>}
                 </div>
-                {currentCard.kind === 'cloze' && currentSiblingsCount > 1 && (
-                  <span
-                    className="fc-kicker-cloze num"
-                    title={`Omissão c${currentCard.clozeIndex || 1} de ${currentSiblingsCount} cartões desta nota`}
-                  >
-                    c{currentCard.clozeIndex || 1} · {currentSiblingsCount} omissões
-                  </span>
-                )}
               </div>
 
               <div className="fc-card-body">
@@ -2510,7 +2603,7 @@ function ReviewSession({
                     <span className="fc-rate-int num">{previews[2].label}</span>
                     <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
                   </button>
-                  <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)}>
+                  <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)} title="Avaliar como Bom (3 ou Espaço)">
                     <span className="fc-rate-int num">{previews[3].label}</span>
                     <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
                   </button>
