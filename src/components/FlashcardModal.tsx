@@ -30,6 +30,7 @@ import {
   hasFlashcardContent,
   removeClozeIndexFromHtml,
   renderClozeHtml,
+  renderFlashcardHtml,
   resolveFlashcardSettings,
   sanitizeFlashcardHtml,
   stripHtmlToText,
@@ -951,21 +952,21 @@ export function FlashcardEditorModal({
                                   dangerouslySetInnerHTML={{
                                     __html: item.kind === 'cloze'
                                       ? renderClozeHtml(item.front, extractClozeIndices(item.front)[0] || 1, true)
-                                      : sanitizeFlashcardHtml(item.front),
+                                      : renderFlashcardHtml(item.front),
                                   }}
                                 />
                                 {item.kind === 'basic' && item.back && (
                                   <div
                                     className="fc-rich"
                                     style={{ fontSize: 13, color: 'var(--text-2)', paddingTop: 4, borderTop: '1px solid var(--line)' }}
-                                    dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(item.back) }}
+                                    dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(item.back) }}
                                   />
                                 )}
                                 {item.extra && (
                                   <div
                                     className="fc-rich"
                                     style={{ fontSize: 12, color: 'var(--text-3)' }}
-                                    dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(item.extra) }}
+                                    dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(item.extra) }}
                                   />
                                 )}
                               </div>
@@ -1394,9 +1395,6 @@ export function AnkiTransferModal({
 
         {tab === 'import' ? (
           <>
-            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              No Anki, exporte o baralho em <b>Pacote de baralhos do Anki (.apkg)</b> ou <b>Notas em texto simples (.txt)</b>. Subbaralhos (como <code>CONCURSOS::Física</code>), <b>negrito</b>, <i>itálico</i>, <u>sublinhado</u> e omissões <code>{'{{c1::...}}'}</code> são importados automaticamente.
-            </p>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
               <button type="button" className="btn" disabled={apkgLoading} onClick={pickImportFile}>
                 <Upload size={14} />{apkgLoading ? 'Lendo pacote do Anki…' : 'Escolher arquivo (.apkg, .txt, .csv, .json)'}
@@ -1534,13 +1532,13 @@ export function AnkiTransferModal({
                           __html:
                             c.kind === 'cloze'
                               ? renderClozeHtml(c.front, extractClozeIndices(c.front)[0] || 1, true)
-                              : sanitizeFlashcardHtml(c.front),
+                              : renderFlashcardHtml(c.front),
                         }}
                       />
                       {c.kind === 'basic' && c.back && (
                         <div
                           className="fc-rich fc-import-preview-back"
-                          dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(c.back) }}
+                          dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(c.back) }}
                         />
                       )}
                     </div>

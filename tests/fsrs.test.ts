@@ -23,6 +23,7 @@ import {
   removeClozeIndexFromHtml,
   renderAllClozesHtml,
   renderClozeHtml,
+  renderFlashcardHtml,
   resolveDeckFlashcardSettings,
   resolveFlashcardSettings,
   retrievability,
@@ -39,6 +40,7 @@ import {
   exportFlashcardsToJson,
   parseAnkiImport,
   parseImportedFlashcards,
+  resolveAnkiNoteFields,
 } from '../src/lib/ankiTransfer';
 import { parseApkgFile } from '../src/lib/apkg';
 import type { Flashcard, FlashcardReviewLog } from '../src/lib/types';
@@ -667,5 +669,312 @@ describe('cloze, sanitização semântica e transferência Anki', () => {
     assert.equal(cyclic.self.parentId, undefined);
     const resolved = resolveFlashcardSettings({ deckLayout: backToRoot });
     assert.deepEqual(resolved.deckLayout, backToRoot);
+  });
+
+  it('renderiza fórmulas LaTeX/MathJax (KaTeX + química mhchem), protege < em desigualdades e preserva R$', () => {
+    // Inline \( ... \) e bloco \[ ... \] e [$] ... [/$]
+    const inlineMath = renderFlashcardHtml('Potência: \\((a^n)^m = a^{n \\cdot m}\\)');
+    assert.ok(inlineMath.includes('katex'), 'Deve renderizar HTML do KaTeX');
+    assert.ok(!inlineMath.includes('\\((a^n)'), 'Não deve exibir delimitadores crus \\( ... \\)');
+
+    const blockMath = renderFlashcardHtml('\\[F = G \\frac{M \\cdot m}{d^{2}}\\]');
+    assert.ok(blockMath.includes('katex-display'), 'Equação em bloco deve usar katex-display');
+
+    const legacyAnkiMath = renderFlashcardHtml('[$]E = mc^2[/$]');
+    assert.ok(legacyAnkiMath.includes('katex'));
+    assert.ok(!legacyAnkiMath.includes('[$]'));
+
+    // Química (mhchem): renderiza sem erro do KaTeX (e sem \\ce cru na camada HTML visível)
+    const chem = renderFlashcardHtml('\\(\\ce{2H2 + O2 -> 2H2O}\\)');
+    const chemHtmlOnly = chem.replace(/<span class="katex-mathml">[\s\S]*?<\/span>/g, '');
+    assert.ok(chem.includes('katex'));
+    assert.ok(!chem.includes('katex-error'), 'mhchem deve compilar \\ce{...} sem katex-error');
+    assert.ok(!chemHtmlOnly.includes('\\ce{'));
+
+    // Desigualdade com < dentro de LaTeX não pode ser comida pela sanitização HTML
+    const ineqSanitized = sanitizeFlashcardHtml('Intervalo: \\(0 < x < 10\\)');
+    assert.ok(ineqSanitized.includes('&lt;'), 'Sinal < em matemática deve ser escapado para não ser descartado como tag');
+    const ineqRendered = renderFlashcardHtml('Intervalo: \\(0 < x < 10\\)');
+    assert.ok(ineqRendered.includes('katex'));
+    assert.ok(ineqRendered.includes('&lt;') || ineqRendered.includes('<'));
+
+    // Moeda brasileira R$ não deve virar matemática
+    const currency = renderFlashcardHtml('A multa é de R$ 50,00 e pode chegar a R$ 100,00.');
+    assert.ok(!currency.includes('katex'));
+    assert.ok(currency.includes('R$ 50,00'));
+    assert.ok(currency.includes('R$ 100,00'));
+  });
+
+  it('suporta Cloze com chaves aninhadas de LaTeX fora e dentro de delimitadores matemáticos', () => {
+    // Caso 1: Cloze envolvendo fórmula com chaves aninhadas }} (o caso real do print do usuário)
+    const clozeOutside = '\\((a^n)^m = \\){{c1::\\(a^{n \\cdot m}\\)}} e {{c2::\\(F = G \\frac{M \\cdot m}{d^{2}}\\)}}';
+    assert.deepEqual(extractClozeIndices(clozeOutside), [1, 2]);
+    assert.deepEqual(extractClozeTerms(clozeOutside, 2), ['\\(F = G \\frac{M \\cdot m}{d^{2}}\\)']);
+
+    const c1Hidden = renderClozeHtml(clozeOutside, 1, false);
+    assert.ok(c1Hidden.includes('katex'));
+    assert.ok(c1Hidden.includes('[…]'));
+    assert.ok(!c1Hidden.includes('{{c1::'));
+    assert.ok(!c1Hidden.includes('{{c2::'));
+
+    const c1Revealed = renderClozeHtml(clozeOutside, 1, true);
+    assert.ok(c1Revealed.includes('fc-cloze revealed'));
+    assert.ok(c1Revealed.includes('katex'));
+    assert.ok(!c1Revealed.includes('\\(a^{n'));
+
+    const allRendered = renderAllClozesHtml(clozeOutside);
+    const allRenderedHtmlOnly = allRendered.replace(/<span class="katex-mathml">[\s\S]*?<\/span>/g, '');
+    assert.ok(allRendered.includes('katex'));
+    assert.ok(!allRendered.includes('{{c1::'));
+    assert.ok(!allRenderedHtmlOnly.includes('}}'));
+
+    // Remover apenas c2 preserva fórmula inteira de c2 sem truncar nas chaves internas }}
+    const withoutC2 = removeClozeIndexFromHtml(clozeOutside, 2);
+    assert.deepEqual(extractClozeIndices(withoutC2), [1]);
+    assert.ok(withoutC2.includes('\\(F = G \\frac{M \\cdot m}{d^{2}}\\)'));
+    assert.ok(!withoutC2.includes('{{c2::'));
+
+    // Caso 2: Cloze DENTRO de \( ... \)
+    const clozeInside = '\\((a^n)^m = {{c1::a^{n \\cdot m}}}\\)';
+    assert.deepEqual(extractClozeIndices(clozeInside), [1]);
+
+    const insideHidden = renderClozeHtml(clozeInside, 1, false);
+    assert.ok(insideHidden.includes('katex'));
+    assert.ok(insideHidden.includes('[…]'));
+    assert.ok(!insideHidden.includes('{{c1::'));
+    assert.ok(!insideHidden.includes('katex-error'));
+
+    const insideRevealed = renderClozeHtml(clozeInside, 1, true);
+    assert.ok(insideRevealed.includes('katex'));
+    assert.ok(insideRevealed.includes('#d97706'));
+    assert.ok(!insideRevealed.includes('{{c1::'));
+    assert.ok(!insideRevealed.includes('katex-error'));
+  });
+
+  it('resolve templates do Anki (.apkg clássico e v18), cards múltiplos, cabeçalho "Ortografia" e baralho filtrado', async () => {
+    const SQL = await initSqlJs();
+
+    // 1) Schema clássico com template personalizado (Assunto="Ortografia", Leitura=pergunta) + cartão reverso opcional + baralho filtrado (odid)
+    const dbClassic = new SQL.Database();
+    dbClassic.run(`
+      CREATE TABLE col (id INTEGER PRIMARY KEY, decks TEXT, models TEXT);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, tags TEXT, flds TEXT);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, odid INTEGER, ord INTEGER);
+    `);
+    const decksJson = JSON.stringify({
+      10: { name: 'CONCURSOS::Língua Portuguesa' },
+      99: { name: 'Baralho Filtrado Hoje' },
+    });
+    const modelsJson = JSON.stringify({
+      501: {
+        name: 'Português Personalizado',
+        type: 0,
+        flds: [{ name: 'Assunto' }, { name: 'Leitura' }, { name: 'Resposta' }, { name: 'Bizu' }],
+        tmpls: [
+          {
+            ord: 0,
+            name: 'Cartão 1',
+            qfmt: '<div class="header">{{Assunto}}</div><div class="question">{{Leitura}}</div>',
+            afmt: '{{FrontSide}}<hr id=answer>{{Resposta}}<div class="extra">{{Bizu}}</div>',
+          },
+        ],
+      },
+      502: {
+        name: 'Básico e Reverso Opcional',
+        type: 0,
+        flds: [{ name: 'Frente' }, { name: 'Verso' }, { name: 'Add Reverse' }],
+        tmpls: [
+          { ord: 0, name: 'Frente -> Verso', qfmt: '{{Frente}}', afmt: '{{FrontSide}}<hr id=answer>{{Verso}}' },
+          { ord: 1, name: 'Verso -> Frente', qfmt: '{{#Add Reverse}}{{Verso}}{{/Add Reverse}}', afmt: '{{FrontSide}}<hr id=answer>{{Frente}}' },
+        ],
+      },
+    });
+    dbClassic.run(`INSERT INTO col VALUES (1, ?, ?);`, [decksJson, modelsJson]);
+    dbClassic.run(
+      `INSERT INTO notes VALUES
+        (1, 'g1', 501, ' portugues ortografia ', 'Ortografia\x1fQual a grafia correta: <b>exceção</b> ou <b>excessão</b>?\x1f<b>Exceção</b> (com ç).\x1fDeriva do latim exceptio.'),
+        (2, 'g2', 502, ' vocabulario ', 'Hidro\x1fÁgua\x1fy');`,
+    );
+    // Card 1 está em baralho filtrado (did=99, odid=10) → deve ir para Língua Portuguesa
+    // Note 2 tem dois cartões ativos (ord=0 e ord=1)
+    dbClassic.run(`INSERT INTO cards VALUES (101, 1, 99, 10, 0), (201, 2, 10, 0, 0), (202, 2, 10, 0, 1);`);
+
+    const zipClassic = new JSZip();
+    zipClassic.file('collection.anki21', dbClassic.export());
+    dbClassic.close();
+    const resClassic = await parseApkgFile(await zipClassic.generateAsync({ type: 'uint8array' }));
+
+    assert.equal(resClassic.error, undefined);
+    assert.equal(resClassic.cards.length, 3);
+
+    const ptCard = resClassic.cards[0];
+    assert.equal(ptCard.deckSubject, 'Língua Portuguesa');
+    assert.equal(ptCard.header, 'Ortografia');
+    assert.ok(ptCard.front.includes('exceção'), 'A pergunta deve vir do campo Leitura, não de "Ortografia"');
+    assert.ok(!ptCard.front.includes('Ortografia'));
+    assert.ok(ptCard.back.includes('Exceção'));
+    assert.ok(ptCard.extra?.includes('exceptio'));
+
+    // Cartão 1 e Cartão 2 (reverso) da nota 2 sem vazar "y" em extra
+    const fwd = resClassic.cards[1];
+    const rev = resClassic.cards[2];
+    assert.equal(fwd.front, 'Hidro');
+    assert.equal(fwd.back, 'Água');
+    assert.equal(fwd.extra, undefined);
+    assert.equal(rev.front, 'Água');
+    assert.equal(rev.back, 'Hidro');
+    assert.equal(rev.extra, undefined);
+
+    // 2) Schema v18 com protobuf em templates.config (qfmt campo 1, afmt campo 2) e notetypes.config (kind=1 -> cloze)
+    function encodeVarint(v: number): number[] {
+      const out: number[] = [];
+      let n = v >>> 0;
+      while (n >= 0x80) {
+        out.push((n & 0x7f) | 0x80);
+        n >>>= 7;
+      }
+      out.push(n);
+      return out;
+    }
+    function encodePbString(fieldNum: number, text: string): Uint8Array {
+      const bytes = new TextEncoder().encode(text);
+      const header = [...encodeVarint((fieldNum << 3) | 2), ...encodeVarint(bytes.length)];
+      const res = new Uint8Array(header.length + bytes.length);
+      res.set(header, 0);
+      res.set(bytes, header.length);
+      return res;
+    }
+    function concatBytes(...parts: Uint8Array[]): Uint8Array {
+      const total = parts.reduce((s, p) => s + p.length, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        out.set(p, off);
+        off += p.length;
+      }
+      return out;
+    }
+
+    const db18 = new SQL.Database();
+    db18.run(`
+      CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+      CREATE TABLE notetypes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, config BLOB);
+      CREATE TABLE fields (ntid INTEGER, ord INTEGER, name TEXT);
+      CREATE TABLE templates (ntid INTEGER, ord INTEGER, name TEXT, config BLOB);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, tags TEXT, flds TEXT);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, odid INTEGER, ord INTEGER);
+    `);
+    db18.run(`INSERT INTO decks VALUES (10, 'CONCURSOS\x1fLíngua Portuguesa');`);
+    // notetype kind=0 (basic) mas com campos sem nomes óbvios ('TagTopico', 'CardLeitura', 'CardResposta')
+    db18.run(`INSERT INTO notetypes VALUES (100, 'Modelo Próprio', ?);`, [new Uint8Array([0x08, 0x00])]);
+    db18.run(`INSERT INTO fields VALUES (100, 0, 'TagTopico'), (100, 1, 'CardLeitura'), (100, 2, 'CardResposta');`);
+    const tmplConfig = concatBytes(
+      encodePbString(1, '<span class="tema">{{TagTopico}}</span><p>{{CardLeitura}}</p>'),
+      encodePbString(2, '{{FrontSide}}<hr id=answer>{{CardResposta}}'),
+    );
+    db18.run(`INSERT INTO templates VALUES (100, 0, 'Leitura', ?);`, [tmplConfig]);
+    db18.run(`INSERT INTO notes VALUES (1, 'g1', 100, '', 'Ortografia\x1fQuando se usa <b>por que</b> separado?\x1fEm perguntas ou quando equivale a <i>pelo qual</i>.');`);
+    db18.run(`INSERT INTO cards VALUES (1001, 1, 10, 0, 0);`);
+
+    const zip18 = new JSZip();
+    zip18.file('collection.anki21b', db18.export());
+    db18.close();
+    const res18 = await parseApkgFile(await zip18.generateAsync({ type: 'uint8array' }));
+    assert.equal(res18.error, undefined);
+    assert.equal(res18.cards.length, 1);
+    assert.equal(res18.cards[0].header, 'Ortografia');
+    assert.ok(res18.cards[0].front.includes('por que'));
+    assert.ok(res18.cards[0].back.includes('pelo qual'));
+  });
+
+  it('extrai imagens embutidas no .apkg (tabela media), preserva campos somente-imagem e sobrevive ao ciclo JSON', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(`
+      CREATE TABLE col (id INTEGER PRIMARY KEY, decks TEXT, models TEXT);
+      CREATE TABLE notes (id INTEGER PRIMARY KEY, guid TEXT, mid INTEGER, tags TEXT, flds TEXT);
+      CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, ord INTEGER);
+    `);
+    const decksJson = JSON.stringify({ 10: { name: 'CONCURSOS::Língua Portuguesa' } });
+    const modelsJson = JSON.stringify({
+      601: {
+        name: 'Básico com Tema',
+        type: 0,
+        flds: [{ name: 'Assunto' }, { name: 'Frente' }, { name: 'Verso' }],
+        tmpls: [
+          {
+            ord: 0,
+            qfmt: '<div class="header">{{Assunto}}</div>{{Frente}}',
+            afmt: '{{FrontSide}}<hr id=answer>{{Verso}}',
+          },
+        ],
+      },
+    });
+    db.run(`INSERT INTO col VALUES (1, ?, ?);`, [decksJson, modelsJson]);
+    // Campo Frente contém APENAS uma imagem embutida — antes sumia e fazia "Ortografia" virar pergunta!
+    db.run(`INSERT INTO notes VALUES (1, 'g-img', 601, ' visual ', 'Ortografia\x1f<img src="esquema.png">\x1fUsa-se <b>hífen</b> com prefixo terminado na mesma vogal.');`);
+    db.run(`INSERT INTO cards VALUES (6001, 1, 10, 0);`);
+
+    // PNG 1x1 válido
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const pngBytes = Uint8Array.from(Buffer.from(pngBase64, 'base64'));
+
+    const zip = new JSZip();
+    zip.file('collection.anki21', db.export());
+    zip.file('media', JSON.stringify({ '0': 'esquema.png' }));
+    zip.file('0', pngBytes);
+    db.close();
+
+    const res = await parseApkgFile(await zip.generateAsync({ type: 'uint8array' }));
+    assert.equal(res.error, undefined);
+    assert.equal(res.cards.length, 1);
+    assert.equal(res.cards[0].header, 'Ortografia');
+    assert.ok(res.cards[0].front.includes('data:image/png;base64,'), 'Imagem do .apkg deve ser embutida como data URL');
+    assert.ok(res.cards[0].back.includes('<b>hífen</b>'));
+
+    // Round-trip via JSON do Vértice preserva imagem
+    const savedCard = makeCard({
+      id: 'img-1',
+      kind: 'basic',
+      header: res.cards[0].header,
+      front: res.cards[0].front,
+      back: res.cards[0].back,
+    });
+    const exportedJson = exportFlashcardsToJson([savedCard]);
+    const reimported = parseAnkiImport(exportedJson);
+    assert.equal(reimported.cards.length, 1);
+    assert.ok(reimported.cards[0].front.includes('data:image/png;base64,'));
+  });
+
+  it('detecta coluna inicial repetida de categoria (ex.: "Ortografia") e diretiva #deck: em arquivos .txt', () => {
+    const txt = [
+      '#separator:tab',
+      '#html:true',
+      '#deck:CONCURSOS::Língua Portuguesa',
+      'Ortografia\tQuando usar "mau" vs "mal"?\t"Mau" opõe-se a bom; "mal" opõe-se a bem.',
+      'Ortografia\tGrafia correta de "exceção"?\tCom "c" e "ç": exceção.',
+      'Ortografia\tQuando usar "onde" vs "aonde"?\t"Aonde" exige verbo de movimento com preposição "a".',
+      'Crase\tExiste crase antes de verbo?\tNão, verbo não admite artigo feminino.',
+    ].join('\n');
+
+    const res = parseAnkiImport(txt);
+    assert.equal(res.cards.length, 4);
+    assert.equal(res.hasDeckColumn, true);
+    assert.equal(res.detectedDecks[0]?.suggestedSubject, 'Língua Portuguesa');
+    assert.equal(res.cards[0].header, 'Ortografia');
+    assert.equal(res.cards[0].front, 'Quando usar "mau" vs "mal"?');
+    assert.ok(res.cards[0].back.includes('opõe-se a bom'));
+    assert.equal(res.cards[3].header, 'Crase');
+    assert.equal(res.cards[3].front, 'Existe crase antes de verbo?');
+
+    // Verifica resolveAnkiNoteFields diretamente com campos com acento (Área / Subtópico / Leitura)
+    const direct = resolveAnkiNoteFields(
+      ['Ortografia', 'Diferença entre "sessão", "seção" e "cessão"?', 'Tempo / divisão / ato de ceder.'],
+      { fieldNames: ['Subtópico', 'Leitura', 'Explicação'] },
+    );
+    assert.ok(direct);
+    assert.equal(direct.header, 'Ortografia');
+    assert.ok(direct.front.includes('sessão'));
+    assert.ok(direct.back.includes('ato de ceder'));
   });
 });

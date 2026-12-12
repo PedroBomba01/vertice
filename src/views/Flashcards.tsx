@@ -66,9 +66,9 @@ import {
   previewRatings,
   renderAllClozesHtml,
   renderClozeHtml,
+  renderFlashcardHtml,
   resolveDeckFlashcardSettings,
   resolveFlashcardSettings,
-  sanitizeFlashcardHtml,
   type BrowseCardGroup,
   type DeckDropPosition,
 } from '../lib/fsrs';
@@ -361,12 +361,12 @@ export default function Flashcards({
 
     // Mantém baralhos pais ativos caso tenham subbaralhos com cards
     if (!scopeSubjectId && fcSettings.deckLayout) {
-      const subjectIdSet = new Set(subjects.map((s) => s.id));
+      const subjectIdsSet = new Set(subjects.map((s) => s.id));
       const pending = Array.from(activeIds);
       while (pending.length > 0) {
         const cur = pending.pop()!;
         const parentId = fcSettings.deckLayout[cur]?.parentId;
-        if (parentId && subjectIdSet.has(parentId) && !activeIds.has(parentId)) {
+        if (parentId && subjectIdsSet.has(parentId) && !activeIds.has(parentId)) {
           activeIds.add(parentId);
           pending.push(parentId);
         }
@@ -656,8 +656,14 @@ export default function Flashcards({
             <h1>Flashcards</h1>
           </div>
           <div className="actions">
-            <button type="button" className="btn" onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })} title="Importar do Anki ou exportar baralhos">
-              <ArrowUpDown size={14} />Anki
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}
+              title="Importar do Anki ou exportar baralhos"
+              aria-label="Importar ou exportar para o Anki"
+            >
+              <ArrowUpDown size={16} />
             </button>
             <button type="button" className="btn" onClick={openNew}>
               <Plus size={14} />Novo card
@@ -684,8 +690,14 @@ export default function Flashcards({
           </span>
           <div className="class-add-row">
             {!scopeTopicId && (
-              <button type="button" className="btn sm" onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}>
-                <ArrowUpDown size={13} />Anki
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}
+                title="Importar do Anki ou exportar baralhos"
+                aria-label="Importar ou exportar para o Anki"
+              >
+                <ArrowUpDown size={14} />
               </button>
             )}
             <button type="button" className="btn sm" onClick={openNew}>
@@ -714,7 +726,7 @@ export default function Flashcards({
         <Empty
           icon={<Layers size={20} />}
           title="Crie seu primeiro flashcard"
-          text="Crie cards com texto ou print de tela, gere com IA a partir de qualquer trecho ou importe seus baralhos do Anki."
+          text="Adicione cards com texto ou print de tela, gere com IA a partir de qualquer trecho ou importe do Anki."
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button type="button" className="btn primary" onClick={openNew}>
@@ -931,7 +943,10 @@ export default function Flashcards({
                               className="fc-deck-menu-item"
                               onClick={() => {
                                 setOpenMenuDeckId(null);
-                                setRenameDeck({ id: d.id, name: d.id === NO_SUBJECT ? '' : d.name });
+                                setRenameDeck({
+                                  id: d.id,
+                                  name: d.id === NO_SUBJECT ? '' : d.name,
+                                });
                               }}
                             >
                               <Pencil size={14} />Renomear
@@ -1511,15 +1526,15 @@ const BrowseRow = memo(function BrowseRow({
   const c = group.primary;
   const st = groupStateLabel(group);
   const frontHtml = useMemo(
-    () => (group.kind === 'cloze' ? renderAllClozesHtml(c.front) : sanitizeFlashcardHtml(c.front)),
+    () => (group.kind === 'cloze' ? renderAllClozesHtml(c.front) : renderFlashcardHtml(c.front)),
     [group.kind, c.front],
   );
   const backHtml = useMemo(
-    () => (expanded && group.kind === 'basic' && c.back ? sanitizeFlashcardHtml(c.back) : ''),
+    () => (expanded && group.kind === 'basic' && c.back ? renderFlashcardHtml(c.back) : ''),
     [expanded, group.kind, c.back],
   );
   const extraHtml = useMemo(
-    () => (expanded && c.extra ? sanitizeFlashcardHtml(c.extra) : ''),
+    () => (expanded && c.extra ? renderFlashcardHtml(c.extra) : ''),
     [expanded, c.extra],
   );
 
@@ -1574,7 +1589,11 @@ const BrowseRow = memo(function BrowseRow({
                     return (
                       <div key={card.id} className={`fc-cloze-subrow${card.suspended ? ' suspended' : ''}`}>
                         <span className="fc-cloze-idx num">c{idx}</span>
-                        <span className="fc-cloze-term" title={termText}>{termText}</span>
+                        <span
+                          className="fc-cloze-term"
+                          title={termText}
+                          dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(termText) }}
+                        />
                         <span className="fc-cloze-submeta num">
                           <span className={`fc-state-txt ${cst.cls}`}>{cst.text}</span>
                           {card.state !== 'new' && !card.suspended && (
@@ -2143,6 +2162,7 @@ function ReviewSession({
   const progressPct = Math.min(100, Math.round((sessionDone / denom) * 100));
 
   const subj = currentCard?.subjectId ? subjectMap.get(currentCard.subjectId) : undefined;
+  const deckLabel = subj?.name;
   const topic = subj && currentCard?.topicId ? subj.topics.find((t) => t.id === currentCard.topicId) : undefined;
   const headerLabel = currentCard?.header && currentCard.header !== topic?.title ? currentCard.header : undefined;
   const currentSiblingsCount = useMemo(() => {
@@ -2398,7 +2418,7 @@ function ReviewSession({
             >
               <div className="fc-card-kicker">
                 <div className="fc-card-kicker-left">
-                  {subj && <span className="fc-kicker-subj">{subj.name}</span>}
+                  {deckLabel && <span className="fc-kicker-subj">{deckLabel}</span>}
                   {topic && (
                     <>
                       <span className="sep">·</span>
@@ -2411,7 +2431,7 @@ function ReviewSession({
                       <span className="fc-kicker-sub" title={headerLabel}>{headerLabel}</span>
                     </>
                   )}
-                  {!subj && !headerLabel && <span className="fc-kicker-subj">Sem matéria</span>}
+                  {!deckLabel && !headerLabel && <span className="fc-kicker-subj">Sem matéria</span>}
                 </div>
                 {currentCard.kind === 'cloze' && currentSiblingsCount > 1 && (
                   <span
@@ -2434,7 +2454,7 @@ function ReviewSession({
                 ) : (
                   <div
                     className="fc-rich fc-front"
-                    dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.front) }}
+                    dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(currentCard.front) }}
                   />
                 )}
 
@@ -2460,7 +2480,7 @@ function ReviewSession({
                       {currentCard.kind === 'basic' && (
                         <div
                           className="fc-rich fc-back"
-                          dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.back) }}
+                          dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(currentCard.back) }}
                         />
                       )}
                       {currentCard.extra && (
@@ -2468,7 +2488,7 @@ function ReviewSession({
                           <span className="fc-extra-label">Observações</span>
                           <div
                             className="fc-rich"
-                            dangerouslySetInnerHTML={{ __html: sanitizeFlashcardHtml(currentCard.extra) }}
+                            dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(currentCard.extra) }}
                           />
                         </div>
                       )}

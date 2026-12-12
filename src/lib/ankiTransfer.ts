@@ -1,6 +1,14 @@
 import DOMPurify from 'dompurify';
 import type { Flashcard, FlashcardKind, FlashcardSettings, Subject } from './types';
-import { extractClozeIndices, formatColorHex, sanitizeFlashcardHtml, stripHtmlToText } from './fsrs';
+import {
+  extractClozeIndices,
+  formatColorHex,
+  hasFlashcardContent,
+  isSafeFlashcardImageDataUrl,
+  protectMathAngleBrackets,
+  sanitizeFlashcardHtml,
+  stripHtmlToText,
+} from './fsrs';
 
 export interface ImportedCardDraft {
   kind: FlashcardKind;
@@ -79,10 +87,7 @@ export function buildAnkiSemanticCss(settings: FlashcardSettings): string {
   ].join('\n');
 }
 
-export function exportFlashcardsToAnkiTxt(
-  cards: Flashcard[],
-  subjects: Subject[],
-): string {
+export function exportFlashcardsToAnkiTxt(cards: Flashcard[], subjects: Subject[]): string {
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   // Deduplicar notas Cloze irmãs para não exportar a mesma nota 2x para o Anki
   const seenNoteIds = new Set<string>();
@@ -197,8 +202,18 @@ function normalizeAnkiHtmlDom(safeWithStyles: string): string {
 
       const tag = el.tagName.toLowerCase();
 
-      // Remover imagens locais do Anki (não existem no Vértice) para evitar ícones quebrados
+      // Preservar imagens seguras em base64 (embutidas de .apkg ou backup JSON); remover links quebrados
       if (tag === 'img') {
+        const src = (el.getAttribute('src') || '').trim();
+        if (isSafeFlashcardImageDataUrl(src)) {
+          el.setAttribute('src', src);
+          el.setAttribute('class', 'fc-img');
+          if (!el.getAttribute('alt')) el.setAttribute('alt', 'Imagem');
+          el.removeAttribute('style');
+          el.removeAttribute('width');
+          el.removeAttribute('height');
+          continue;
+        }
         const alt = el.getAttribute('alt')?.trim();
         if (alt) {
           el.replaceWith(document.createTextNode(`[${alt}]`));
@@ -281,8 +296,12 @@ function normalizeAnkiHtmlDom(safeWithStyles: string): string {
         el.removeAttribute('class');
       }
 
-      // Remover tags de formatação vazias
-      if ((tag === 'b' || tag === 'strong' || tag === 'i' || tag === 'em' || tag === 'u') && !el.textContent?.trim() && !el.querySelector('br')) {
+      // Remover tags de formatação vazias (preservando imagens e quebras)
+      if (
+        (tag === 'b' || tag === 'strong' || tag === 'i' || tag === 'em' || tag === 'u') &&
+        !el.textContent?.trim() &&
+        !el.querySelector('br, img')
+      ) {
         el.remove();
       }
     }
@@ -296,7 +315,17 @@ function normalizeAnkiHtmlFallback(raw: string): string {
   // Fallback para ambiente sem DOM (Node / testes)
   let s = raw
     .replace(/<(style|script|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/<img\b([^>]*)>/gi, (_m, attrs: string) => {
+      const srcMatch = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+      const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? '').trim();
+      const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+      const alt = (altMatch?.[1] ?? altMatch?.[2] ?? '').trim();
+      if (isSafeFlashcardImageDataUrl(src)) {
+        const safeAlt = (alt || 'Imagem').replace(/[&<>"']/g, '');
+        return `<img class="fc-img" src="${src}" alt="${safeAlt}">`;
+      }
+      return alt ? `[${alt}]` : '';
+    })
     .replace(/&nbsp;/gi, ' ')
     .replace(/\u00A0+/g, ' ');
 
@@ -332,22 +361,26 @@ export function normalizeAnkiHtml(raw: string, isHtml = true): string {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
 
+  // Proteger `<` dentro de fórmulas LaTeX antes do DOMPurify
+  const mathProtected = protectMathAngleBrackets(withoutStyle);
+
   // Se o campo veio com quebras de linha literais (\n) sem tags de bloco, preservá-las como <br>
-  const hasBlockTags = /<(div|p|br|ul|ol|li|table|tr|blockquote|h[1-6])\b/i.test(withoutStyle);
+  const hasBlockTags = /<(div|p|br|ul|ol|li|table|tr|blockquote|h[1-6])\b/i.test(mathProtected);
   const withLineBreaks = hasBlockTags
-    ? withoutStyle
-    : withoutStyle.replace(/\r?\n/g, '<br>');
+    ? mathProtected
+    : mathProtected.replace(/\r?\n/g, '<br>');
 
   let normalized: string;
   if (typeof document !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
-    // Primeiro sanitizar permitindo style/color/font/img temporariamente para extrair semântica sem XSS
+    // Primeiro sanitizar permitindo style/color/font/img(data:) temporariamente para extrair semântica sem XSS
     const preSafe = DOMPurify.sanitize(withLineBreaks, {
       ALLOWED_TAGS: [
         'b', 'strong', 'i', 'em', 'u', 'br', 'p', 'div', 'ul', 'ol', 'li',
         'code', 'span', 'font', 'sub', 'sup', 'blockquote', 'table', 'thead',
         'tbody', 'tr', 'th', 'td', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img',
       ],
-      ALLOWED_ATTR: ['class', 'style', 'color', 'alt'],
+      ALLOWED_ATTR: ['class', 'style', 'color', 'alt', 'src'],
+      ALLOWED_URI_REGEXP: /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i,
     });
     normalized = normalizeAnkiHtmlDom(preSafe);
   } else {
@@ -381,6 +414,7 @@ interface AnkiHeaderDirectives {
   noteTypeCol: number;
   deckCol: number;
   tagsCol: number;
+  defaultDeck: string | null;
   hasAnyDirective: boolean;
   bodyStartIndex: number;
 }
@@ -392,6 +426,7 @@ function extractAnkiHeaders(text: string): AnkiHeaderDirectives {
   let noteTypeCol = -1;
   let deckCol = -1;
   let tagsCol = -1;
+  let defaultDeck: string | null = null;
   let hasAnyDirective = false;
 
   let pos = 0;
@@ -419,7 +454,8 @@ function extractAnkiHeaders(text: string): AnkiHeaderDirectives {
     const noteTypeColMatch = /^#notetype\s+column\s*:\s*(\d+)$/i.exec(trimmed);
     const deckColMatch = /^#deck\s+column\s*:\s*(\d+)$/i.exec(trimmed);
     const tagsColMatch = /^#tags\s+column\s*:\s*(\d+)$/i.exec(trimmed);
-    const otherDirective = /^#(columns|notetype|deck|tags)\s*:/i.test(trimmed);
+    const deckDefaultMatch = /^#deck\s*:\s*(.+)$/i.exec(trimmed);
+    const otherDirective = /^#(columns|notetype|tags)\s*:/i.test(trimmed);
 
     if (sepMatch) {
       hasAnyDirective = true;
@@ -447,6 +483,10 @@ function extractAnkiHeaders(text: string): AnkiHeaderDirectives {
     } else if (tagsColMatch) {
       hasAnyDirective = true;
       tagsCol = Number(tagsColMatch[1]) - 1;
+    } else if (deckDefaultMatch) {
+      hasAnyDirective = true;
+      const d = deckDefaultMatch[1].trim();
+      if (d) defaultDeck = d;
     } else if (otherDirective) {
       hasAnyDirective = true;
     } else {
@@ -464,6 +504,7 @@ function extractAnkiHeaders(text: string): AnkiHeaderDirectives {
     noteTypeCol,
     deckCol,
     tagsCol,
+    defaultDeck,
     hasAnyDirective,
     bodyStartIndex: pos,
   };
@@ -575,10 +616,422 @@ function splitCardsExportAnswer(backRaw: string): string {
   return backRaw;
 }
 
-const HEADER_FIELD_RE = /\b(t[ií]tulo|cabe[çc]alho|header|assunto|tema|t[oó]pico|mat[eé]ria|disciplina|cap[ií]tulo|se[çc][aã]o|contexto|subt[ií]tulo|title|topic|subject|heading|categoria|m[oó]dulo|unidade)\b/i;
-const FRONT_FIELD_RE = /\b(frente|pergunta|front|question|enunciado|quest[aã]o|termo|conceito|cloze|omiss[aã]o)\b|^texto?$|^text$/i;
-const BACK_FIELD_RE = /^(?!.*\bextra\b).*\b(verso|resposta|back|answer|defini[çc][aã]o|gabarito|significado)\b/i;
-const EXTRA_FIELD_RE = /\b(extra|obs|observa[çc][aã]o|observa[çc][õo]es|nota|notas|bizu|dica|coment[aá]rio|coment[aá]rios|explica[çc][aã]o|mnem[oô]nico|refer[eê]ncia)\b/i;
+// =============================================================================
+// Classificação semântica de campos + resolução via template Anki (qfmt / afmt)
+// =============================================================================
+
+function normalizeFieldName(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_\-./]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+const HEADER_FIELD_RE = /\b(titulo|cabecalho|header|assunto|subassunto|tema|subtema|topico|subtopico|materia|disciplina|capitulo|secao|contexto|subtitulo|title|topic|subject|heading|categoria|modulo|unidade|area|bloco|banca|origem|deck|baralho|livro|aula)\b/i;
+const META_ONLY_FIELD_RE = /^(?:id|uid|guid|num|numero|ordem|index|sort|add\s*reverse|reverse|flag|marcador|tag|tags)$/i;
+const FRONT_FIELD_RE = /\b(frente|pergunta|front|question|enunciado|questao|termo|conceito|cloze|omissao|frase|afirmacao|item|leitura|card|cartao|expressao|expression|palavra|word)\b|^texto?$|^text$/i;
+const BACK_FIELD_RE = /^(?!.*\bextra\b).*\b(verso|resposta|back|answer|definicao|gabarito|significado|solucao|correcao|regra|explicacao|justificativa|meaning|reading)\b/i;
+const EXTRA_FIELD_RE = /\b(extra|obs|observacao|observacoes|nota|notas|bizu|dica|comentario|comentarios|mnemonico|referencia|fonte|exemplo|exemplos|complemento|detalhe|detalhes|hint|notes)\b/i;
+const HEADER_CLASS_RE = /\b(header|head|title|titulo|cabecalho|topic|topico|assunto|tema|subtema|materia|disciplina|deck|subdeck|category|categoria|kicker|badge|tag|subtitle|subtitulo|meta|breadcrumb|top|bar)\b/i;
+const BUILTIN_ANKI_FIELDS = new Set(['frontside', 'deck', 'subdeck', 'tags', 'card', 'cardflag', 'type']);
+
+interface NormalizedFieldEntry {
+  idx: number;
+  raw: string;
+  norm: string;
+  plain: string;
+  hasContent: boolean;
+  name: string;
+  normName: string;
+}
+
+interface TemplateFieldRef {
+  entry: NormalizedFieldEntry;
+  modifier: 'plain' | 'cloze' | 'type' | 'hint';
+  inHeaderContainer: boolean;
+}
+
+function isHeaderFieldName(normName: string): boolean {
+  return Boolean(normName && HEADER_FIELD_RE.test(normName));
+}
+
+function isMetaOnlyFieldName(normName: string): boolean {
+  return Boolean(normName && META_ONLY_FIELD_RE.test(normName));
+}
+
+function stripTemplateComments(tpl: string): string {
+  return tpl
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/\{\{![\s\S]*?\}\}/g, '');
+}
+
+function lookupTemplateField(
+  rawName: string,
+  byExact: Map<string, NormalizedFieldEntry>,
+  byNorm: Map<string, NormalizedFieldEntry>,
+): { entry?: NormalizedFieldEntry; modifier: 'plain' | 'cloze' | 'type' | 'hint'; isBuiltin: boolean } {
+  const trimmed = rawName.trim();
+  const exactLow = trimmed.toLowerCase();
+  if (exactLow === 'frontside') {
+    return { modifier: 'plain', isBuiltin: true };
+  }
+  const direct = byExact.get(exactLow);
+  if (direct) return { entry: direct, modifier: 'plain', isBuiltin: false };
+
+  // Desembrulhar filtros do Anki: {{cloze:Texto}}, {{type:Resposta}}, {{hint:Dica}}, {{furigana:Leitura}}, {{text:Campo}}
+  let modifier: 'plain' | 'cloze' | 'type' | 'hint' = 'plain';
+  let remainder = trimmed;
+  while (remainder.includes(':')) {
+    const colonIdx = remainder.indexOf(':');
+    const prefix = remainder.slice(0, colonIdx).trim().toLowerCase();
+    const rest = remainder.slice(colonIdx + 1).trim();
+    if (!rest) break;
+    if (prefix === 'cloze' || prefix === 'cloze-only') modifier = 'cloze';
+    else if (prefix === 'type' || prefix === 'type:nc') modifier = 'type';
+    else if (prefix === 'hint') modifier = 'hint';
+    else if (
+      prefix === 'text' ||
+      prefix === 'furigana' ||
+      prefix === 'kana' ||
+      prefix === 'kanji' ||
+      prefix === 'nc' ||
+      prefix.startsWith('tts')
+    ) {
+      // mantém modifier atual
+    } else {
+      break;
+    }
+    remainder = rest;
+    const hit = byExact.get(remainder.toLowerCase());
+    if (hit) return { entry: hit, modifier, isBuiltin: false };
+  }
+
+  const normKey = normalizeFieldName(remainder);
+  const byNormHit = normKey ? byNorm.get(normKey) : undefined;
+  if (byNormHit) return { entry: byNormHit, modifier, isBuiltin: false };
+
+  if (BUILTIN_ANKI_FIELDS.has(remainder.toLowerCase())) {
+    return { modifier, isBuiltin: true };
+  }
+  return { modifier, isBuiltin: false };
+}
+
+function evaluateAnkiConditionals(
+  tpl: string,
+  byExact: Map<string, NormalizedFieldEntry>,
+  byNorm: Map<string, NormalizedFieldEntry>,
+  conditionalFieldIndices: Set<number>,
+): string {
+  let out = stripTemplateComments(tpl);
+  // Avaliar blocos condicionais Mustache do mais interno para o mais externo ({{#Campo}}...{{/Campo}} e {{^Campo}}...{{/Campo}})
+  const blockRe = /\{\{([#^])([^{}]+?)\}\}([\s\S]*?)\{\{\/\2\}\}/g;
+  for (let pass = 0; pass < 8; pass++) {
+    let changed = false;
+    out = out.replace(blockRe, (_full, kind: string, rawField: string, inner: string) => {
+      changed = true;
+      const found = lookupTemplateField(rawField, byExact, byNorm);
+      if (found.entry) {
+        conditionalFieldIndices.add(found.entry.idx);
+      }
+      const truthy = found.entry ? found.entry.hasContent : found.isBuiltin;
+      if (kind === '#') return truthy ? inner : '';
+      return truthy ? '' : inner;
+    });
+    if (!changed) break;
+  }
+  return out;
+}
+
+function isInsideHeaderContainer(htmlBefore: string): boolean {
+  // Rastreia a pilha de tags abertas antes do placeholder para saber se ele está dentro de <header> ou <div class="header/assunto/tema/...">
+  const stack: { tag: string; isHeader: boolean }[] = [];
+  const tagRe = /<(\/)?([a-z][a-z0-9]*)\b([^>]*)>/gi;
+  const voidTags = new Set(['br', 'hr', 'img', 'input', 'meta', 'link']);
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(htmlBefore)) !== null) {
+    const closing = Boolean(m[1]);
+    const tag = m[2].toLowerCase();
+    const attrs = m[3] || '';
+    if (voidTags.has(tag) || attrs.trim().endsWith('/')) continue;
+    if (closing) {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].tag === tag) {
+          stack.splice(i);
+          break;
+        }
+      }
+    } else {
+      const clsMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+      const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+      const clsStr = `${clsMatch?.[1] ?? clsMatch?.[2] ?? clsMatch?.[3] ?? ''} ${idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? ''}`;
+      const isHeader =
+        tag === 'header' ||
+        tag === 'h1' ||
+        tag === 'h2' ||
+        tag === 'h3' ||
+        HEADER_CLASS_RE.test(normalizeFieldName(clsStr));
+      stack.push({ tag, isHeader });
+    }
+  }
+  return stack.some((s) => s.isHeader);
+}
+
+function extractTemplateRefs(
+  evaluatedTpl: string,
+  byExact: Map<string, NormalizedFieldEntry>,
+  byNorm: Map<string, NormalizedFieldEntry>,
+): TemplateFieldRef[] {
+  const refs: TemplateFieldRef[] = [];
+  const tagRe = /\{\{([^{}]+)\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(evaluatedTpl)) !== null) {
+    const token = m[1].trim();
+    if (!token || token.startsWith('#') || token.startsWith('^') || token.startsWith('/') || token.startsWith('!')) {
+      continue;
+    }
+    const found = lookupTemplateField(token, byExact, byNorm);
+    if (!found.entry) continue;
+    const inHeaderContainer = isInsideHeaderContainer(evaluatedTpl.slice(0, m.index));
+    refs.push({
+      entry: found.entry,
+      modifier: found.modifier,
+      inHeaderContainer,
+    });
+  }
+  return refs;
+}
+
+function resolveViaAnkiTemplate(
+  entries: NormalizedFieldEntry[],
+  opts: { qfmt: string; afmt?: string; isClozeModel?: boolean; leadingHeaderIndex?: number },
+): ResolvedAnkiFields | null {
+  const byExact = new Map<string, NormalizedFieldEntry>();
+  const byNorm = new Map<string, NormalizedFieldEntry>();
+  for (const e of entries) {
+    if (!e.name) continue;
+    const exactKey = e.name.trim().toLowerCase();
+    if (!byExact.has(exactKey)) byExact.set(exactKey, e);
+    if (e.normName && !byNorm.has(e.normName)) byNorm.set(e.normName, e);
+  }
+  if (byExact.size === 0) return null;
+
+  const conditionalFieldIndices = new Set<number>();
+  const evalQ = evaluateAnkiConditionals(opts.qfmt, byExact, byNorm, conditionalFieldIndices);
+  const qRefs = extractTemplateRefs(evalQ, byExact, byNorm);
+
+  // Na resposta (afmt), considerar preferencialmente o que vem depois de <hr id=answer> quando presente
+  let rawA = opts.afmt || '';
+  rawA = rawA.replace(/\{\{\s*FrontSide\s*\}\}/gi, '');
+  const hrMatch = /<hr\b[^>]*id\s*=\s*["']?answer["']?[^>]*>/i.exec(rawA);
+  const aAfterHr = hrMatch && hrMatch.index !== undefined ? rawA.slice(hrMatch.index + hrMatch[0].length) : rawA;
+  const evalA = evaluateAnkiConditionals(aAfterHr, byExact, byNorm, conditionalFieldIndices);
+  let aRefs = extractTemplateRefs(evalA, byExact, byNorm);
+  if (aRefs.length === 0 && hrMatch) {
+    const evalAFull = evaluateAnkiConditionals(rawA, byExact, byNorm, conditionalFieldIndices);
+    aRefs = extractTemplateRefs(evalAFull, byExact, byNorm);
+  }
+
+  // 1) Caso Cloze: modelo Cloze, filtro {{cloze:Campo}} ou marcação {{c1::...}} em algum campo referenciado
+  const clozeRef =
+    qRefs.find((r) => r.modifier === 'cloze' && r.entry.hasContent) ||
+    aRefs.find((r) => r.modifier === 'cloze' && r.entry.hasContent) ||
+    qRefs.find((r) => r.entry.hasContent && extractClozeIndices(r.entry.norm).length > 0) ||
+    aRefs.find((r) => r.entry.hasContent && extractClozeIndices(r.entry.norm).length > 0);
+
+  if (clozeRef && extractClozeIndices(clozeRef.entry.norm).length > 0) {
+    const clozeIdx = clozeRef.entry.idx;
+    const seenHeader = new Set<number>([clozeIdx]);
+    const headerParts: string[] = [];
+    for (const r of qRefs) {
+      if (seenHeader.has(r.entry.idx) || !r.entry.hasContent) continue;
+      seenHeader.add(r.entry.idx);
+      if (r.entry.plain) headerParts.push(r.entry.plain);
+    }
+    const seenExtra = new Set<number>(seenHeader);
+    const extraParts: string[] = [];
+    for (const r of aRefs) {
+      if (seenExtra.has(r.entry.idx) || !r.entry.hasContent) continue;
+      seenExtra.add(r.entry.idx);
+      extraParts.push(r.entry.norm);
+    }
+    return {
+      kind: 'cloze',
+      header: headerParts.length ? headerParts.join(' · ') : undefined,
+      front: clozeRef.entry.norm,
+      back: '',
+      extra: extraParts.length ? extraParts.join('<br><br>') : undefined,
+    };
+  }
+  if (opts.isClozeModel) {
+    // Modelo Cloze mas nenhum campo tem {{c1::...}} válido
+    return null;
+  }
+
+  // 2) Caso Básico (ou Multi-card): usar exatamente os campos que o template coloca na Frente e no Verso
+  const qSeen = new Set<number>();
+  const qFrontRefs: TemplateFieldRef[] = [];
+  const qTypeBackEntries: NormalizedFieldEntry[] = [];
+  const qHintExtraEntries: NormalizedFieldEntry[] = [];
+
+  for (const r of qRefs) {
+    if (!r.entry.hasContent || qSeen.has(r.entry.idx)) continue;
+    qSeen.add(r.entry.idx);
+    if (r.modifier === 'type') {
+      qTypeBackEntries.push(r.entry);
+    } else if (r.modifier === 'hint') {
+      qHintExtraEntries.push(r.entry);
+    } else {
+      qFrontRefs.push(r);
+    }
+  }
+
+  if (qFrontRefs.length === 0) {
+    if (qHintExtraEntries.length > 0) {
+      qFrontRefs.push({ entry: qHintExtraEntries.shift()!, modifier: 'plain', inHeaderContainer: false });
+    } else {
+      // Template condicional não gera frente para esta nota (ex.: Card 2 sem campo preenchido)
+      return null;
+    }
+  }
+
+  // Separar cabeçalho (ex.: "Ortografia" em Assunto/Tema/Header) da pergunta principal
+  let headerEntries: NormalizedFieldEntry[] = [];
+  let frontEntries: NormalizedFieldEntry[] = [];
+
+  if (qFrontRefs.length >= 2) {
+    const hasExplicitFrontInQ = qFrontRefs.some((r) => FRONT_FIELD_RE.test(r.entry.normName));
+    for (let i = 0; i < qFrontRefs.length; i++) {
+      const r = qFrontRefs[i];
+      const looksHeader =
+        r.inHeaderContainer ||
+        isHeaderFieldName(r.entry.normName) ||
+        opts.leadingHeaderIndex === r.entry.idx ||
+        (i === 0 && hasExplicitFrontInQ && !FRONT_FIELD_RE.test(r.entry.normName) && r.entry.plain.length <= 70);
+      if (looksHeader) headerEntries.push(r.entry);
+      else frontEntries.push(r.entry);
+    }
+    if (frontEntries.length === 0) {
+      // Nunca deixar a frente vazia caso todos os campos pareçam cabeçalho
+      frontEntries = [headerEntries.pop()!];
+    }
+  } else {
+    frontEntries = [qFrontRefs[0].entry];
+  }
+
+  const frontUsed = new Set<number>([...headerEntries.map((e) => e.idx), ...frontEntries.map((e) => e.idx)]);
+
+  const aBackEntries: NormalizedFieldEntry[] = [];
+  const aExtraEntries: NormalizedFieldEntry[] = [...qHintExtraEntries];
+  const aSeen = new Set<number>([...frontUsed, ...aExtraEntries.map((e) => e.idx)]);
+
+  for (const e of qTypeBackEntries) {
+    if (!aSeen.has(e.idx)) {
+      aSeen.add(e.idx);
+      aBackEntries.push(e);
+    }
+  }
+
+  for (const r of aRefs) {
+    if (!r.entry.hasContent || aSeen.has(r.entry.idx)) continue;
+    aSeen.add(r.entry.idx);
+    if (r.modifier === 'hint' || EXTRA_FIELD_RE.test(r.entry.normName)) {
+      aExtraEntries.push(r.entry);
+    } else {
+      aBackEntries.push(r.entry);
+    }
+  }
+
+  if (aBackEntries.length === 0 && aExtraEntries.length > 0) {
+    aBackEntries.push(aExtraEntries.shift()!);
+  }
+
+  if (aBackEntries.length === 0) {
+    // Último recurso se afmt não listou campo diferente: procurar campo restante não-condicional/não-meta
+    const fallbackBack = entries.find(
+      (e) => e.hasContent && !aSeen.has(e.idx) && !conditionalFieldIndices.has(e.idx) && !isMetaOnlyFieldName(e.normName),
+    );
+    if (fallbackBack) aBackEntries.push(fallbackBack);
+  }
+
+  if (aBackEntries.length === 0) return null;
+
+  const frontHtml = frontEntries.map((e) => e.norm).join('<br><br>');
+  const backHtml = aBackEntries.map((e) => e.norm).join('<br><br>');
+  if (!hasFlashcardContent(frontHtml) || !hasFlashcardContent(backHtml)) return null;
+
+  const headerText = headerEntries.map((e) => e.plain).filter(Boolean).join(' · ').trim();
+  const extraHtml = aExtraEntries.map((e) => e.norm).filter((x) => hasFlashcardContent(x)).join('<br><br>');
+
+  return {
+    kind: 'basic',
+    header: headerText || undefined,
+    front: frontHtml,
+    back: backHtml,
+    extra: extraHtml || undefined,
+  };
+}
+
+/**
+ * Detecta estatisticamente quando a coluna 0 de um lote (ex.: .txt sem nomes de campos ou modelo sem template)
+ * é uma coluna de cabeçalho/tópico repetida (ex.: "Ortografia", "Crase") em vez da pergunta do cartão.
+ */
+export function detectLeadingHeaderColumn(rowsOfContentRaw: string[][]): number {
+  const eligible: { col0: string; col1: string }[] = [];
+  for (let i = 0; i < rowsOfContentRaw.length; i++) {
+    const row = rowsOfContentRaw[i];
+    if (row.length < 3) continue;
+    let nonEmptyCount = 0;
+    let hasCloze = false;
+    for (let c = 0; c < row.length; c++) {
+      const cell = row[c] || '';
+      if (extractClozeIndices(cell).length > 0) hasCloze = true;
+      if (hasFlashcardContent(cell)) nonEmptyCount++;
+    }
+    if (hasCloze || nonEmptyCount < 3) continue;
+    const raw0 = row[0] || '';
+    if (/<img\b/i.test(raw0)) continue;
+    const col0 = stripHtmlToText(raw0);
+    const col1 = stripHtmlToText(row[1] || '');
+    if (!col0) continue;
+    eligible.push({ col0, col1 });
+  }
+
+  if (eligible.length < 3) return -1;
+
+  const freq = new Map<string, number>();
+  let shortCount = 0;
+  let questionLikeCol0 = 0;
+  let sumLen0 = 0;
+  let sumLen1 = 0;
+  const uniqueCol1 = new Set<string>();
+
+  for (const item of eligible) {
+    const k0 = item.col0.toLowerCase();
+    freq.set(k0, (freq.get(k0) || 0) + 1);
+    if (item.col0.length <= 65) shortCount++;
+    if (/[?¿]$/.test(item.col0)) questionLikeCol0++;
+    sumLen0 += item.col0.length;
+    sumLen1 += item.col1.length;
+    uniqueCol1.add(item.col1.toLowerCase());
+  }
+
+  const hasRepeat = Array.from(freq.values()).some((n) => n >= 2);
+  if (!hasRepeat) return -1;
+  if (shortCount / eligible.length < 0.85) return -1;
+  if (questionLikeCol0 / eligible.length > 0.15) return -1;
+  if (freq.size > Math.max(1, Math.floor(eligible.length * 0.6))) return -1;
+
+  const avgLen0 = sumLen0 / eligible.length;
+  const avgLen1 = sumLen1 / eligible.length;
+  const col1MoreSpecific = uniqueCol1.size > freq.size || avgLen1 > avgLen0 * 1.15;
+  if (!col1MoreSpecific) return -1;
+
+  return 0;
+}
 
 export interface ResolvedAnkiFields {
   kind: FlashcardKind;
@@ -590,35 +1043,63 @@ export interface ResolvedAnkiFields {
 
 /**
  * Resolve os papéis (cabeçalho, frente, verso, extra) dos campos de uma nota do Anki.
- * - Detecta Cloze ({{c1::...}}) em QUALQUER campo (não só no campo 0), tratando campos anteriores como cabeçalho/título.
- * - Em notas Básicas, usa os nomes reais dos campos do tipo de nota do Anki (ex.: "Título", "Cabeçalho", "Frente", "Verso")
- *   para não confundir o título/cabeçalho com a pergunta.
+ * 1) Quando os templates do cartão (`qfmt`/`afmt`) estão disponíveis (ex.: .apkg), segue exatamente
+ *    o que o Anki renderiza na frente e no verso do cartão ativo.
+ * 2) Detecta Cloze ({{c1::...}}) em QUALQUER campo, tratando campos anteriores como cabeçalho/título.
+ * 3) Em notas Básicas, usa os nomes normalizados dos campos do Anki (sem acentos) e detecção de cabeçalho
+ *    para nunca confundir o assunto/tópico (ex.: "Ortografia") com a pergunta.
  */
 export function resolveAnkiNoteFields(
   rawFields: string[],
-  opts: { fieldNames?: string[]; isHtml?: boolean; splitHrAnswer?: boolean } = {},
+  opts: {
+    fieldNames?: string[];
+    qfmt?: string;
+    afmt?: string;
+    isClozeModel?: boolean;
+    leadingHeaderIndex?: number;
+    isHtml?: boolean;
+    splitHrAnswer?: boolean;
+  } = {},
 ): ResolvedAnkiFields | null {
   const isHtml = opts.isHtml ?? true;
   const fieldNames = opts.fieldNames || [];
 
-  const entries = rawFields.map((raw, idx) => {
+  const entries: NormalizedFieldEntry[] = rawFields.map((raw, idx) => {
     const norm = normalizeAnkiHtml(raw, isHtml);
     const plain = stripHtmlToText(norm);
+    const hasContent = hasFlashcardContent(norm);
     const name = (fieldNames[idx] || '').trim();
-    return { idx, raw, norm, plain, name };
+    const normName = normalizeFieldName(name);
+    return { idx, raw, norm, plain, hasContent, name, normName };
   });
 
+  // 0) Se temos o template real do cartão Anki (`qfmt`), resolver diretamente pelo template!
+  if (opts.qfmt && fieldNames.length > 0) {
+    const byTpl = resolveViaAnkiTemplate(entries, {
+      qfmt: opts.qfmt,
+      afmt: opts.afmt,
+      isClozeModel: opts.isClozeModel,
+      leadingHeaderIndex: opts.leadingHeaderIndex,
+    });
+    if (byTpl) return byTpl;
+    // Se o template condicional explicitamente não gerou cartão (ex.: Card 2 inativo), respeitar
+    if (opts.qfmt.includes('{{#') || opts.qfmt.includes('{{^') || opts.isClozeModel) {
+      return null;
+    }
+  }
+
   // 1) Se QUALQUER campo contém marcação Cloze {{c1::...}}, ele é a frente do card Cloze!
-  const clozeEntry = entries.find((e) => e.plain.length > 0 && extractClozeIndices(e.norm).length > 0);
+  const clozeEntry = entries.find((e) => e.hasContent && extractClozeIndices(e.norm).length > 0);
   if (clozeEntry) {
     const beforeHeader = entries
-      .filter((e) => e.idx < clozeEntry.idx && e.plain.length > 0)
+      .filter((e) => e.idx < clozeEntry.idx && e.hasContent && !isMetaOnlyFieldName(e.normName))
       .map((e) => e.plain)
+      .filter(Boolean)
       .join(' · ')
       .trim();
 
     const extraParts = entries
-      .filter((e) => e.idx > clozeEntry.idx && e.plain.length > 0)
+      .filter((e) => e.idx > clozeEntry.idx && e.hasContent && !isMetaOnlyFieldName(e.normName))
       .map((e) => e.norm);
 
     return {
@@ -630,24 +1111,26 @@ export function resolveAnkiNoteFields(
     };
   }
 
-  // 2) Nota Básica: tentar mapear pelos nomes explícitos dos campos do Anki (quando disponíveis)
-  const nonEmpty = entries.filter((e) => e.plain.length > 0);
-  if (nonEmpty.length < 2) return null;
+  // 2) Nota Básica: filtrar campos vazios e flags de metadados (ex.: ID, Add Reverse)
+  const nonEmptyAll = entries.filter((e) => e.hasContent);
+  const nonEmpty = nonEmptyAll.filter((e) => !isMetaOnlyFieldName(e.normName));
+  const pool = nonEmpty.length >= 2 ? nonEmpty : nonEmptyAll;
+  if (pool.length < 2) return null;
 
   if (fieldNames.length > 0) {
-    const explicitFront = nonEmpty.find((e) => e.name && FRONT_FIELD_RE.test(e.name));
-    const explicitBack = nonEmpty.find((e) => e.name && BACK_FIELD_RE.test(e.name) && e.idx !== explicitFront?.idx);
+    const explicitFront = pool.find((e) => e.normName && FRONT_FIELD_RE.test(e.normName));
+    const explicitBack = pool.find((e) => e.normName && BACK_FIELD_RE.test(e.normName) && e.idx !== explicitFront?.idx);
 
     if (explicitFront && explicitBack) {
-      const headerParts = nonEmpty
-        .filter((e) => e.idx !== explicitFront.idx && e.idx !== explicitBack.idx && (HEADER_FIELD_RE.test(e.name) || e.idx < explicitFront.idx))
-        .map((e) => e.plain);
-      const headerSet = new Set(
-        nonEmpty
-          .filter((e) => e.idx !== explicitFront.idx && e.idx !== explicitBack.idx && (HEADER_FIELD_RE.test(e.name) || e.idx < explicitFront.idx))
-          .map((e) => e.idx),
+      const headerEntries = pool.filter(
+        (e) =>
+          e.idx !== explicitFront.idx &&
+          e.idx !== explicitBack.idx &&
+          (isHeaderFieldName(e.normName) || e.idx < explicitFront.idx || opts.leadingHeaderIndex === e.idx),
       );
-      const extraParts = nonEmpty
+      const headerSet = new Set(headerEntries.map((e) => e.idx));
+      const headerParts = headerEntries.map((e) => e.plain).filter(Boolean);
+      const extraParts = pool
         .filter((e) => e.idx !== explicitFront.idx && e.idx !== explicitBack.idx && !headerSet.has(e.idx))
         .map((e) => e.norm);
       return {
@@ -659,11 +1142,19 @@ export function resolveAnkiNoteFields(
       };
     }
 
-    // Se o primeiro campo preenchido tem nome de cabeçalho/título e há >= 2 campos depois dele (Frente + Verso)
-    const first = nonEmpty[0];
-    if (first.name && HEADER_FIELD_RE.test(first.name) && nonEmpty.length >= 3) {
-      const afterHeader = nonEmpty.slice(1);
-      const nonExtra = afterHeader.filter((e) => !EXTRA_FIELD_RE.test(e.name));
+    // Se o(s) primeiro(s) campo(s) preenchido(s) são de cabeçalho/título e há >= 2 campos depois deles (Frente + Verso)
+    const leadingHeaders: NormalizedFieldEntry[] = [];
+    let startIdx = 0;
+    while (
+      startIdx < pool.length - 2 &&
+      (isHeaderFieldName(pool[startIdx].normName) || opts.leadingHeaderIndex === pool[startIdx].idx)
+    ) {
+      leadingHeaders.push(pool[startIdx]);
+      startIdx++;
+    }
+    if (leadingHeaders.length > 0) {
+      const afterHeader = pool.slice(startIdx);
+      const nonExtra = afterHeader.filter((e) => !EXTRA_FIELD_RE.test(e.normName));
       const frontEntry = nonExtra[0] ?? afterHeader[0];
       const backEntry = nonExtra[1] ?? afterHeader[1];
       if (frontEntry && backEntry) {
@@ -672,7 +1163,7 @@ export function resolveAnkiNoteFields(
           .map((e) => e.norm);
         return {
           kind: 'basic',
-          header: first.plain,
+          header: leadingHeaders.map((e) => e.plain).filter(Boolean).join(' · ') || undefined,
           front: frontEntry.norm,
           back: backEntry.norm,
           extra: extraParts.length ? extraParts.join('<br><br>') : undefined,
@@ -681,13 +1172,31 @@ export function resolveAnkiNoteFields(
     }
   }
 
-  // 3) Fallback posicional (também trata "Cartões em texto simples" com <hr id=answer>)
-  const frontEntry = nonEmpty[0];
-  const rawBack = opts.splitHrAnswer ? splitCardsExportAnswer(nonEmpty[1].raw) : nonEmpty[1].raw;
-  const backNorm = opts.splitHrAnswer ? normalizeAnkiHtml(rawBack, isHtml) : nonEmpty[1].norm;
-  if (!stripHtmlToText(backNorm)) return null;
+  // 2.5) Coluna inicial detectada estatisticamente como cabeçalho/tópico repetido (ex.: .txt com "Ortografia" na col 0)
+  if (opts.leadingHeaderIndex !== undefined && opts.leadingHeaderIndex >= 0 && pool.length >= 3 && pool[0].idx === opts.leadingHeaderIndex) {
+    const headerEntry = pool[0];
+    const frontEntry = pool[1];
+    const rawBack = opts.splitHrAnswer ? splitCardsExportAnswer(pool[2].raw) : pool[2].raw;
+    const backNorm = opts.splitHrAnswer ? normalizeAnkiHtml(rawBack, isHtml) : pool[2].norm;
+    if (hasFlashcardContent(backNorm)) {
+      const extraParts = pool.slice(3).map((e) => e.norm);
+      return {
+        kind: 'basic',
+        header: headerEntry.plain || undefined,
+        front: frontEntry.norm,
+        back: backNorm,
+        extra: extraParts.length ? extraParts.join('<br><br>') : undefined,
+      };
+    }
+  }
 
-  const extraParts = nonEmpty.slice(2).map((e) => e.norm);
+  // 3) Fallback posicional (também trata "Cartões em texto simples" com <hr id=answer>)
+  const frontEntry = pool[0];
+  const rawBack = opts.splitHrAnswer ? splitCardsExportAnswer(pool[1].raw) : pool[1].raw;
+  const backNorm = opts.splitHrAnswer ? normalizeAnkiHtml(rawBack, isHtml) : pool[1].norm;
+  if (!hasFlashcardContent(backNorm)) return null;
+
+  const extraParts = pool.slice(2).map((e) => e.norm);
   return {
     kind: 'basic',
     front: frontEntry.norm,
@@ -769,12 +1278,12 @@ export function parseAnkiImport(raw: string): ParsedAnkiImport {
           const front = normalizeAnkiHtml(String(item.front || ''), true);
           const back = normalizeAnkiHtml(String(item.back || ''), true);
           const extra = item.extra ? normalizeAnkiHtml(String(item.extra), true) : undefined;
-          if (!stripHtmlToText(front)) {
+          if (!hasFlashcardContent(front)) {
             skippedCount++;
             continue;
           }
           const isCloze = item.kind === 'cloze' || extractClozeIndices(front).length > 0;
-          if (!isCloze && !stripHtmlToText(back)) {
+          if (!isCloze && !hasFlashcardContent(back)) {
             skippedCount++;
             continue;
           }
@@ -794,7 +1303,7 @@ export function parseAnkiImport(raw: string): ParsedAnkiImport {
     }
   }
 
-  // 2) Extrair diretivas do cabeçalho Anki (#separator, #html, #guid column, #notetype column, #deck column, #tags column)
+  // 2) Extrair diretivas do cabeçalho Anki (#separator, #html, #guid column, #notetype column, #deck column, #tags column, #deck:)
   const headers = extractAnkiHeaders(text);
   const body = text.slice(headers.bodyStartIndex);
   if (!body.trim()) {
@@ -835,32 +1344,40 @@ export function parseAnkiImport(raw: string): ParsedAnkiImport {
   if (deckCol >= 0) metaCols.add(deckCol);
   if (tagsCol >= 0) metaCols.add(tagsCol);
 
-  const cards: ImportedCardDraft[] = [];
-  let skippedCount = 0;
-
-  for (const cols of rows) {
+  // Separar colunas de conteúdo antes de resolver para poder detectar coluna de cabeçalho repetida (ex.: "Ortografia")
+  const preparedRows = rows.map((cols) => {
     const guid = guidCol >= 0 ? (cols[guidCol] || '').trim() : undefined;
     const noteType = noteTypeCol >= 0 ? (cols[noteTypeCol] || '').trim() : undefined;
-    const deckPath = deckCol >= 0 ? (cols[deckCol] || '').trim() : undefined;
+    const deckPath = (deckCol >= 0 ? (cols[deckCol] || '').trim() : '') || headers.defaultDeck || undefined;
     const rawTags = tagsCol >= 0 ? (cols[tagsCol] || '').trim() : '';
-
-    // Todas as colunas que NÃO são metadados do Anki são campos de conteúdo da nota
     const contentRaw: string[] = [];
     for (let i = 0; i < cols.length; i++) {
       if (metaCols.has(i)) continue;
       contentRaw.push(cols[i] || '');
     }
+    return { guid, noteType, deckPath, rawTags, contentRaw };
+  });
 
-    const resolved = resolveAnkiNoteFields(contentRaw, { isHtml, splitHrAnswer: true });
+  const leadingHeaderIndex = detectLeadingHeaderColumn(preparedRows.map((r) => r.contentRaw));
+
+  const cards: ImportedCardDraft[] = [];
+  let skippedCount = 0;
+
+  for (const row of preparedRows) {
+    const resolved = resolveAnkiNoteFields(row.contentRaw, {
+      isHtml,
+      splitHrAnswer: true,
+      leadingHeaderIndex,
+    });
     if (!resolved) {
       skippedCount++;
       continue;
     }
 
-    const tags = rawTags
+    const tags = row.rawTags
       ? Array.from(
           new Set(
-            rawTags
+            row.rawTags
               .split(/[\s,]+/)
               .map((t) => t.trim())
               .filter(Boolean),
@@ -875,9 +1392,9 @@ export function parseAnkiImport(raw: string): ParsedAnkiImport {
       back: resolved.back,
       extra: resolved.extra,
       tags,
-      deckPath: deckPath || undefined,
-      noteType: noteType || undefined,
-      guid: guid || undefined,
+      deckPath: row.deckPath || undefined,
+      noteType: row.noteType || undefined,
+      guid: row.guid || undefined,
     });
   }
 
@@ -909,7 +1426,7 @@ export function parseAnkiImport(raw: string): ParsedAnkiImport {
     cards,
     format: headers.hasAnyDirective ? 'anki-txt' : 'delimited',
     detectedDecks,
-    hasDeckColumn: deckCol >= 0 && detectedDecks.length > 0,
+    hasDeckColumn: (deckCol >= 0 || Boolean(headers.defaultDeck)) && detectedDecks.length > 0,
     skippedCount,
   };
 }

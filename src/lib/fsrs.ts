@@ -1,4 +1,6 @@
 import DOMPurify from 'dompurify';
+import katex from 'katex';
+import 'katex/contrib/mhchem';
 import type {
   Flashcard,
   FlashcardDeckLayoutNode,
@@ -879,17 +881,112 @@ export function tomorrowKey(now = Date.now()): string {
 }
 
 // =============================================================================
-// Formatação HTML segura + Cloze ({{c1::texto::dica}})
+// Formatação HTML segura + Cloze ({{c1::texto::dica}}) + LaTeX/MathJax (KaTeX)
 // =============================================================================
 
-const CLOZE_REGEX = /\{\{c(\d+)::([\s\S]*?)(?:::([\s\S]*?))?\}\}/gi;
+interface ClozeMatch {
+  start: number;
+  end: number;
+  index: number;
+  answer: string;
+  hint?: string;
+}
+
+const CLOZE_OPEN_RE = /\{\{c(\d+)::/gi;
+
+function parseClozeAt(text: string, start: number): ClozeMatch | null {
+  CLOZE_OPEN_RE.lastIndex = start;
+  const open = CLOZE_OPEN_RE.exec(text);
+  if (!open || open.index !== start) return null;
+
+  const index = Number(open[1]);
+  const contentStart = start + open[0].length;
+  const len = text.length;
+
+  let braceDepth = 0;
+  let hintSep = -1;
+  let closePos = -1;
+
+  for (let i = contentStart; i < len - 1; i++) {
+    const ch = text[i];
+    // Ignorar chaves escapadas do LaTeX (ex.: \{, \}, \\)
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth++;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth === 0 && text[i + 1] === '}') {
+        closePos = i;
+        break;
+      }
+      if (braceDepth > 0) braceDepth--;
+      continue;
+    }
+    if (braceDepth === 0 && hintSep === -1 && ch === ':' && text[i + 1] === ':') {
+      hintSep = i;
+      i++;
+    }
+  }
+
+  // Fallback caso chaves estejam desbalanceadas no conteúdo
+  if (closePos === -1) {
+    closePos = text.indexOf('}}', contentStart);
+    if (closePos === -1) return null;
+    const rawBody = text.slice(contentStart, closePos);
+    const sep = rawBody.indexOf('::');
+    const answer = sep >= 0 ? rawBody.slice(0, sep) : rawBody;
+    const hint = sep >= 0 ? rawBody.slice(sep + 2) : undefined;
+    return { start, end: closePos + 2, index, answer, hint };
+  }
+
+  const answer = hintSep >= 0 ? text.slice(contentStart, hintSep) : text.slice(contentStart, closePos);
+  const hint = hintSep >= 0 ? text.slice(hintSep + 2, closePos) : undefined;
+  return { start, end: closePos + 2, index, answer, hint };
+}
+
+function scanClozes(text: string): ClozeMatch[] {
+  if (!text || !text.includes('{{')) return [];
+  const matches: ClozeMatch[] = [];
+  let pos = 0;
+  while (pos < text.length) {
+    CLOZE_OPEN_RE.lastIndex = pos;
+    const open = CLOZE_OPEN_RE.exec(text);
+    if (!open) break;
+    const m = parseClozeAt(text, open.index);
+    if (!m) {
+      pos = open.index + 2;
+      continue;
+    }
+    matches.push(m);
+    pos = m.end;
+  }
+  return matches;
+}
+
+function replaceClozes(text: string, replacer: (m: ClozeMatch, raw: string) => string): string {
+  const matches = scanClozes(text);
+  if (!matches.length) return text;
+  let out = '';
+  let last = 0;
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    out += text.slice(last, m.start);
+    out += replacer(m, text.slice(m.start, m.end));
+    last = m.end;
+  }
+  out += text.slice(last);
+  return out;
+}
 
 export function extractClozeIndices(text: string): number[] {
   const set = new Set<number>();
-  let m: RegExpExecArray | null;
-  const re = new RegExp(CLOZE_REGEX.source, 'gi');
-  while ((m = re.exec(text)) !== null) {
-    const idx = Number(m[1]);
+  const matches = scanClozes(text);
+  for (let i = 0; i < matches.length; i++) {
+    const idx = matches[i].index;
     if (idx >= 1 && idx <= 50) set.add(idx);
   }
   return Array.from(set).sort((a, b) => a - b);
@@ -902,10 +999,7 @@ export function extractClozeIndices(text: string): number[] {
  */
 export function removeClozeIndexFromHtml(html: string, targetIndex: number): string {
   if (!html) return '';
-  return html.replace(new RegExp(CLOZE_REGEX.source, 'gi'), (full, numStr, answer) => {
-    const idx = Number(numStr);
-    return idx === targetIndex ? answer : full;
-  });
+  return replaceClozes(html, (m, raw) => (m.index === targetIndex ? m.answer : raw));
 }
 
 /**
@@ -914,14 +1008,14 @@ export function removeClozeIndexFromHtml(html: string, targetIndex: number): str
 export function extractClozeTerms(html: string, targetIndex: number): string[] {
   if (!html) return [];
   const terms: string[] = [];
-  const re = new RegExp(CLOZE_REGEX.source, 'gi');
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) !== null) {
-    if (Number(m[1]) !== targetIndex) continue;
-    const text = stripHtmlToText(m[2]);
+  const matches = scanClozes(html);
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    if (m.index !== targetIndex) continue;
+    const text = stripHtmlToText(m.answer);
     if (text) {
       terms.push(text);
-    } else if (/<img\b/i.test(m[2])) {
+    } else if (/<img\b/i.test(m.answer)) {
       terms.push('[imagem]');
     }
   }
@@ -975,6 +1069,284 @@ export function removeClozeCardFromList(
   return out;
 }
 
+// -----------------------------------------------------------------------------
+// Scanner e renderizador LaTeX / MathJax (KaTeX) compatível com Anki
+// Delimitadores suportados: \(...\), \[...\], [$]...[/$], [$$]...[/$$], [latex]...[/latex], $$...$$
+// (Não interpreta $ simples para não conflitar com valores em reais como R$ 100,00)
+// -----------------------------------------------------------------------------
+
+interface MathDelimiterSpec {
+  open: string;
+  close: string;
+  displayMode: boolean;
+  caseInsensitive?: boolean;
+}
+
+const MATH_DELIMS: MathDelimiterSpec[] = [
+  { open: '\\(', close: '\\)', displayMode: false },
+  { open: '\\[', close: '\\]', displayMode: true },
+  { open: '[$$]', close: '[/$$]', displayMode: true, caseInsensitive: true },
+  { open: '[$]', close: '[/$]', displayMode: false, caseInsensitive: true },
+  { open: '[latex]', close: '[/latex]', displayMode: false, caseInsensitive: true },
+  { open: '$$', close: '$$', displayMode: true },
+];
+
+const HAS_MATH_HINT_RE = /\\\(|\\\[|\[\$\$?\]|\[latex\]|\$\$/i;
+const VALID_INLINE_TAG_AT_START_RE = /^<\/?(?:br|div|p|span|b|strong|i|em|u|sub|sup|font|code)\b[^>]*>/i;
+
+interface MathSpan {
+  start: number;
+  end: number;
+  open: string;
+  close: string;
+  body: string;
+  displayMode: boolean;
+}
+
+function matchMathAt(text: string, pos: number): MathSpan | null {
+  for (let d = 0; d < MATH_DELIMS.length; d++) {
+    const spec = MATH_DELIMS[d];
+    const slice = text.slice(pos, pos + spec.open.length);
+    const matched = spec.caseInsensitive
+      ? slice.toLowerCase() === spec.open
+      : slice === spec.open;
+    if (!matched) continue;
+
+    // Ignorar delimitador escapado (ex.: \$$)
+    if (spec.open === '$$' && pos > 0 && text[pos - 1] === '\\') continue;
+
+    const bodyStart = pos + spec.open.length;
+    let searchPos = bodyStart;
+    let closeIdx = -1;
+
+    while (searchPos < text.length) {
+      // Pular clozes balanceados dentro da fórmula para que delimitadores em dicas não fechem cedo
+      if (text[searchPos] === '{' && text[searchPos + 1] === '{') {
+        const cm = parseClozeAt(text, searchPos);
+        if (cm) {
+          searchPos = cm.end;
+          continue;
+        }
+      }
+      const endSlice = text.slice(searchPos, searchPos + spec.close.length);
+      const endMatched = spec.caseInsensitive
+        ? endSlice.toLowerCase() === spec.close
+        : endSlice === spec.close;
+      if (endMatched && !(spec.close === '$$' && text[searchPos - 1] === '\\')) {
+        closeIdx = searchPos;
+        break;
+      }
+      searchPos++;
+    }
+
+    if (closeIdx === -1) continue;
+
+    const body = text.slice(bodyStart, closeIdx);
+    const displayMode =
+      spec.displayMode ||
+      (spec.open === '[latex]' && /\\begin\{(?:align|equation|gather|multline|cases|matrix|pmatrix|bmatrix)/i.test(body));
+
+    return {
+      start: pos,
+      end: closeIdx + spec.close.length,
+      open: text.slice(pos, bodyStart),
+      close: text.slice(closeIdx, closeIdx + spec.close.length),
+      body,
+      displayMode,
+    };
+  }
+  return null;
+}
+
+function escapeRawLessThanInMathBody(body: string): string {
+  if (!body.includes('<')) return body;
+  let out = '';
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === '<') {
+      const rest = body.slice(i);
+      const tagMatch = VALID_INLINE_TAG_AT_START_RE.exec(rest);
+      if (tagMatch) {
+        out += tagMatch[0];
+        i += tagMatch[0].length - 1;
+        continue;
+      }
+      out += '&lt;';
+    } else {
+      out += body[i];
+    }
+  }
+  return out;
+}
+
+/**
+ * Protege sinais `<` dentro de fórmulas LaTeX (ex.: `\(0 < x < 10\)`) convertendo-os para `&lt;`
+ * antes que o DOMPurify os interprete incorretamente como tags HTML inválidas.
+ */
+export function protectMathAngleBrackets(raw: string): string {
+  if (!raw || !raw.includes('<') || !HAS_MATH_HINT_RE.test(raw)) return raw;
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const math = matchMathAt(raw, i);
+    if (math) {
+      out += math.open + escapeRawLessThanInMathBody(math.body) + math.close;
+      i = math.end;
+      continue;
+    }
+    out += raw[i];
+    i++;
+  }
+  return out;
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\u00A0/g, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+function cleanTexFromHtml(rawTex: string): string {
+  const withoutTags = rawTex
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(?:div|p|span|b|strong|i|em|u|font|code|sub|sup)\b[^>]*>/gi, '');
+  return decodeHtmlEntities(withoutTags)
+    .replace(/\\begin\{document\}|\\end\{document\}/gi, '')
+    .trim();
+}
+
+function escapeTexText(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\textbackslash{}')
+    .replace(/([{}#$%&_^~])/g, '\\$1');
+}
+
+function escapeHtmlAttrText(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderTexSegment(rawTex: string, displayMode: boolean): string {
+  const tex = cleanTexFromHtml(rawTex);
+  if (!tex) return '';
+  try {
+    return katex.renderToString(tex, {
+      displayMode,
+      throwOnError: false,
+      strict: 'ignore',
+      trust: false,
+      output: 'htmlAndMathml',
+    });
+  } catch {
+    return escapeHtmlAttrText(tex);
+  }
+}
+
+function renderMathInSanitizedHtml(safeHtml: string): string {
+  if (!safeHtml || !HAS_MATH_HINT_RE.test(safeHtml)) return safeHtml;
+  let out = '';
+  let i = 0;
+  while (i < safeHtml.length) {
+    // Pular tags HTML intactas para nunca mexer dentro de atributos (ex.: src="data:image/...")
+    if (safeHtml[i] === '<') {
+      const gt = safeHtml.indexOf('>', i);
+      if (gt !== -1) {
+        out += safeHtml.slice(i, gt + 1);
+        i = gt + 1;
+        continue;
+      }
+    }
+    const math = matchMathAt(safeHtml, i);
+    if (math) {
+      out += renderTexSegment(math.body, math.displayMode);
+      i = math.end;
+      continue;
+    }
+    out += safeHtml[i];
+    i++;
+  }
+  return out;
+}
+
+function expandClozesWithMathAwareness(
+  html: string,
+  mode: 'single' | 'all',
+  activeIndex: number,
+  reveal: boolean,
+): string {
+  if (!html || !html.includes('{{')) return html;
+
+  let out = '';
+  let i = 0;
+  while (i < html.length) {
+    // 1) Cloze no nível externo (fora de delimitadores matemáticos — o conteúdo interno pode conter fórmulas)
+    if (html[i] === '{' && html[i + 1] === '{') {
+      const cm = parseClozeAt(html, i);
+      if (cm) {
+        if (mode === 'all') {
+          out += `<span class="fc-cloze revealed">${cm.answer}</span>`;
+        } else if (cm.index !== activeIndex) {
+          out += cm.answer;
+        } else if (reveal) {
+          out += `<span class="fc-cloze revealed">${cm.answer}</span>`;
+        } else {
+          const hintText = cm.hint ? stripHtmlToText(cm.hint) : '';
+          const label = hintText ? `[${escapeHtmlAttrText(hintText)}]` : '[…]';
+          out += `<span class="fc-cloze blank">${label}</span>`;
+        }
+        i = cm.end;
+        continue;
+      }
+    }
+
+    // 2) Bloco matemático — caso haja Cloze DENTRO da fórmula, expandir em LaTeX válido
+    const math = matchMathAt(html, i);
+    if (math) {
+      if (math.body.includes('{{')) {
+        const expandedBody = replaceClozes(math.body, (cm) => {
+          const texAns = cleanTexFromHtml(cm.answer);
+          if (mode === 'all') {
+            return `{\\color{#d97706}{${texAns}}}`;
+          }
+          if (cm.index !== activeIndex) {
+            return texAns;
+          }
+          if (reveal) {
+            return `{\\color{#d97706}{${texAns}}}`;
+          }
+          const hintText = cm.hint ? stripHtmlToText(cm.hint) : '';
+          const label = hintText ? `[${hintText}]` : '[…]';
+          return `{\\color{#d97706}{\\text{${escapeTexText(label)}}}}`;
+        });
+        out += math.open + expandedBody + math.close;
+      } else {
+        out += html.slice(math.start, math.end);
+      }
+      i = math.end;
+      continue;
+    }
+
+    out += html[i];
+    i++;
+  }
+  return out;
+}
+
 const ALLOWED_FLASHCARD_TAGS = [
   'b', 'strong', 'i', 'em', 'u', 'br', 'p', 'div', 'ul', 'ol', 'li',
   'code', 'span', 'sub', 'sup', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'hr', 'img',
@@ -1024,6 +1396,7 @@ function filterUnsafeImages(html: string): string {
 
 const HTML_CACHE_MAX = 2500;
 const sanitizeCache = new Map<string, string>();
+const renderCache = new Map<string, string>();
 const clozeCache = new Map<string, string>();
 
 function cacheSet(map: Map<string, string>, key: string, value: string) {
@@ -1039,9 +1412,10 @@ export function sanitizeFlashcardHtml(raw: string): string {
   const hit = sanitizeCache.get(raw);
   if (hit !== undefined) return hit;
 
+  const protectedRaw = protectMathAngleBrackets(raw);
   let out: string;
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
-    const purified = DOMPurify.sanitize(raw, {
+    const purified = DOMPurify.sanitize(protectedRaw, {
       ALLOWED_TAGS: ALLOWED_FLASHCARD_TAGS,
       ALLOWED_ATTR: ['class', 'src', 'alt'],
       ALLOWED_URI_REGEXP: /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i,
@@ -1049,7 +1423,7 @@ export function sanitizeFlashcardHtml(raw: string): string {
     out = filterUnsafeImages(purified);
   } else {
     // Fallback seguro para ambientes sem DOM (ex.: testes unitários em Node)
-    const stripped = raw
+    const stripped = protectedRaw
       .replace(/<(script|style|iframe|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, '')
       .replace(/<\/?([a-z][a-z0-9]*)([^>]*)>/gi, (match, tagName: string, attrs: string) => {
         const tag = tagName.toLowerCase();
@@ -1075,6 +1449,21 @@ export function sanitizeFlashcardHtml(raw: string): string {
   return out;
 }
 
+/**
+ * Sanitiza HTML do flashcard e renderiza fórmulas LaTeX/MathJax com KaTeX para exibição.
+ * Mantém a sintaxe original intacta nos dados salvos para edição e exportação ao Anki.
+ */
+export function renderFlashcardHtml(raw: string): string {
+  if (!raw) return '';
+  const hit = renderCache.get(raw);
+  if (hit !== undefined) return hit;
+
+  const safe = sanitizeFlashcardHtml(raw);
+  const out = renderMathInSanitizedHtml(safe);
+  cacheSet(renderCache, raw, out);
+  return out;
+}
+
 export function stripHtmlToText(html: string): string {
   return String(html || '')
     .replace(/<br\s*\/?>/gi, ' ')
@@ -1085,6 +1474,7 @@ export function stripHtmlToText(html: string): string {
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -1101,18 +1491,9 @@ export function renderClozeHtml(html: string, activeIndex: number, reveal: boole
   const hit = clozeCache.get(key);
   if (hit !== undefined) return hit;
 
-  const replaced = html.replace(new RegExp(CLOZE_REGEX.source, 'gi'), (_full, numStr, answer, hint) => {
-    const idx = Number(numStr);
-    if (idx !== activeIndex) {
-      return answer;
-    }
-    if (reveal) {
-      return `<span class="fc-cloze revealed">${answer}</span>`;
-    }
-    const label = hint && hint.trim() ? `[${hint.trim()}]` : '[…]';
-    return `<span class="fc-cloze blank">${label}</span>`;
-  });
-  const out = sanitizeFlashcardHtml(replaced);
+  const expanded = expandClozesWithMathAwareness(html, 'single', activeIndex, reveal);
+  const safe = sanitizeFlashcardHtml(expanded);
+  const out = renderMathInSanitizedHtml(safe);
   cacheSet(clozeCache, key, out);
   return out;
 }
@@ -1123,11 +1504,9 @@ export function renderAllClozesHtml(html: string): string {
   const hit = clozeCache.get(key);
   if (hit !== undefined) return hit;
 
-  const replaced = html.replace(
-    new RegExp(CLOZE_REGEX.source, 'gi'),
-    (_full, _numStr, answer) => `<span class="fc-cloze revealed">${answer}</span>`,
-  );
-  const out = sanitizeFlashcardHtml(replaced);
+  const expanded = expandClozesWithMathAwareness(html, 'all', 0, true);
+  const safe = sanitizeFlashcardHtml(expanded);
+  const out = renderMathInSanitizedHtml(safe);
   cacheSet(clozeCache, key, out);
   return out;
 }
@@ -1172,9 +1551,7 @@ export function groupFlashcardsForBrowse(cards: Flashcard[]): BrowseCardGroup[] 
         continue;
       }
 
-      const cleanFront = stripHtmlToText(
-        c.front.replace(new RegExp(CLOZE_REGEX.source, 'gi'), '$2'),
-      );
+      const cleanFront = stripHtmlToText(replaceClozes(c.front, (m) => m.answer));
       const entry: BrowseCardGroup = {
         key: gKey,
         kind: 'cloze',

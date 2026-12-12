@@ -137,6 +137,30 @@
   border-bottom: 1.5px solid var(--amber);
 }
 
+/* Fórmulas LaTeX / MathJax (KaTeX) */
+.fc-rich .katex {
+  font-size: 1.04em;
+  line-height: 1.25;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.fc-rich .katex-display {
+  margin: 10px 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+}
+.fc-rich .katex-display > .katex {
+  white-space: nowrap;
+}
+.fc-rich .fc-cloze .katex {
+  font-size: 1em;
+}
+.fc-card-stage.paper .fc-rich .katex {
+  color: inherit;
+}
+
 /* Resumo numérico no topo (sem caixas/pílulas empilhadas) */
 .fc-kpi-strip {
   display: grid;
@@ -1180,6 +1204,15 @@
 .fc-list-row:not(.expanded) .fc-list-front p::after,
 .fc-list-row:not(.expanded) .fc-list-front li::after {
   content: ' ';
+}
+.fc-list-row:not(.expanded) .fc-list-front .katex-display {
+  display: inline-block;
+  margin: 0 4px;
+  padding: 0;
+  vertical-align: middle;
+}
+.fc-cloze-term .katex {
+  font-size: 1em;
 }
 .fc-list-row.expanded .fc-list-front img,
 .fc-list-row.expanded .fc-list-back img {
