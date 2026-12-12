@@ -36,7 +36,6 @@ import {
   SkipForward,
   SlidersHorizontal,
   Trash2,
-  Undo2,
 } from 'lucide-react';
 import { useStore, type FlashcardUndoSnapshot } from '../lib/store';
 import { openFlashcardModal } from '../lib/flashcardDraft';
@@ -58,6 +57,8 @@ import {
   buildReviewQueue,
   canDropDeck,
   countTodayLogs,
+  FC_FONT_SCALE_MAX,
+  FC_FONT_SCALE_MIN,
   extractClozeTerms,
   flashcardColorVars,
   formatIntervalPt,
@@ -67,8 +68,10 @@ import {
   renderAllClozesHtml,
   renderClozeHtml,
   renderFlashcardHtml,
+  renderInteractiveFlashcardHtml,
   resolveDeckFlashcardSettings,
   resolveFlashcardSettings,
+  updateFlashcardImageWidthInHtml,
   type BrowseCardGroup,
   type DeckDropPosition,
 } from '../lib/fsrs';
@@ -76,6 +79,7 @@ import { dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
 import { Collapse, Empty, Mark, Modal, Toggle } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
+import { FlashcardImageResizer } from '../components/FlashcardImageResizer';
 import {
   buildTagTree,
   FilterSelectPopover,
@@ -216,6 +220,7 @@ export default function Flashcards({
     resetFlashcardProgress,
     resetFlashcardsBatch,
     moveFlashcardsDeck,
+    updateFlashcard,
     reviewFlashcard,
     restoreFlashcardSnapshot,
     updateFlashcardSettings,
@@ -257,6 +262,11 @@ export default function Flashcards({
       return next;
     });
   };
+
+  useEffect(() => {
+    const id = scopeSubjectId || (tab === 'explorar' && filterSubj !== 'all' && filterSubj !== NO_SUBJECT ? filterSubj : undefined);
+    if (id) useStore.getState().reportStudySubject(id);
+  }, [scopeSubjectId, tab, filterSubj]);
 
   // Fecha o menu de três pontos ao clicar fora ou apertar Esc
   useEffect(() => {
@@ -639,7 +649,7 @@ export default function Flashcards({
   if (reviewScope) {
     const sessionSettings = resolveDeckFlashcardSettings(fcSettings, reviewScope.subjectId);
     return (
-      <div className={embedded ? 'fc-page' : 'page'} style={colorVars}>
+      <div className={embedded ? 'fc-page fc-review-page' : 'page fc-review-page'} style={colorVars}>
         <ReviewSession
           scope={reviewScope}
           allCards={allCards}
@@ -652,6 +662,7 @@ export default function Flashcards({
           }}
           onReview={reviewFlashcard}
           onUndo={restoreFlashcardSnapshot}
+          onUpdateCard={updateFlashcard}
           onToggleSuspend={(id) => {
             toggleSuspendFlashcard(id);
             notify('Status do flashcard atualizado.');
@@ -2050,6 +2061,7 @@ function ReviewSession({
   onExit,
   onReview,
   onUndo,
+  onUpdateCard,
   onToggleSuspend,
   onReset,
   onDeleteCard,
@@ -2065,6 +2077,7 @@ function ReviewSession({
   onExit: () => void;
   onReview: (id: string, rating: FlashcardRating, durationMs?: number) => FlashcardUndoSnapshot | null;
   onUndo: (snap: FlashcardUndoSnapshot) => void;
+  onUpdateCard: ReturnType<typeof useStore.getState>['updateFlashcard'];
   onToggleSuspend: (id: string) => void;
   onReset: (id: string) => void;
   onDeleteCard: (id: string) => void;
@@ -2078,6 +2091,7 @@ function ReviewSession({
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [undoStack, setUndoStack] = useState<SessionUndoItem[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const cardStageRef = useRef<HTMLElement>(null);
   const cardShownAtRef = useRef<number>(Date.now());
   const initialTotalRef = useRef<number>(0);
 
@@ -2140,7 +2154,10 @@ function ReviewSession({
   useEffect(() => {
     setRevealed(false);
     cardShownAtRef.current = Date.now();
-  }, [currentCard?.id]);
+    if (currentCard?.subjectId) {
+      useStore.getState().reportStudySubject(currentCard.subjectId);
+    }
+  }, [currentCard?.id, currentCard?.subjectId]);
 
   const handleRate = (rating: FlashcardRating) => {
     if (!currentCard) return;
@@ -2180,19 +2197,31 @@ function ReviewSession({
   };
 
   const fontScale = fcSettings.fontScale ?? 1;
-  const stepFontScale = (delta: number) => {
-    const next = Math.max(0.75, Math.min(1.5, Number((fontScale + delta).toFixed(2))));
-    if (next !== fontScale) onChangeFontScale(next);
+  const fontScaleRef = useRef(fontScale);
+  fontScaleRef.current = fontScale;
+  const wheelAccumRef = useRef(0);
+
+  const setCardScale = (target: number) => {
+    const next = Math.max(FC_FONT_SCALE_MIN, Math.min(FC_FONT_SCALE_MAX, Number(target.toFixed(2))));
+    if (next !== fontScaleRef.current) {
+      fontScaleRef.current = next;
+      onChangeFontScale(next);
+    }
   };
 
-  // Atalhos de teclado estilo Anki (+ S / Seta direita para pular, +/- tamanho do texto)
+  const stepCardScale = (delta: number) => {
+    setCardScale(fontScaleRef.current + delta);
+  };
+
+  // Atalhos de teclado estilo Anki (Espaço, 1–4, Ctrl+Z, E, S/→, Ctrl++/Ctrl+-/Ctrl+0 para zoom do cartão)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector('.overlay:not(.closing)')) return;
       const t = e.target as HTMLElement | null;
-      if (t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable)) return;
+      if (t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable || t.closest('.fc-widget'))) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+      if (mod && e.key.toLowerCase() === 'z') {
         if (undoStack.length > 0) {
           e.preventDefault();
           handleUndo();
@@ -2200,18 +2229,25 @@ function ReviewSession({
         return;
       }
 
-      if (!currentCard || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (currentCard && mod) {
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd' || e.code === 'Equal') {
+          e.preventDefault();
+          stepCardScale(0.1);
+          return;
+        }
+        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract' || e.code === 'Minus') {
+          e.preventDefault();
+          stepCardScale(-0.1);
+          return;
+        }
+        if (e.key === '0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          setCardScale(1);
+          return;
+        }
+      }
 
-      if (e.key === '+' || e.key === '=') {
-        e.preventDefault();
-        stepFontScale(0.1);
-        return;
-      }
-      if (e.key === '-') {
-        e.preventDefault();
-        stepFontScale(-0.1);
-        return;
-      }
+      if (!currentCard || e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
@@ -2249,6 +2285,31 @@ function ReviewSession({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
+  });
+
+  // Ctrl + scroll do mouse para aumentar/diminuir o cartão e a fonte proporcionalmente
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (!currentCard) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (document.querySelector('.overlay:not(.closing)')) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest('.fc-widget')) return;
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      if (Math.abs(e.deltaY) >= 40) {
+        wheelAccumRef.current = 0;
+        stepCardScale(e.deltaY < 0 ? 0.1 : -0.1);
+      } else {
+        wheelAccumRef.current += e.deltaY;
+        if (Math.abs(wheelAccumRef.current) >= 40) {
+          stepCardScale(wheelAccumRef.current < 0 ? 0.1 : -0.1);
+          wheelAccumRef.current = 0;
+        }
+      }
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
   });
 
   const isPaper = (fcSettings.cardStyle ?? 'paper') === 'paper';
@@ -2307,41 +2368,6 @@ function ReviewSession({
               Tema
             </button>
           </div>
-          <div className="fc-font-ctrl" role="group" aria-label="Tamanho do texto">
-            <button
-              type="button"
-              className="fc-font-btn"
-              disabled={fontScale <= 0.75}
-              onClick={() => stepFontScale(-0.1)}
-              title="Diminuir texto (-)"
-              aria-label="Diminuir tamanho do texto"
-            >
-              A−
-            </button>
-            <button
-              type="button"
-              className="fc-font-val num"
-              onClick={() => onChangeFontScale(1)}
-              title="Restaurar tamanho padrão (100%)"
-            >
-              {Math.round(fontScale * 100)}%
-            </button>
-            <button
-              type="button"
-              className="fc-font-btn"
-              disabled={fontScale >= 1.5}
-              onClick={() => stepFontScale(0.1)}
-              title="Aumentar texto (+)"
-              aria-label="Aumentar tamanho do texto"
-            >
-              A+
-            </button>
-          </div>
-          {undoStack.length > 0 && (
-            <button type="button" className="btn sm" onClick={handleUndo} title="Desfazer última ação (Ctrl+Z)">
-              <Undo2 size={13} />Desfazer
-            </button>
-          )}
           <div className="fc-queue-counters num" title="Novos · Aprendendo · Revisão">
             <span className={`q-new${currentCard?.state === 'new' ? ' q-cur' : ''}`}>
               {queueCounts.newCount}
@@ -2417,11 +2443,12 @@ function ReviewSession({
             <div className="fc-card-tools">
               <button
                 type="button"
-                className="btn sm ghost"
+                className="icon-btn sm"
                 onClick={handleSkip}
                 title="Pular card nesta sessão (S ou →)"
+                aria-label="Pular card"
               >
-                <SkipForward size={13} />Pular
+                <SkipForward size={14} />
               </button>
               <button
                 type="button"
@@ -2510,9 +2537,22 @@ function ReviewSession({
           </div>
         );
 
+        const handleResizeReviewImage = (img: HTMLImageElement, widthPct: number | null) => {
+          const fieldEl = img.closest('[data-fc-field]') as HTMLElement | null;
+          const field = fieldEl?.dataset.fcField as 'front' | 'back' | 'extra' | undefined;
+          const rawIdx = Number(img.dataset.fcIdx);
+          if (!field || !Number.isInteger(rawIdx) || rawIdx < 0) return;
+          const sourceHtml =
+            field === 'front' ? currentCard.front : field === 'back' ? currentCard.back : (currentCard.extra || '');
+          const nextHtml = updateFlashcardImageWidthInHtml(sourceHtml, rawIdx, widthPct);
+          if (nextHtml === sourceHtml) return;
+          onUpdateCard(currentCard.id, { [field]: nextHtml });
+        };
+
         return (
           <>
             <article
+              ref={cardStageRef}
               key={currentCard.id}
               className={`fc-card-stage${isPaper ? ' paper' : ''}${revealed ? ' revealed' : ''}${hasPocketAnswer ? ' has-pocket' : ''}`}
               style={paperCardVars}
@@ -2540,40 +2580,51 @@ function ReviewSession({
                 {currentCard.kind === 'cloze' ? (
                   <div
                     className="fc-rich fc-front cloze"
+                    data-fc-field="front"
                     dangerouslySetInnerHTML={{
-                      __html: renderClozeHtml(currentCard.front, currentCard.clozeIndex || 1, revealed),
+                      __html: renderInteractiveFlashcardHtml(currentCard.front, {
+                        activeIndex: currentCard.clozeIndex || 1,
+                        reveal: revealed,
+                      }),
                     }}
                   />
                 ) : (
                   <div
                     className="fc-rich fc-front"
-                    dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(currentCard.front) }}
+                    data-fc-field="front"
+                    dangerouslySetInnerHTML={{ __html: renderInteractiveFlashcardHtml(currentCard.front) }}
                   />
                 )}
 
                 {(!revealed || !hasPocketAnswer) && cardFoot}
               </div>
 
-              {(!revealed || hasPocketAnswer) && (
-                <div className={`fc-answer-pocket${revealed ? ' open' : ''}`}>
-                  {!revealed && (
+              <div
+                className={`fc-answer-pocket${revealed && hasPocketAnswer ? ' open' : ''}${revealed && !hasPocketAnswer ? ' collapsed' : ''}`}
+              >
+                <div className={`fc-reveal-flap-wrap${revealed ? ' closed' : ''}`} aria-hidden={revealed}>
+                  <div className="fc-reveal-flap-inner">
                     <button
                       type="button"
                       className="fc-reveal-flap"
+                      tabIndex={revealed ? -1 : 0}
                       onClick={() => setRevealed(true)}
                     >
                       <ChevronDown size={15} className="fc-reveal-flap-ic" aria-hidden="true" />
                       <span>Mostrar resposta</span>
                       <kbd>Espaço</kbd>
                     </button>
-                  )}
+                  </div>
+                </div>
 
-                  <Collapse open={revealed && hasPocketAnswer}>
+                {hasPocketAnswer && (
+                  <Collapse open={revealed}>
                     <div className="fc-answer-pocket-inner">
                       {currentCard.kind === 'basic' && (
                         <div
                           className="fc-rich fc-back"
-                          dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(currentCard.back) }}
+                          data-fc-field="back"
+                          dangerouslySetInnerHTML={{ __html: renderInteractiveFlashcardHtml(currentCard.back) }}
                         />
                       )}
                       {currentCard.extra && (
@@ -2581,39 +2632,49 @@ function ReviewSession({
                           <span className="fc-extra-label">Observações</span>
                           <div
                             className="fc-rich"
-                            dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(currentCard.extra) }}
+                            data-fc-field="extra"
+                            dangerouslySetInnerHTML={{ __html: renderInteractiveFlashcardHtml(currentCard.extra) }}
                           />
                         </div>
                       )}
                       {cardFoot}
                     </div>
                   </Collapse>
-                </div>
-              )}
+                )}
+              </div>
+
+              <FlashcardImageResizer
+                containerRef={cardStageRef}
+                zIndex={44}
+                resetKey={`${currentCard.id}:${revealed ? 1 : 0}`}
+                onCommitSize={handleResizeReviewImage}
+              />
             </article>
 
-            {revealed && previews && (
-              <div className="fc-answer-bar">
-                <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
-                  <button type="button" className="fc-rate-btn again" onClick={() => handleRate(1)}>
-                    <span className="fc-rate-int num">{previews[1].label}</span>
-                    <span className="fc-rate-lbl"><kbd>1</kbd> Errei</span>
-                  </button>
-                  <button type="button" className="fc-rate-btn hard" onClick={() => handleRate(2)}>
-                    <span className="fc-rate-int num">{previews[2].label}</span>
-                    <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
-                  </button>
-                  <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)} title="Avaliar como Bom (3 ou Espaço)">
-                    <span className="fc-rate-int num">{previews[3].label}</span>
-                    <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
-                  </button>
-                  <button type="button" className="fc-rate-btn easy" onClick={() => handleRate(4)}>
-                    <span className="fc-rate-int num">{previews[4].label}</span>
-                    <span className="fc-rate-lbl"><kbd>4</kbd> Fácil</span>
-                  </button>
+            <Collapse key={`rate-${currentCard.id}`} open={Boolean(revealed && previews)} className="fc-answer-collapse">
+              {previews && (
+                <div className="fc-answer-bar">
+                  <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
+                    <button type="button" className="fc-rate-btn again" onClick={() => handleRate(1)}>
+                      <span className="fc-rate-int num">{previews[1].label}</span>
+                      <span className="fc-rate-lbl"><kbd>1</kbd> Errei</span>
+                    </button>
+                    <button type="button" className="fc-rate-btn hard" onClick={() => handleRate(2)}>
+                      <span className="fc-rate-int num">{previews[2].label}</span>
+                      <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
+                    </button>
+                    <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)} title="Avaliar como Bom (3 ou Espaço)">
+                      <span className="fc-rate-int num">{previews[3].label}</span>
+                      <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
+                    </button>
+                    <button type="button" className="fc-rate-btn easy" onClick={() => handleRate(4)}>
+                      <span className="fc-rate-int num">{previews[4].label}</span>
+                      <span className="fc-rate-lbl"><kbd>4</kbd> Fácil</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
+            </Collapse>
           </>
         );
       })()}

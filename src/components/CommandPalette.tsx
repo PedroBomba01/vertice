@@ -176,10 +176,10 @@ export default function CommandPalette() {
       {
         id: 'nav:foco',
         group: 'Seções',
-        title: 'Pomodoro e sons',
-        subtitle: 'Cronômetro, rádios, playlists e ruídos',
+        title: 'Cronômetro e sons',
+        subtitle: 'Cronômetro automático, rádios, playlists e ruídos',
         icon: <Clock size={15} />,
-        keywords: 'pomodoro foco timer radios musica lofi classica gospel',
+        keywords: 'cronometro foco timer radios musica lofi classica gospel',
         run: () => { st.go('foco'); close(); },
       },
       {

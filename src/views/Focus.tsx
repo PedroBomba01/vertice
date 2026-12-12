@@ -1,56 +1,46 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  ChevronDown, ChevronUp, FolderOpen, ListMusic, Music, Pause, Pencil, Play, Plus,
+  ChevronDown, ChevronUp, FolderOpen, ListMusic, Music, Pause, Pencil, Play, Plus, Radio,
   Repeat, Repeat1, RotateCcw, Shuffle, SkipBack, SkipForward, TimerReset, Trash2, Video, VideoOff, Volume1, Volume2,
 } from 'lucide-react';
-import { ANKI_SUBJECT_ID, useStore, durationOf } from '../lib/store';
-import { AMBIENTS, STATIONS } from '../lib/audio';
+import { ANKI_SUBJECT_ID, timerTotalElapsed, useStore } from '../lib/store';
+import { AMBIENTS, getVisibleStations } from '../lib/audio';
 import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
-import type { Playlist, PlaylistTrack, Session, Station, TimerMode } from '../lib/types';
-import { dayKey, fmtClock, fmtMinutes, todayKey } from '../lib/util';
+import type { Playlist, PlaylistTrack, Session, Station } from '../lib/types';
+import { dayKey, fmtMinutes, fmtStopwatch, todayKey } from '../lib/util';
 import { Modal, Range } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 
-const MODES: { id: TimerMode; label: string }[] = [
-  { id: 'focus', label: 'Foco' },
-  { id: 'short', label: 'Pausa curta' },
-  { id: 'long', label: 'Pausa longa' },
-];
-
 export default function Focus() {
   const timer = useStore((s) => s.timer);
-  const settings = useStore((s) => s.data.settings);
+  const now = useStore((s) => s.now);
   const subjects = useStore((s) => s.data.subjects);
   const sessions = useStore((s) => s.data.sessions);
-  const { setMode, start, pause, reset, commitAndReset, skip, setTimerSubject, updateSettings } = useStore.getState();
+  const { start, pause, reset, commitAndReset, setTimerSubject } = useStore.getState();
 
-  const total = durationOf(settings, timer.mode, timer.subjectId);
-  const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
-  const [mm, ss] = fmtClock(timer.remaining).split(':');
-  const isAnki = timer.subjectId === ANKI_SUBJECT_ID;
-  const ankiMinutes = settings.ankiFocus ?? 10;
-  const subject = isAnki ? undefined : subjects.find((s) => s.id === timer.subjectId);
-  const selectedId = isAnki ? ANKI_SUBJECT_ID : subject?.id;
-  const selectedLabel = isAnki ? 'Anki' : subject?.name;
+  const elapsed = timerTotalElapsed(timer, now);
+  const hasProgress = timer.running || timer.startedAt !== null || elapsed > 0 || (timer.sessionIds?.length ?? 0) > 0;
+  const clockStr = fmtStopwatch(elapsed);
+  const clockParts = clockStr.split(':');
+  const isLongClock = clockParts.length === 3;
+  const subject = subjects.find((s) => s.id === timer.subjectId);
+  const selectedId = subject?.id;
+  const selectedLabel = subject?.name;
   const today = todayKey();
   const todays = sessions.filter((s) => dayKey(s.start) === today);
   const todayMin = todays.reduce((a, b) => a + b.minutes, 0);
   const subjMin = selectedId ? todays.filter((s) => s.subjectId === selectedId).reduce((a, b) => a + b.minutes, 0) : 0;
-  const inCycle = timer.completed % settings.longEvery;
   const [sessionModal, setSessionModal] = useState<{ session?: Session | null; date?: string } | null>(null);
 
   const handleResetWithoutCounting = async () => {
-    const hasProgress = timer.running || timer.startedAt !== null || timer.accrued > 0 || timer.remaining < total;
     if (!hasProgress) {
       reset();
       return;
     }
-    const confirmed = await ask('Reiniciar sem computar o tempo?', {
-      text: timer.mode === 'focus'
-        ? 'O tempo corrido desta sessão será descartado e não entrará no seu histórico de hoje. Se quiser registrar o tempo estudado, use “Computar e reiniciar”.'
-        : 'O cronômetro desta pausa voltará ao início.',
-      action: 'Reiniciar sem computar',
+    const confirmed = await ask('Zerar sem computar o tempo?', {
+      text: 'O tempo corrido desta sessão será descartado e não entrará no seu histórico de hoje. Se quiser registrar o tempo estudado, use “Computar e zerar”.',
+      action: 'Zerar sem computar',
       danger: true,
     });
     if (confirmed) reset();
@@ -59,77 +49,64 @@ export default function Focus() {
   return (
     <div className="page">
       <div className="focus-layout">
-        <section className={`timer-wrap ${timer.mode === 'focus' ? 'focus' : 'pause'}${timer.mode === 'focus' && timer.running && timer.remaining < 60000 ? ' last' : ''}`} aria-label="Pomodoro">
+        <section className="timer-wrap focus" aria-label="Cronômetro automático">
           <div className="timer-top">
-            <div className="seg" role="group" aria-label="Modo">
-              {MODES.map((m) => <button key={m.id} aria-pressed={timer.mode === m.id} onClick={() => setMode(m.id)}>{m.label}</button>)}
-            </div>
             <label className="studying">
-              Estudando
+              Matéria atual
               <select className="field" value={timer.subjectId || ''} onChange={(e) => setTimerSubject(e.target.value || undefined)}>
                 <option value="">Sem matéria</option>
-                <option value={ANKI_SUBJECT_ID}>Anki</option>
                 {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </select>
             </label>
-            {isAnki && (
-              <div className="anki-dur" title="Ajustar tempo de foco no Anki (Segure Shift para variar de 5 em 5 min)">
-                <span>Tempo</span>
-                <div className="stepper">
-                  <button
-                    type="button"
-                    onClick={(e) => updateSettings({ ankiFocus: Math.max(1, ankiMinutes - (e.shiftKey ? 5 : 1)) })}
-                    aria-label="Diminuir tempo do Anki"
-                  >−</button>
-                  <span className="num">{ankiMinutes} min</span>
-                  <button
-                    type="button"
-                    onClick={(e) => updateSettings({ ankiFocus: Math.min(120, ankiMinutes + (e.shiftKey ? 5 : 1)) })}
-                    aria-label="Aumentar tempo do Anki"
-                  >+</button>
-                </div>
-              </div>
-            )}
+            <span className="timer-auto-note">Reconhecida automaticamente ao estudar</span>
           </div>
 
-          <div className={`clock${timer.running ? '' : ' idle'}`} aria-live="off" role="timer">
-            {mm}<span className="colon">:</span>{ss}
+          <div className={`clock${timer.running ? '' : ' idle'}${isLongClock ? ' long' : ''}`} aria-live="off" role="timer">
+            {clockParts.map((part, i) => (
+              <span key={i}>
+                {i > 0 && <span className="colon">:</span>}
+                {part}
+              </span>
+            ))}
           </div>
 
-          <div className="timer-line"><i style={{ width: `${progress * 100}%` }} /></div>
+          <div className="timer-line"><i style={{ width: timer.running ? '100%' : hasProgress ? '32%' : '0%' }} /></div>
 
           <div className="timer-meta">
             <div className="ctrls">
-              <button className="btn primary lg" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 128 }}>
-                {timer.running ? <><Pause />Pausar</> : <><Play />{timer.startedAt ? 'Continuar' : 'Iniciar'}</>}
+              <button className="btn primary lg" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 136 }}>
+                {timer.running ? <><Pause />Pausar</> : <><Play />{hasProgress ? 'Continuar' : 'Iniciar'}</>}
               </button>
-              <button className="btn lg" onClick={handleResetWithoutCounting} aria-label="Reiniciar sem computar" title="Reiniciar sem computar o tempo"><RotateCcw /></button>
               <button
                 className="btn lg"
                 onClick={commitAndReset}
-                disabled={timer.mode !== 'focus' || (!timer.running && !timer.startedAt && timer.accrued <= 0 && !(timer.sessionIds && timer.sessionIds.length > 0))}
-                title="Computar o tempo corrido e reiniciar o cronômetro"
+                disabled={!hasProgress}
+                title="Computar o tempo corrido e zerar o cronômetro"
               >
-                <TimerReset />Computar e reiniciar
+                <TimerReset />Computar e zerar
               </button>
-              <button className="btn lg" onClick={skip} aria-label="Pular etapa" title="Pular para a próxima etapa"><SkipForward /></button>
-            </div>
-            <div className="cycle" title="Focos até a pausa longa">
-              <span className="pips">{Array.from({ length: settings.longEvery }, (_, i) => <i key={i} className={i < inCycle ? 'on' : ''} />)}</span>
-              {inCycle} de {settings.longEvery} até a pausa longa
+              <button
+                className="btn lg"
+                onClick={handleResetWithoutCounting}
+                disabled={!hasProgress}
+                aria-label="Zerar sem computar"
+                title="Zerar sem computar o tempo"
+              >
+                <RotateCcw />
+              </button>
             </div>
           </div>
 
           <div className="focus-today">
-            <div><b className="num">{fmtMinutes(todayMin)}</b><span>de foco hoje</span></div>
+            <div><b className="num">{fmtMinutes(todayMin)}</b><span>de estudo hoje</span></div>
             <div><b className="num">{todays.length}</b><span>{todays.length === 1 ? 'sessão' : 'sessões'} hoje</span></div>
             {selectedLabel && <div><b className="num">{fmtMinutes(subjMin)}</b><span>em {selectedLabel} hoje</span></div>}
             <button
               className="btn sm focus-log-btn"
               onClick={() => setSessionModal({ date: today })}
-              title="Registrar estudo feito fora do cronômetro"
+              title="Cadastrar tempo estudado fora do cronômetro"
             >
-              <Plus />Registrar estudo manual
+              <Plus />Cadastrar tempo
             </button>
           </div>
           {todays.length > 0 && (
@@ -176,14 +153,29 @@ export default function Focus() {
 function SoundPanel() {
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
+  const hiddenStations = useStore((s) => s.data.hiddenStations) || [];
   const playlists = useStore((s) => s.data.playlists) || [];
-  const { playStation, toggleStationPlay, setRadioVolume, removeStation } = useStore.getState();
+  const { playStation, toggleStationPlay, setRadioVolume, removeStation, restoreDefaultStations, notify } = useStore.getState();
   const [tab, setTab] = useState<'radios' | 'playlists'>(() => (sound.playlistId ? 'playlists' : 'radios'));
   const [adding, setAdding] = useState(false);
-  const all = [...STATIONS, ...custom];
-  const genres = [...new Set(all.map((s) => s.genre))];
+
+  const all = useMemo(() => getVisibleStations(custom, hiddenStations), [custom, hiddenStations]);
+  const genres = useMemo(() => [...new Set(all.map((s) => s.genre))], [all]);
 
   const toggle = (st: Station) => (sound.stationId === st.id ? toggleStationPlay() : playStation(st));
+
+  const handleDeleteStation = async (st: Station) => {
+    const ok = await ask(`Excluir a rádio "${st.name}"?`, {
+      text: st.custom
+        ? 'Esta rádio personalizada será removida da sua lista.'
+        : 'Ela será removida da sua lista. Você pode restaurar as rádios padrão quando quiser.',
+      action: 'Excluir rádio',
+      danger: true,
+    });
+    if (!ok) return;
+    removeStation(st.id);
+    notify(`Rádio "${st.name}" excluída.`);
+  };
 
   return (
     <aside className="sound" aria-label="Som">
@@ -196,7 +188,14 @@ function SoundPanel() {
             </button>
           </div>
           {tab === 'radios' && (
-            <button className="icon-btn sm" style={{ marginLeft: 'auto' }} onClick={() => setAdding(true)} aria-label="Adicionar rádio" title="Adicionar rádio"><Plus /></button>
+            <button
+              className="btn sm"
+              style={{ marginLeft: 'auto' }}
+              onClick={() => setAdding(true)}
+              title="Adicionar nova rádio"
+            >
+              <Plus size={14} />Nova rádio
+            </button>
           )}
         </div>
 
@@ -205,44 +204,81 @@ function SoundPanel() {
             <div className="sec-row" style={{ marginBottom: 10 }}>
               <h2 className="sec">Rádios</h2>
               <span className="aside">ao vivo, sem anúncios</span>
+              {hiddenStations.length > 0 && (
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => { restoreDefaultStations(); notify('Rádios padrão restauradas.'); }}
+                  title="Restaurar rádios padrão excluídas"
+                >
+                  Restaurar padrão
+                </button>
+              )}
             </div>
-            <div className="stations">
-              {genres.map((g) => (
-                <div key={g}>
-                  <div className="genre">{g}</div>
-                  {all.filter((s) => s.genre === g).map((st) => {
-                    const on = sound.stationId === st.id;
-                    const playing = on && (sound.status === 'playing' || sound.status === 'loading');
-                    return (
-                      <div key={st.id} className={`station${on ? ' on' : ''}`} role="button" tabIndex={0} onClick={() => toggle(st)} onKeyDown={(e) => e.key === 'Enter' && toggle(st)} aria-pressed={on}>
-                        <span className="pb">{playing ? <Pause /> : <Play />}</span>
-                        <span style={{ minWidth: 0 }}>
-                          <div className="n">{st.name}</div>
-                          <div className="d">{st.description}</div>
-                        </span>
-                        {on ? (
-                          <span className="st">{sound.status === 'loading' ? 'conectando' : sound.status === 'error' ? 'sem sinal' : sound.status === 'paused' ? 'pausado' : <span className="eq"><i /><i /><i /></span>}</span>
-                        ) : st.custom ? (
-                          <button className="icon-btn sm" onClick={(e) => { e.stopPropagation(); removeStation(st.id); }} aria-label={`Remover ${st.name}`}><Trash2 /></button>
-                        ) : <span />}
-                      </div>
-                    );
-                  })}
+            {all.length === 0 ? (
+              <div className="pl-empty">
+                <div className="glyph"><Radio size={20} /></div>
+                <h3>Nenhuma rádio na lista</h3>
+                <p>Adicione o link de uma rádio online ou restaure as rádios padrão.</p>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <button className="btn primary" onClick={() => setAdding(true)}><Plus />Adicionar rádio</button>
+                  {hiddenStations.length > 0 && (
+                    <button className="btn" onClick={() => { restoreDefaultStations(); notify('Rádios padrão restauradas.'); }}>
+                      <RotateCcw size={14} />Restaurar padrão
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
-            <div className="vol">
-              <Volume1 />
-              <Range label="Volume do rádio" value={sound.radioVolume} onChange={setRadioVolume} />
-              <Volume2 />
-            </div>
+              </div>
+            ) : (
+              <>
+                <div className="stations">
+                  {genres.map((g) => (
+                    <div key={g}>
+                      <div className="genre">{g}</div>
+                      {all.filter((s) => s.genre === g).map((st) => {
+                        const on = sound.stationId === st.id;
+                        const playing = on && (sound.status === 'playing' || sound.status === 'loading');
+                        return (
+                          <div key={st.id} className={`station${on ? ' on' : ''}`} role="button" tabIndex={0} onClick={() => toggle(st)} onKeyDown={(e) => e.key === 'Enter' && toggle(st)} aria-pressed={on}>
+                            <span className="pb">{playing ? <Pause /> : <Play />}</span>
+                            <span style={{ minWidth: 0 }}>
+                              <div className="n">{st.name}</div>
+                              <div className="d">{st.description}</div>
+                            </span>
+                            <div className="station-acts" onClick={(e) => e.stopPropagation()}>
+                              {on && (
+                                <span className="st">{sound.status === 'loading' ? 'conectando' : sound.status === 'error' ? 'sem sinal' : sound.status === 'paused' ? 'pausado' : <span className="eq"><i /><i /><i /></span>}</span>
+                              )}
+                              <button
+                                type="button"
+                                className="icon-btn sm station-del"
+                                onClick={() => handleDeleteStation(st)}
+                                aria-label={`Excluir ${st.name}`}
+                                title={`Excluir ${st.name}`}
+                              >
+                                <Trash2 />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+                <div className="vol">
+                  <Volume1 />
+                  <Range label="Volume do rádio" value={sound.radioVolume} onChange={setRadioVolume} />
+                  <Volume2 />
+                </div>
+              </>
+            )}
           </>
         ) : (
           <PlaylistsPanel />
         )}
       </div>
 
-      {adding && <AddStation onClose={() => setAdding(false)} />}
+      {adding && <AddStation existingGenres={genres} onClose={() => setAdding(false)} />}
     </aside>
   );
 }
@@ -672,10 +708,11 @@ function AddYoutubeModal({ playlistId, onClose }: { playlistId: string; onClose:
   );
 }
 
-function AddStation({ onClose }: { onClose: () => void }) {
+function AddStation({ existingGenres, onClose }: { existingGenres: string[]; onClose: () => void }) {
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [genre, setGenre] = useState('Minhas rádios');
+  const [description, setDescription] = useState('');
   const parsedUrl = (() => {
     const raw = url.trim();
     if (!raw) return null;
@@ -687,20 +724,45 @@ function AddStation({ onClose }: { onClose: () => void }) {
     }
   })();
   const ok = Boolean(name.trim() && parsedUrl);
+  const genreSuggestions = [...new Set([...existingGenres, 'Clássica', 'Lo-fi', 'Gospel', 'Jazz', 'Minhas rádios'])];
   const save = (close: () => void) => {
     if (!ok || !parsedUrl) return;
-    useStore.getState().addStation({ name: name.trim(), urls: [parsedUrl.href], genre: genre.trim() || 'Minhas rádios', description: parsedUrl.hostname });
+    useStore.getState().addStation({
+      name: name.trim(),
+      urls: [parsedUrl.href],
+      genre: genre.trim() || 'Minhas rádios',
+      description: description.trim() || parsedUrl.hostname,
+    });
+    useStore.getState().notify(`Rádio "${name.trim()}" adicionada.`);
     close();
   };
   return (
     <Modal title="Adicionar rádio" onClose={onClose} footer={(close) => <><button className="btn ghost" onClick={close}>Cancelar</button><button className="btn primary" disabled={!ok} onClick={() => save(close)}>Adicionar rádio</button></>}>
-      <div><label className="label" htmlFor="rn">Nome</label><input id="rn" className="field" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Rádio Cultura FM" /></div>
-      <div>
-        <label className="label" htmlFor="ru">Endereço do stream</label>
-        <input id="ru" className="field" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/stream.mp3" />
-        <p className="hint">Use o link direto do áudio (MP3 ou AAC), não a página da rádio. Para vídeos do YouTube, use a aba Playlists.</p>
-      </div>
-      <div><label className="label" htmlFor="rg">Grupo</label><input id="rg" className="field" value={genre} onChange={(e) => setGenre(e.target.value)} /></div>
+      {(close) => (
+        <>
+          <div><label className="label" htmlFor="rn">Nome</label><input id="rn" className="field" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ok && save(close)} placeholder="Ex.: Rádio Cultura FM" /></div>
+          <div>
+            <label className="label" htmlFor="ru">Endereço do stream</label>
+            <input id="ru" className="field" value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ok && save(close)} placeholder="https://…/stream.mp3" />
+            <p className="hint">Use o link direto do áudio (MP3 ou AAC), não a página da rádio. Para vídeos do YouTube, use a aba Playlists.</p>
+          </div>
+          <div>
+            <label className="label" htmlFor="rg">Grupo</label>
+            <input id="rg" className="field" value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="Ex.: Lo-fi, Clássica, Minhas rádios" />
+            <div className="suggest" style={{ marginTop: 6 }}>
+              {genreSuggestions.map((g) => (
+                <button key={g} type="button" onClick={() => setGenre(g)} style={genre === g ? { borderColor: 'var(--fire)', color: 'var(--text)' } : undefined}>
+                  {g}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="label" htmlFor="rd">Descrição (opcional)</label>
+            <input id="rd" className="field" value={description} onChange={(e) => setDescription(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ok && save(close)} placeholder="Ex.: Instrumental calmo para leitura" />
+          </div>
+        </>
+      )}
     </Modal>
   );
 }
@@ -710,25 +772,24 @@ function AmbientPanel() {
   const { setAmbient } = useStore.getState();
   return (
     <div className="amb-wrap">
-        <div className="sec-row" style={{ marginBottom: 12 }}>
-          <h2 className="sec">Ambiente</h2>
-          <span className="aside">funciona offline, combine à vontade</span>
-        </div>
-        <div className="ambients">
-          {AMBIENTS.map((a) => {
-            const v = sound.ambient[a.id] || 0;
-            const on = v > 0;
-            return (
-              <div key={a.id} className={`amb${on ? ' on' : ''}`} role="button" tabIndex={0}
-                onClick={() => setAmbient(a.id, on ? 0 : 0.5)} onKeyDown={(e) => e.key === 'Enter' && setAmbient(a.id, on ? 0 : 0.5)} aria-pressed={on}>
-                <div className="n">{a.name}{on && <span className="eq"><i /><i /><i /></span>}</div>
-                <div className="d">{a.description}</div>
-                <Range label={`Volume ${a.name}`} value={v} onChange={(x) => setAmbient(a.id, x)} />
-              </div>
-            );
-          })}
-        </div>
+      <div className="sec-row" style={{ marginBottom: 12 }}>
+        <h2 className="sec">Ambiente</h2>
+        <span className="aside">funciona offline, combine à vontade</span>
       </div>
+      <div className="ambients">
+        {AMBIENTS.map((a) => {
+          const v = sound.ambient[a.id] || 0;
+          const on = v > 0;
+          return (
+            <div key={a.id} className={`amb${on ? ' on' : ''}`} role="button" tabIndex={0}
+              onClick={() => setAmbient(a.id, on ? 0 : 0.5)} onKeyDown={(e) => e.key === 'Enter' && setAmbient(a.id, on ? 0 : 0.5)} aria-pressed={on}>
+              <div className="n">{a.name}{on && <span className="eq"><i /><i /><i /></span>}</div>
+              <div className="d">{a.description}</div>
+              <Range label={`Volume ${a.name}`} value={v} onChange={(x) => setAmbient(a.id, x)} />
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
-

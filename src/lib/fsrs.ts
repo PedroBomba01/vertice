@@ -13,6 +13,9 @@ import type {
 } from './types';
 import { addDays, dayKey, todayKey } from './util';
 
+export const FC_FONT_SCALE_MIN = 0.6;
+export const FC_FONT_SCALE_MAX = 2.2;
+
 export const DEFAULT_FLASHCARD_SETTINGS: FlashcardSettings = {
   dailyNewLimit: 20,
   dailyReviewLimit: 200,
@@ -367,7 +370,7 @@ export function resolveFlashcardSettings(raw?: Partial<FlashcardSettings>): Flas
     boldColor: isFormatColor(raw?.boldColor) ? raw.boldColor : DEFAULT_FLASHCARD_SETTINGS.boldColor,
     italicColor: isFormatColor(raw?.italicColor) ? raw.italicColor : DEFAULT_FLASHCARD_SETTINGS.italicColor,
     underlineColor: isFormatColor(raw?.underlineColor) ? raw.underlineColor : DEFAULT_FLASHCARD_SETTINGS.underlineColor,
-    fontScale: Number(clampFloat(raw?.fontScale ?? 1, 0.75, 1.5).toFixed(2)),
+    fontScale: Number(clampFloat(raw?.fontScale ?? 1, FC_FONT_SCALE_MIN, FC_FONT_SCALE_MAX).toFixed(2)),
     cardStyle: raw?.cardStyle === 'theme' ? 'theme' : 'paper',
     ...(deckOverrides ? { deckOverrides } : {}),
     ...(deckLayout ? { deckLayout } : {}),
@@ -421,7 +424,7 @@ export function flashcardColorVars(
   settings: FlashcardSettings,
   theme: 'dark' | 'light' = 'dark',
 ): Record<string, string> {
-  const scale = String(clampFloat(settings.fontScale ?? 1, 0.75, 1.5));
+  const scale = String(clampFloat(settings.fontScale ?? 1, FC_FONT_SCALE_MIN, FC_FONT_SCALE_MAX));
   if (!settings.semanticColors) {
     return {
       '--fc-bold-color': theme === 'light' ? '#0f172a' : 'var(--white)',
@@ -1353,44 +1356,145 @@ const ALLOWED_FLASHCARD_TAGS = [
 ];
 
 const SAFE_IMG_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+export const FC_IMG_MIN_WIDTH = 10;
+export const FC_IMG_MAX_WIDTH = 100;
 
 export function isSafeFlashcardImageDataUrl(raw: string): boolean {
   const clean = String(raw || '').trim();
   return clean.length > 0 && clean.length <= 6_000_000 && SAFE_IMG_DATA_URL_RE.test(clean);
 }
 
-export function flashcardImageHtml(dataUrl: string, alt = 'Print'): string {
+export function clampFlashcardImageWidth(widthPct: number): number {
+  if (!Number.isFinite(widthPct)) return FC_IMG_MAX_WIDTH;
+  return Math.max(FC_IMG_MIN_WIDTH, Math.min(FC_IMG_MAX_WIDTH, Math.round(widthPct)));
+}
+
+export function parseFlashcardImageWidth(raw?: string | null): number | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  const m = /(?:^|[;\s])width\s*:\s*(\d+(?:\.\d+)?)\s*%/i.exec(s) || /^(\d+(?:\.\d+)?)%?$/.exec(s);
+  if (!m) return null;
+  const num = Number(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return clampFlashcardImageWidth(num);
+}
+
+export function flashcardImageHtml(dataUrl: string, alt = 'Print', widthPct?: number | null): string {
   const clean = String(dataUrl || '').trim();
   if (!isSafeFlashcardImageDataUrl(clean)) return '';
   const safeAlt = String(alt || 'Print').replace(/[&<>"']/g, '');
-  return `<img class="fc-img" src="${clean}" alt="${safeAlt}">`;
+  const w = typeof widthPct === 'number' && Number.isFinite(widthPct) ? clampFlashcardImageWidth(widthPct) : null;
+  return w !== null
+    ? `<img class="fc-img" src="${clean}" alt="${safeAlt}" style="width: ${w}%">`
+    : `<img class="fc-img" src="${clean}" alt="${safeAlt}">`;
 }
 
-function filterUnsafeImages(html: string): string {
-  if (!/<img\b/i.test(html)) return html;
+function parseSafeImgIdx(raw?: string | null): number | null {
+  if (raw == null || raw === '') return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+function filterUnsafeImages(html: string, keepImgIdx = false): string {
+  const hasImg = /<img\b/i.test(html);
+  const hasStyle = /\bstyle\s*=/i.test(html);
+  if (!hasImg && !hasStyle) return html;
+
   if (typeof document !== 'undefined') {
     const tpl = document.createElement('template');
     tpl.innerHTML = html;
-    const imgs = tpl.content.querySelectorAll('img');
-    imgs.forEach((img) => {
-      const src = (img.getAttribute('src') || '').trim();
-      if (!isSafeFlashcardImageDataUrl(src)) {
-        img.remove();
-        return;
-      }
-      img.setAttribute('src', src);
-      img.setAttribute('class', 'fc-img');
-      if (!img.getAttribute('alt')) img.setAttribute('alt', 'Imagem');
-    });
+
+    // Garantir que `style` nunca sobreviva em elementos que não sejam <img>
+    if (hasStyle) {
+      tpl.content.querySelectorAll('[style]').forEach((el) => {
+        if (el.tagName.toLowerCase() !== 'img') {
+          el.removeAttribute('style');
+        }
+      });
+    }
+
+    if (hasImg) {
+      const imgs = tpl.content.querySelectorAll('img');
+      imgs.forEach((img) => {
+        const src = (img.getAttribute('src') || '').trim();
+        if (!isSafeFlashcardImageDataUrl(src)) {
+          img.remove();
+          return;
+        }
+        const widthPct = parseFlashcardImageWidth(img.getAttribute('style') || img.getAttribute('data-width'));
+        const idx = keepImgIdx ? parseSafeImgIdx(img.getAttribute('data-fc-idx')) : null;
+        const alt = (img.getAttribute('alt') || 'Imagem').replace(/[&<>"']/g, '') || 'Imagem';
+
+        // Remover quaisquer outros atributos residuais
+        for (const attr of Array.from(img.attributes)) {
+          img.removeAttribute(attr.name);
+        }
+        img.setAttribute('class', 'fc-img');
+        img.setAttribute('src', src);
+        img.setAttribute('alt', alt);
+        if (widthPct !== null) {
+          img.setAttribute('style', `width: ${widthPct}%`);
+        }
+        if (idx !== null) {
+          img.setAttribute('data-fc-idx', String(idx));
+        }
+      });
+    }
     return tpl.innerHTML;
   }
+
   return html.replace(/<img\b([^>]*)>/gi, (_m, attrs: string) => {
     const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
     const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? '').trim();
     if (!isSafeFlashcardImageDataUrl(src)) return '';
     const altMatch = attrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-    const alt = (altMatch?.[1] ?? altMatch?.[2] ?? 'Imagem').replace(/[&<>"']/g, '');
-    return `<img class="fc-img" src="${src}" alt="${alt}">`;
+    const alt = (altMatch?.[1] ?? altMatch?.[2] ?? 'Imagem').replace(/[&<>"']/g, '') || 'Imagem';
+    const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const widthPct = parseFlashcardImageWidth(styleMatch?.[1] ?? styleMatch?.[2]);
+    const idxMatch = keepImgIdx ? attrs.match(/\bdata-fc-idx\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i) : null;
+    const idx = parseSafeImgIdx(idxMatch?.[1] ?? idxMatch?.[2] ?? idxMatch?.[3]);
+    const styleAttr = widthPct !== null ? ` style="width: ${widthPct}%"` : '';
+    const idxAttr = idx !== null ? ` data-fc-idx="${idx}"` : '';
+    return `<img class="fc-img" src="${src}" alt="${alt}"${styleAttr}${idxAttr}>`;
+  });
+}
+
+/**
+ * Atualiza (ou restaura para automático quando `widthPct === null`) o tamanho percentual
+ * da imagem na posição `imgIndex` (base 0) dentro do HTML bruto do flashcard, sem alterar
+ * marcações Cloze `{{c1::...}}`, fórmulas LaTeX ou texto ao redor.
+ */
+export function updateFlashcardImageWidthInHtml(
+  rawHtml: string,
+  imgIndex: number,
+  widthPct: number | null,
+): string {
+  if (!rawHtml || imgIndex < 0 || !/<img\b/i.test(rawHtml)) return rawHtml;
+  const clamped = widthPct !== null && Number.isFinite(widthPct) ? clampFlashcardImageWidth(widthPct) : null;
+  let current = 0;
+  return rawHtml.replace(/<img\b([^>]*?)(\/?)>/gi, (full, attrs: string, selfClose: string) => {
+    const idx = current++;
+    if (idx !== imgIndex) return full;
+    const cleanedAttrs = attrs
+      .replace(/\s*\bstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s*\bdata-width\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .trimEnd();
+    const stylePart = clamped !== null ? ` style="width: ${clamped}%"` : '';
+    const suffix = selfClose ? ' /' : '';
+    return `<img${cleanedAttrs}${stylePart}${suffix}>`;
+  });
+}
+
+function tagRawFlashcardImageIndices(rawHtml: string): string {
+  if (!rawHtml || !/<img\b/i.test(rawHtml)) return rawHtml;
+  let current = 0;
+  return rawHtml.replace(/<img\b([^>]*?)(\/?)>/gi, (_full, attrs: string, selfClose: string) => {
+    const idx = current++;
+    const cleanedAttrs = attrs
+      .replace(/\s*\bdata-fc-idx\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .trimEnd();
+    const suffix = selfClose ? ' /' : '';
+    return `<img${cleanedAttrs} data-fc-idx="${idx}"${suffix}>`;
   });
 }
 
@@ -1398,6 +1502,7 @@ const HTML_CACHE_MAX = 2500;
 const sanitizeCache = new Map<string, string>();
 const renderCache = new Map<string, string>();
 const clozeCache = new Map<string, string>();
+const interactiveCache = new Map<string, string>();
 
 function cacheSet(map: Map<string, string>, key: string, value: string) {
   if (map.size >= HTML_CACHE_MAX) {
@@ -1407,20 +1512,16 @@ function cacheSet(map: Map<string, string>, key: string, value: string) {
   map.set(key, value);
 }
 
-export function sanitizeFlashcardHtml(raw: string): string {
-  if (!raw) return '';
-  const hit = sanitizeCache.get(raw);
-  if (hit !== undefined) return hit;
-
+function sanitizeFlashcardHtmlInternal(raw: string, keepImgIdx: boolean): string {
   const protectedRaw = protectMathAngleBrackets(raw);
   let out: string;
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
     const purified = DOMPurify.sanitize(protectedRaw, {
       ALLOWED_TAGS: ALLOWED_FLASHCARD_TAGS,
-      ALLOWED_ATTR: ['class', 'src', 'alt'],
+      ALLOWED_ATTR: keepImgIdx ? ['class', 'src', 'alt', 'style', 'data-fc-idx'] : ['class', 'src', 'alt', 'style'],
       ALLOWED_URI_REGEXP: /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i,
     });
-    out = filterUnsafeImages(purified);
+    out = filterUnsafeImages(purified, keepImgIdx);
   } else {
     // Fallback seguro para ambientes sem DOM (ex.: testes unitários em Node)
     const stripped = protectedRaw
@@ -1436,15 +1537,29 @@ export function sanitizeFlashcardHtml(raw: string): string {
           const src = (srcMatch?.[1] ?? srcMatch?.[2] ?? '').trim();
           if (!isSafeFlashcardImageDataUrl(src)) return '';
           const altMatch = attrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-          const alt = (altMatch?.[1] ?? altMatch?.[2] ?? 'Imagem').replace(/[&<>"']/g, '');
-          return `<img class="fc-img" src="${src}" alt="${alt}">`;
+          const alt = (altMatch?.[1] ?? altMatch?.[2] ?? 'Imagem').replace(/[&<>"']/g, '') || 'Imagem';
+          const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+          const widthPct = parseFlashcardImageWidth(styleMatch?.[1] ?? styleMatch?.[2]);
+          const idxMatch = keepImgIdx ? attrs.match(/\bdata-fc-idx\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i) : null;
+          const idx = parseSafeImgIdx(idxMatch?.[1] ?? idxMatch?.[2] ?? idxMatch?.[3]);
+          const styleAttr = widthPct !== null ? ` style="width: ${widthPct}%"` : '';
+          const idxAttr = idx !== null ? ` data-fc-idx="${idx}"` : '';
+          return `<img class="fc-img" src="${src}" alt="${alt}"${styleAttr}${idxAttr}>`;
         }
         const cls = attrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
         const classAttr = cls ? ` class="${(cls[1] ?? cls[2] ?? '').replace(/[^a-zA-Z0-9_\-\s]/g, '')}"` : '';
         return tag === 'br' || tag === 'hr' ? `<${tag}>` : `<${tag}${classAttr}>`;
       });
-    out = filterUnsafeImages(stripped);
+    out = filterUnsafeImages(stripped, keepImgIdx);
   }
+  return out;
+}
+
+export function sanitizeFlashcardHtml(raw: string): string {
+  if (!raw) return '';
+  const hit = sanitizeCache.get(raw);
+  if (hit !== undefined) return hit;
+  const out = sanitizeFlashcardHtmlInternal(raw, false);
   cacheSet(sanitizeCache, raw, out);
   return out;
 }
@@ -1461,6 +1576,29 @@ export function renderFlashcardHtml(raw: string): string {
   const safe = sanitizeFlashcardHtml(raw);
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(renderCache, raw, out);
+  return out;
+}
+
+/**
+ * Renderiza o HTML do flashcard para a tela de revisão mantendo `data-fc-idx` em cada `<img>`
+ * com o índice posicional no HTML bruto (inclusive em cards Cloze com imagens ocultas).
+ */
+export function renderInteractiveFlashcardHtml(
+  raw: string,
+  cloze?: { activeIndex: number; reveal: boolean },
+): string {
+  if (!raw) return '';
+  const key = cloze ? `c|${cloze.activeIndex}|${cloze.reveal ? 1 : 0}|${raw}` : `b|${raw}`;
+  const hit = interactiveCache.get(key);
+  if (hit !== undefined) return hit;
+
+  const tagged = tagRawFlashcardImageIndices(raw);
+  const expanded = cloze
+    ? expandClozesWithMathAwareness(tagged, 'single', cloze.activeIndex, cloze.reveal)
+    : tagged;
+  const safe = sanitizeFlashcardHtmlInternal(expanded, true);
+  const out = renderMathInSanitizedHtml(safe);
+  cacheSet(interactiveCache, key, out);
   return out;
 }
 

@@ -432,6 +432,22 @@
 .pl-now-text b { font-size: 12px; color: var(--text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-now-text span { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pl-now-ctls { display: flex; align-items: center; justify-content: space-between; gap: 2px; border-top: 1px solid var(--line); padding-top: 5px; }
+.side-audio-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 450;
+  text-align: left;
+  transition: border-color 0.16s var(--ease), color 0.16s var(--ease), background-color 0.16s var(--ease);
+}
+.side-audio-empty:hover { border-color: var(--line-2); color: var(--text); }
+:root[data-theme='light'] .side-audio-empty { background: #ffffff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
 
 /* ---------- navegador + PDF lado a lado ---------- */
 .web-pdf-btn {

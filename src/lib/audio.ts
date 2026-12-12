@@ -130,6 +130,14 @@ export const STATIONS: Station[] = [
   },
 ];
 
+export function getVisibleStations(customStations: Station[] = [], hiddenIds: string[] = []): Station[] {
+  const hidden = new Set(hiddenIds || []);
+  return [
+    ...STATIONS.filter((s) => !hidden.has(s.id)),
+    ...(customStations || []),
+  ];
+}
+
 export type AmbientId = 'chuva' | 'mar' | 'lareira' | 'marrom' | 'rosa' | 'branco';
 export const AMBIENTS: { id: AmbientId; name: string; description: string }[] = [
   { id: 'chuva', name: 'Chuva', description: 'Chuva constante na janela' },

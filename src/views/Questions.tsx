@@ -294,6 +294,13 @@ export default function Questions({
     }
   }, [filtered.length, activeIndex]);
 
+  useEffect(() => {
+    const cur = filtered[activeIndex];
+    const filterId = subjectFilter !== 'all' && !subjectFilter.startsWith('custom:') ? subjectFilter : undefined;
+    const id = scopeSubjectId || filterId || cur?.subjectId;
+    if (id) useStore.getState().reportStudySubject(id);
+  }, [scopeSubjectId, subjectFilter, filtered, activeIndex]);
+
   const subjectBreakdown = useMemo(() => {
     const map = new Map<string, { key: string; name: string; ink?: typeof subjects[number]['ink']; total: number; resolved: number; hits: number; attempts: number }>();
     for (const item of questions) {

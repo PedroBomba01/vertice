@@ -10,9 +10,14 @@ import {
   GripHorizontal,
   ImagePlus,
   Layers,
+  List,
+  ListOrdered,
   Maximize2,
   Minimize2,
+  Quote,
   Sparkles,
+  Subscript,
+  Superscript,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,6 +28,7 @@ import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
 import type { Flashcard, FlashcardKind } from '../lib/types';
 import {
+  clampFlashcardImageWidth,
   extractClozeIndices,
   extractClozeTerms,
   flashcardColorVars,
@@ -35,6 +41,7 @@ import {
   sanitizeFlashcardHtml,
   stripHtmlToText,
 } from '../lib/fsrs';
+import { FlashcardImageResizer } from './FlashcardImageResizer';
 import { ask } from '../lib/confirm';
 import {
   buildAnkiSemanticCss,
@@ -76,6 +83,63 @@ function RichTextField({
   const ref = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastHtmlRef = useRef<string>(value);
+  const [fmtActive, setFmtActive] = useState({
+    bold: false,
+    italic: false,
+    underline: false,
+    ul: false,
+    ol: false,
+    quote: false,
+    sup: false,
+    sub: false,
+  });
+
+  const refreshFmtState = () => {
+    const el = ref.current;
+    if (!el || document.activeElement !== el) {
+      setFmtActive((cur) =>
+        cur.bold || cur.italic || cur.underline || cur.ul || cur.ol || cur.quote || cur.sup || cur.sub
+          ? { bold: false, italic: false, underline: false, ul: false, ol: false, quote: false, sup: false, sub: false }
+          : cur,
+      );
+      return;
+    }
+    const sel = window.getSelection();
+    const anchorEl =
+      sel && sel.rangeCount > 0
+        ? (sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode?.parentElement)
+        : null;
+    const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
+    const next = {
+      bold: document.queryCommandState('bold'),
+      italic: document.queryCommandState('italic'),
+      underline: document.queryCommandState('underline'),
+      ul: document.queryCommandState('insertUnorderedList'),
+      ol: document.queryCommandState('insertOrderedList'),
+      quote: inQuote,
+      sup: document.queryCommandState('superscript'),
+      sub: document.queryCommandState('subscript'),
+    };
+    setFmtActive((cur) =>
+      cur.bold === next.bold &&
+      cur.italic === next.italic &&
+      cur.underline === next.underline &&
+      cur.ul === next.ul &&
+      cur.ol === next.ol &&
+      cur.quote === next.quote &&
+      cur.sup === next.sup &&
+      cur.sub === next.sub
+        ? cur
+        : next,
+    );
+  };
+
+  useEffect(() => {
+    const onSelChange = () => refreshFmtState();
+    document.addEventListener('selectionchange', onSelChange);
+    return () => document.removeEventListener('selectionchange', onSelChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const el = ref.current;
@@ -122,18 +186,45 @@ function RichTextField({
     sync();
   };
 
-  const applyCmd = (cmd: 'bold' | 'italic' | 'underline') => {
+  const applyCmd = (
+    cmd:
+      | 'bold'
+      | 'italic'
+      | 'underline'
+      | 'insertUnorderedList'
+      | 'insertOrderedList'
+      | 'superscript'
+      | 'subscript'
+      | 'indent'
+      | 'outdent',
+  ) => {
     const el = ref.current;
     if (!el) return;
-    el.focus();
+    if (document.activeElement !== el) el.focus();
     document.execCommand(cmd, false);
     sync();
+    refreshFmtState();
+  };
+
+  const toggleBlockquote = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (document.activeElement !== el) el.focus();
+    const sel = window.getSelection();
+    const anchorEl =
+      sel && sel.rangeCount > 0
+        ? (sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode?.parentElement)
+        : null;
+    const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
+    document.execCommand('formatBlock', false, inQuote ? 'div' : 'blockquote');
+    sync();
+    refreshFmtState();
   };
 
   const wrapCloze = (sameIndex = false) => {
     const el = ref.current;
     if (!el) return;
-    el.focus();
+    if (document.activeElement !== el) el.focus();
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
@@ -142,13 +233,21 @@ function RichTextField({
     const existing = extractClozeIndices(el.innerHTML);
     const nextIdx = sameIndex && existing.length ? existing[existing.length - 1] : (existing.length ? Math.max(...existing) + 1 : 1);
 
-    const frag = range.extractContents();
+    // Usa cloneContents() (sem mutar o DOM fora do histórico nativo) para que
+    // document.execCommand('insertHTML') substitua a seleção em 1 única ação desfazível via Ctrl+Z
+    const frag = range.cloneContents();
     const tmp = document.createElement('div');
     tmp.appendChild(frag);
-    const selectedHtml = tmp.innerHTML.trim() || 'trecho';
-    const wrapped = `{{c${nextIdx}::${selectedHtml}}}`;
+    const rawSelected = tmp.innerHTML;
+    const leadMatch = /^(\s|&nbsp;)+/.exec(rawSelected);
+    const trailMatch = /(\s|&nbsp;)+$/.exec(rawSelected);
+    const lead = leadMatch ? leadMatch[0] : '';
+    const trail = trailMatch && (!leadMatch || trailMatch.index >= lead.length) ? trailMatch[0] : '';
+    const core = rawSelected.slice(lead.length, rawSelected.length - trail.length);
+    const wrapped = core ? `${lead}{{c${nextIdx}::${core}}}${trail}` : `{{c${nextIdx}::trecho}}`;
     document.execCommand('insertHTML', false, wrapped);
     sync();
+    refreshFmtState();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -157,6 +256,18 @@ function RichTextField({
       e.preventDefault();
       onCtrlEnter?.();
       return;
+    }
+    if (e.key === 'Tab') {
+      const sel = window.getSelection();
+      const anchorEl =
+        sel && sel.rangeCount > 0
+          ? (sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode?.parentElement)
+          : null;
+      if (anchorEl && ref.current?.contains(anchorEl) && anchorEl.closest('li')) {
+        e.preventDefault();
+        applyCmd(e.shiftKey ? 'outdent' : 'indent');
+        return;
+      }
     }
     if (mod && !e.shiftKey && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -176,6 +287,18 @@ function RichTextField({
         return;
       }
     }
+    if (mod && e.shiftKey && !e.altKey) {
+      if (e.key === '7' || e.code === 'Digit7') {
+        e.preventDefault();
+        applyCmd('insertOrderedList');
+        return;
+      }
+      if (e.key === '8' || e.code === 'Digit8') {
+        e.preventDefault();
+        applyCmd('insertUnorderedList');
+        return;
+      }
+    }
     if (allowCloze && mod && e.shiftKey && e.key.toLowerCase() === 'c') {
       e.preventDefault();
       wrapCloze(e.altKey);
@@ -186,7 +309,108 @@ function RichTextField({
     <div className="fc-field-wrap">
       <div className="fc-field-head">
         <label>{label}</label>
-        <div className="fc-fmt-bar" role="toolbar" aria-label={`Ações de ${label}`}>
+        <div className="fc-fmt-bar" role="toolbar" aria-label={`Formatação de ${label}`}>
+          <button
+            type="button"
+            className={`fc-fmt-btn bold${fmtActive.bold ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('bold'); }}
+            title="Negrito (Ctrl+B)"
+            aria-label="Negrito"
+            aria-pressed={fmtActive.bold}
+          >
+            B
+          </button>
+          <button
+            type="button"
+            className={`fc-fmt-btn italic${fmtActive.italic ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('italic'); }}
+            title="Itálico (Ctrl+I)"
+            aria-label="Itálico"
+            aria-pressed={fmtActive.italic}
+          >
+            I
+          </button>
+          <button
+            type="button"
+            className={`fc-fmt-btn underline${fmtActive.underline ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('underline'); }}
+            title="Sublinhado (Ctrl+U)"
+            aria-label="Sublinhado"
+            aria-pressed={fmtActive.underline}
+          >
+            U
+          </button>
+
+          <span className="fc-fmt-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`fc-fmt-btn${fmtActive.ul ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('insertUnorderedList'); }}
+            title="Lista com marcadores (Ctrl+Shift+8)"
+            aria-label="Lista com marcadores"
+            aria-pressed={fmtActive.ul}
+          >
+            <List size={13} />
+          </button>
+          <button
+            type="button"
+            className={`fc-fmt-btn${fmtActive.ol ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('insertOrderedList'); }}
+            title="Lista ordenada / numerada (Ctrl+Shift+7)"
+            aria-label="Lista ordenada"
+            aria-pressed={fmtActive.ol}
+          >
+            <ListOrdered size={13} />
+          </button>
+          <button
+            type="button"
+            className={`fc-fmt-btn${fmtActive.quote ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); toggleBlockquote(); }}
+            title="Citação ou destaque"
+            aria-label="Citação"
+            aria-pressed={fmtActive.quote}
+          >
+            <Quote size={12} />
+          </button>
+          <button
+            type="button"
+            className={`fc-fmt-btn${fmtActive.sup ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('superscript'); }}
+            title="Sobrescrito (ex.: m², 10³)"
+            aria-label="Sobrescrito"
+            aria-pressed={fmtActive.sup}
+          >
+            <Superscript size={13} />
+          </button>
+          <button
+            type="button"
+            className={`fc-fmt-btn${fmtActive.sub ? ' on' : ''}`}
+            onMouseDown={(e) => { e.preventDefault(); applyCmd('subscript'); }}
+            title="Subscrito (ex.: H₂O)"
+            aria-label="Subscrito"
+            aria-pressed={fmtActive.sub}
+          >
+            <Subscript size={13} />
+          </button>
+
+          {allowCloze && (
+            <>
+              <span className="fc-fmt-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="fc-fmt-btn cloze"
+                onMouseDown={(e) => { e.preventDefault(); wrapCloze(e.altKey); }}
+                title="Criar omissão Cloze (Ctrl+Shift+C · Alt para mesmo índice)"
+                aria-label="Criar omissão Cloze"
+              >
+                […]
+              </button>
+            </>
+          )}
+
+          <span className="fc-fmt-sep" aria-hidden="true" />
+
           {onRequestSnip && (
             <button
               type="button"
@@ -228,8 +452,17 @@ function RichTextField({
         suppressContentEditableWarning
         className={`fc-rich fc-rich-input${compact ? ' compact' : ''}`}
         data-placeholder={placeholder}
-        onInput={sync}
-        onBlur={sync}
+        onInput={() => {
+          sync();
+          refreshFmtState();
+        }}
+        onFocus={refreshFmtState}
+        onBlur={() => {
+          sync();
+          refreshFmtState();
+        }}
+        onKeyUp={refreshFmtState}
+        onMouseUp={refreshFmtState}
         onKeyDown={onKeyDown}
         onPaste={async (e) => {
           const items = Array.from(e.clipboardData?.items || []);
@@ -245,11 +478,28 @@ function RichTextField({
           e.preventDefault();
           const html = e.clipboardData.getData('text/html');
           const text = e.clipboardData.getData('text/plain');
-          if (html && /<(b|strong|i|em|u)\b/i.test(html)) {
+          if (html && /<(b|strong|i|em|u|ul|ol|li|sup|sub|blockquote|table)\b/i.test(html)) {
             document.execCommand('insertHTML', false, sanitizeFlashcardHtml(html));
           } else {
             document.execCommand('insertText', false, text);
           }
+          sync();
+        }}
+      />
+      <FlashcardImageResizer
+        containerRef={ref}
+        clipRef={ref}
+        zIndex={48}
+        onCommitSize={(img, widthPct) => {
+          if (widthPct === null) {
+            img.removeAttribute('style');
+          } else {
+            img.setAttribute('style', `width: ${clampFlashcardImageWidth(widthPct)}%`);
+          }
+          sync();
+        }}
+        onDeleteImage={(img) => {
+          img.remove();
           sync();
         }}
       />
@@ -848,54 +1098,56 @@ export function FlashcardEditorModal({
           <>
             <div className="fc-widget-body" style={colorVars}>
               <div className="fc-editor-form">
-                <div className="fc-editor-toprow">
-                  <div className="seg" role="tablist" aria-label="Tipo do flashcard">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-pressed={kind === 'basic'}
-                      disabled={Boolean(editing && editing.kind === 'cloze')}
-                      onClick={() => setKind('basic')}
-                    >
-                      Básico
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-pressed={kind === 'cloze'}
-                      disabled={Boolean(editing && editing.kind === 'basic')}
-                      onClick={() => setKind('cloze')}
-                    >
-                      Omissão (Cloze)
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)) && (
-                      <button
-                        type="button"
-                        className="btn sm ghost"
-                        onClick={() => {
-                          const prevFront = front;
-                          setFront(back);
-                          setBack(prevFront);
-                        }}
-                        title="Inverter conteúdo entre Frente e Verso"
-                      >
-                        <ArrowUpDown size={13} />Trocar
-                      </button>
-                    )}
+                {(!editing || (kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)))) && (
+                  <div className="fc-editor-toprow">
                     {!editing && (
-                      <button
-                        type="button"
-                        className={`btn sm${aiOpen ? ' primary' : ''}`}
-                        onClick={() => setAiOpen((v) => !v)}
-                      >
-                        <Sparkles size={13} />
-                        {aiOpen ? 'Ocultar IA' : 'Gerar com IA'}
-                      </button>
+                      <div className="seg" role="tablist" aria-label="Tipo do flashcard">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-pressed={kind === 'basic'}
+                          onClick={() => setKind('basic')}
+                        >
+                          Básico
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-pressed={kind === 'cloze'}
+                          onClick={() => setKind('cloze')}
+                        >
+                          Omissão (Cloze)
+                        </button>
+                      </div>
                     )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginLeft: editing ? 'auto' : undefined }}>
+                      {kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)) && (
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          onClick={() => {
+                            const prevFront = front;
+                            setFront(back);
+                            setBack(prevFront);
+                          }}
+                          title="Inverter conteúdo entre Frente e Verso"
+                        >
+                          <ArrowUpDown size={13} />Trocar
+                        </button>
+                      )}
+                      {!editing && (
+                        <button
+                          type="button"
+                          className={`btn sm${aiOpen ? ' primary' : ''}`}
+                          onClick={() => setAiOpen((v) => !v)}
+                        >
+                          <Sparkles size={13} />
+                          {aiOpen ? 'Ocultar IA' : 'Gerar com IA'}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {!editing && (
                   <Collapse open={aiOpen}>

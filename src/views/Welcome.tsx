@@ -10,7 +10,7 @@ export default function Welcome() {
         <h1>Seu edital, marcado até o fim.</h1>
         <p>
           Organize o edital verticalizado por matéria, acompanhe seu progresso, planeje tarefas
-          e estude com pomodoro e som ambiente. Tudo fica salvo neste computador.
+          e estude com cronômetro automático e som ambiente. Tudo fica salvo neste computador.
         </p>
         <div className="row">
           <button className="btn primary lg" onClick={() => { startEmpty(); go('edital'); }}>Começar meu edital</button>

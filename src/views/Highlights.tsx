@@ -196,6 +196,12 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
 
   const subjectIdSet = useMemo(() => new Set(subjects.map((s) => s.id)), [subjects]);
 
+  useEffect(() => {
+    if (subjectFilter !== 'all' && subjectFilter !== UNLINKED_SUBJ) {
+      useStore.getState().reportStudySubject(subjectFilter);
+    }
+  }, [subjectFilter]);
+
   const kindCounts = useMemo(() => {
     let pdf = 0;
     let summary = 0;

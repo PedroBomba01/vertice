@@ -1,5 +1,5 @@
 import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Layers, Moon, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, TimerReset, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, Layers, Moon, Music, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
@@ -9,13 +9,13 @@ import Flashcards from './views/Flashcards';
 import { useNews, unseenCount } from './lib/news';
 import Browser from './views/Browser';
 import { useWeb } from './lib/web';
-import { ANKI_SUBJECT_ID, useStore, durationOf } from './lib/store';
+import { ANKI_SUBJECT_ID, timerTotalElapsed, useStore } from './lib/store';
 import { bridge } from './lib/bridge';
-import { STATIONS } from './lib/audio';
-import { fmtClock } from './lib/util';
+import { getVisibleStations } from './lib/audio';
+import { fmtStopwatch } from './lib/util';
 import { buildReviewQueue } from './lib/fsrs';
 import type { View } from './lib/types';
-import { Collapse, Logo, Modal, Range } from './components/ui';
+import { Logo, Modal, Range } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
 import CommandPalette from './components/CommandPalette';
@@ -46,15 +46,26 @@ const NAV_BOTTOM: { id: View; label: string; icon: any; key: string }[] = [
 
 const NAV = [...NAV_TOP, ...NAV_BOTTOM];
 
-const MODE_LABEL = { focus: 'Foco', short: 'Pausa curta', long: 'Pausa longa' } as const;
+const normalizeMatch = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 export default function App() {
   const loaded = useStore((s) => s.loaded);
   const view = useStore((s) => s.view);
+  const subjectId = useStore((s) => s.subjectId);
+  const topicId = useStore((s) => s.topicId);
+  const courseTab = useStore((s) => s.courseTab);
+  const pdfOpen = useStore((s) => s.pdfOpen);
+  const summaryOpen = useStore((s) => s.summaryOpen);
+  const webPdfId = useStore((s) => s.webPdfId);
+  const webSummaryId = useStore((s) => s.webSummaryId);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const timer = useStore((s) => s.timer);
+  const now = useStore((s) => s.now);
   const settings = useStore((s) => s.data.settings);
   const subjects = useStore((s) => s.data.subjects);
+  const pdfs = useStore((s) => s.data.pdfs) || [];
+  const summaries = useStore((s) => s.data.summaries) || [];
   const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
   const lastTimerSyncRef = useRef('');
 
@@ -88,32 +99,75 @@ export default function App() {
     return () => { clearInterval(id); offAction?.(); };
   }, []);
 
+  // Reconhecimento automático da matéria em estudo (mantém a última matéria em telas neutras)
   useEffect(() => {
-    const total = durationOf(settings, timer.mode, timer.subjectId);
-    const clock = fmtClock(timer.remaining);
-    const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
+    if (!loaded) return;
+    let detected: string | undefined;
+
+    if (view === 'edital') {
+      if (topicId && subjectId) {
+        detected = subjectId;
+      } else if (courseTab === 'materias' && subjectId) {
+        detected = subjectId;
+      }
+    } else if (view === 'pdf') {
+      if (summaryOpen) {
+        const sum = summaries.find((s) => s.id === summaryOpen);
+        detected = sum?.subjectId;
+      } else if (pdfOpen) {
+        const doc = pdfs.find((p) => p.id === pdfOpen);
+        if (doc) {
+          const page = doc.lastPage || 1;
+          const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
+          detected = excerpt?.subjectId || doc.subjectId;
+        }
+      }
+    } else if (view === 'web') {
+      if (webSummaryId) {
+        detected = summaries.find((s) => s.id === webSummaryId)?.subjectId;
+      } else if (webPdfId) {
+        const doc = pdfs.find((p) => p.id === webPdfId);
+        if (doc) {
+          const page = doc.lastPage || 1;
+          const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
+          detected = excerpt?.subjectId || doc.subjectId;
+        }
+      }
+    } else if (view === 'redacoes') {
+      const essaySubj = subjects.find((s) => {
+        const n = normalizeMatch(s.name);
+        return n.includes('redac') || n.includes('discursiv');
+      });
+      detected = essaySubj?.id;
+    }
+
+    if (detected) {
+      useStore.getState().reportStudySubject(detected);
+    }
+  }, [loaded, view, subjectId, topicId, courseTab, pdfOpen, summaryOpen, webPdfId, webSummaryId, pdfs, summaries, subjects]);
+
+  useEffect(() => {
+    const elapsed = timerTotalElapsed(timer, now);
+    const clock = fmtStopwatch(elapsed);
     const subjectName = timer.subjectId === ANKI_SUBJECT_ID
       ? 'Anki'
       : subjects.find((s) => s.id === timer.subjectId)?.name;
-    const label = timer.mode === 'focus' && subjectName
-      ? `${MODE_LABEL.focus} · ${subjectName}`
-      : MODE_LABEL[timer.mode];
+    const label = subjectName || 'Cronômetro';
     const enabled = settings.floatingTimer !== false;
-    const lastMinute = timer.mode === 'focus' && timer.running && timer.remaining < 60000;
-    const key = `${timer.running}|${enabled}|${clock}|${timer.mode}|${label}|${theme}|${lastMinute}`;
+    const key = `${timer.running}|${enabled}|${clock}|${label}|${theme}`;
     if (key === lastTimerSyncRef.current) return;
     lastTimerSyncRef.current = key;
     bridge.timerSync?.({
       running: timer.running,
       enabled,
       clock,
-      progress,
-      mode: timer.mode,
+      progress: 0,
+      mode: 'focus',
       label,
       theme,
-      lastMinute,
+      lastMinute: false,
     });
-  }, [timer.running, timer.remaining, timer.mode, timer.subjectId, settings, subjects, theme]);
+  }, [timer, now, settings.floatingTimer, subjects, theme]);
 
   useEffect(() => {
     const over = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
@@ -214,14 +268,17 @@ function Sidebar() {
   const openTasksCount = useStore((s) => s.data.tasks.filter((t) => !t.done).length);
   const go = useStore((s) => s.go);
   const timer = useStore((s) => s.timer);
+  const now = useStore((s) => s.now);
   const settings = useStore((s) => s.data.settings);
   const subjects = useStore((s) => s.data.subjects);
   const sound = useStore((s) => s.sound);
   const custom = useStore((s) => s.data.stations);
+  const hiddenStations = useStore((s) => s.data.hiddenStations) || [];
+  const lastAudio = useStore((s) => s.data.lastAudio);
   const playlists = useStore((s) => s.data.playlists) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
   const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
-  const { start, pause, commitAndReset, toggleStationPlay, stopStation, setRadioVolume, toggleTrackPlay, nextTrack, prevTrack, stopTrack, setTimerSubject, updateSettings } = useStore.getState();
+  const { start, pause, playStation, toggleStationPlay, setRadioVolume, playTrack, toggleTrackPlay, nextTrack, prevTrack, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
   const dueFlashcardsCount = useMemo(
@@ -229,12 +286,62 @@ function Sidebar() {
     [flashcards, flashcardLogs, settings.flashcards],
   );
 
-  const total = durationOf(settings, timer.mode, timer.subjectId);
-  const progress = total > 0 ? Math.max(0, Math.min(1, 1 - timer.remaining / total)) : 0;
-  const active = timer.running || timer.startedAt !== null;
-  const station = [...STATIONS, ...custom].find((s) => s.id === sound.stationId);
-  const activePl = playlists.find((p) => p.id === sound.playlistId);
-  const activeTrack = activePl?.tracks.find((t) => t.id === sound.trackId);
+  const elapsed = timerTotalElapsed(timer, now);
+  const hasElapsed = elapsed > 0 || timer.startedAt !== null;
+  const visibleStations = useMemo(
+    () => getVisibleStations(custom, hiddenStations),
+    [custom, hiddenStations],
+  );
+
+  // Resolve o card persistente da última rádio ou música tocada
+  const activeStation = sound.stationId ? visibleStations.find((s) => s.id === sound.stationId) || null : null;
+  const activePl = sound.playlistId ? playlists.find((p) => p.id === sound.playlistId) || null : null;
+  const activeTrack = activePl && sound.trackId ? activePl.tracks.find((t) => t.id === sound.trackId) || null : null;
+
+  const savedStation = !activeStation && !activeTrack && lastAudio?.kind === 'station'
+    ? visibleStations.find((s) => s.id === lastAudio.stationId) || null
+    : null;
+  const savedPl = !activeStation && !activeTrack && lastAudio?.kind === 'track'
+    ? playlists.find((p) => p.id === lastAudio.playlistId) || null
+    : null;
+  const savedTrack = savedPl && lastAudio?.kind === 'track'
+    ? savedPl.tracks.find((t) => t.id === lastAudio.trackId) || null
+    : null;
+
+  const cardStation = activeStation || savedStation;
+  const cardPl = !cardStation ? (activePl || savedPl) : null;
+  const cardTrack = !cardStation ? (activeTrack || savedTrack) : null;
+
+  const isStationActive = Boolean(activeStation);
+  const isStationPlaying = isStationActive && (sound.status === 'playing' || sound.status === 'loading');
+  const isTrackActive = Boolean(activeTrack);
+  const isTrackPlaying = isTrackActive && sound.trackPlaying;
+
+  const handleCardStationToggle = () => {
+    if (!cardStation) return;
+    if (isStationActive) toggleStationPlay();
+    else playStation(cardStation);
+  };
+
+  const handleCardTrackToggle = () => {
+    if (!cardPl || !cardTrack) return;
+    if (isTrackActive) toggleTrackPlay();
+    else playTrack(cardPl.id, cardTrack.id);
+  };
+
+  const handleCardTrackStep = (dir: -1 | 1) => {
+    if (!cardPl || !cardPl.tracks.length) return;
+    if (isTrackActive) {
+      if (dir === 1) nextTrack();
+      else prevTrack();
+      return;
+    }
+    const idx = cardTrack ? cardPl.tracks.findIndex((t) => t.id === cardTrack.id) : 0;
+    const len = cardPl.tracks.length;
+    const targetIdx = ((idx >= 0 ? idx : 0) + dir + len) % len;
+    playTrack(cardPl.id, cardPl.tracks[targetIdx].id);
+  };
+
   const tabCount = useWeb((s) => s.tabs.length);
   const newsCount = useNews(unseenCount);
   const mod = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl ';
@@ -336,77 +443,78 @@ function Sidebar() {
             Prévia no navegador. Rádios, notícias, sites dentro do app e abrir programas funcionam no app instalado.
           </p>
         )}
-        <Collapse open={Boolean(station)}>
-          {station && (
-            <div className="now-playing pl-now">
-              <div className="radio-now-row">
-                <button className="pl-now-info" onClick={() => go('foco')} title={station.name}>
-                  <span className={`eq${sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
-                  <span className="pl-now-text">
-                    <b>{station.name}</b>
-                    {sound.status === 'loading' ? <span>conectando…</span> : sound.status === 'error' ? <span>sem sinal</span> : sound.status === 'paused' ? <span>pausado</span> : null}
-                  </span>
-                </button>
-                <button
-                  className="icon-btn sm"
-                  onClick={toggleStationPlay}
-                  aria-label={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar rádio' : 'Tocar rádio'}
-                  title={sound.status === 'playing' || sound.status === 'loading' ? 'Pausar' : 'Continuar'}
-                >
-                  {sound.status === 'playing' || sound.status === 'loading' ? <Pause /> : <Play />}
-                </button>
-                <button className="icon-btn sm" onClick={stopStation} aria-label="Fechar rádio" title="Fechar rádio"><X /></button>
-              </div>
-              {volumeBar}
-            </div>
-          )}
-        </Collapse>
-        <Collapse open={Boolean(!station && activeTrack)}>
-          {!station && activeTrack && (
-            <div className="now-playing pl-now">
-              <button className="pl-now-info" onClick={() => go('foco')} title={`${activeTrack.title} — ${activePl?.name || 'Playlist'}`}>
-                <span className={`eq${sound.trackPlaying ? '' : ' off'}`}><i /><i /><i /></span>
+        {cardStation ? (
+          <div className="now-playing pl-now">
+            <div className="radio-now-row">
+              <button className="pl-now-info" onClick={() => go('foco')} title={`${cardStation.name} — abrir rádios e playlists`}>
+                <span className={`eq${isStationActive && sound.status === 'playing' ? '' : ' off'}`}><i /><i /><i /></span>
                 <span className="pl-now-text">
-                  <b>{activeTrack.title}</b>
-                  <span>{activePl?.name}</span>
+                  <b>{cardStation.name}</b>
+                  <span>
+                    {isStationActive
+                      ? (sound.status === 'loading' ? 'conectando…' : sound.status === 'error' ? 'sem sinal' : sound.status === 'paused' ? 'pausado' : cardStation.genre)
+                      : cardStation.genre}
+                  </span>
                 </span>
               </button>
-              <div className="pl-now-ctls">
-                <button className="icon-btn sm" onClick={prevTrack} aria-label="Anterior"><SkipBack /></button>
-                <button className="icon-btn sm" onClick={toggleTrackPlay} aria-label={sound.trackPlaying ? 'Pausar' : 'Tocar'}>
-                  {sound.trackPlaying ? <Pause /> : <Play />}
-                </button>
-                <button className="icon-btn sm" onClick={() => nextTrack()} aria-label="Próxima"><SkipForward /></button>
-                <button className="icon-btn sm" onClick={stopTrack} aria-label="Parar playlist"><X /></button>
-              </div>
-              {volumeBar}
+              <button
+                className="icon-btn sm"
+                onClick={handleCardStationToggle}
+                aria-label={isStationPlaying ? 'Pausar rádio' : 'Tocar rádio'}
+                title={isStationPlaying ? 'Pausar' : 'Tocar'}
+              >
+                {isStationPlaying ? <Pause /> : <Play />}
+              </button>
             </div>
-          )}
-        </Collapse>
-        <div className={`mini${timer.running ? ' live' : ''}${timer.mode !== 'focus' ? ' pause' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Pomodoro">
-          <button style={{ display: 'contents', textAlign: 'left' }} onClick={() => go('foco')} title="Abrir o pomodoro e os sons">
-            <span className="t num">{fmtClock(timer.remaining)}</span>
-            <span className="l">{active ? MODE_LABEL[timer.mode] : 'Pomodoro'}</span>
+            {volumeBar}
+          </div>
+        ) : cardPl && cardTrack ? (
+          <div className="now-playing pl-now">
+            <button className="pl-now-info" onClick={() => go('foco')} title={`${cardTrack.title} — ${cardPl.name}`}>
+              <span className={`eq${isTrackPlaying ? '' : ' off'}`}><i /><i /><i /></span>
+              <span className="pl-now-text">
+                <b>{cardTrack.title}</b>
+                <span>{cardPl.name}</span>
+              </span>
+            </button>
+            <div className="pl-now-ctls">
+              <button className="icon-btn sm" onClick={() => handleCardTrackStep(-1)} aria-label="Anterior" title="Anterior"><SkipBack /></button>
+              <button className="icon-btn sm" onClick={handleCardTrackToggle} aria-label={isTrackPlaying ? 'Pausar' : 'Tocar'} title={isTrackPlaying ? 'Pausar' : 'Tocar'}>
+                {isTrackPlaying ? <Pause /> : <Play />}
+              </button>
+              <button className="icon-btn sm" onClick={() => handleCardTrackStep(1)} aria-label="Próxima" title="Próxima"><SkipForward /></button>
+            </div>
+            {volumeBar}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="side-audio-empty"
+            onClick={() => go('foco')}
+            title="Abrir rádios, playlists e sons ambiente"
+          >
+            <Music size={14} />
+            <span>Rádios e playlists</span>
+          </button>
+        )}
+        <div className={`mini${timer.running ? ' live' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Cronômetro automático">
+          <button style={{ display: 'contents', textAlign: 'left' }} onClick={() => go('foco')} title="Abrir cronômetro, histórico e sons">
+            <span className="t num">{fmtStopwatch(elapsed)}</span>
+            <span className="l">{timer.running ? 'Contando' : hasElapsed ? 'Pausado' : 'Cronômetro'}</span>
           </button>
           <span className="ctl" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-            {active && timer.mode === 'focus' && (
-              <button className="icon-btn sm" onClick={commitAndReset} aria-label="Computar e reiniciar" title="Computar tempo corrido e reiniciar">
-                <TimerReset />
-              </button>
-            )}
-            <button className="icon-btn" onClick={() => (timer.running ? pause() : start())} aria-label={timer.running ? 'Pausar' : 'Iniciar'}>
+            <button className="icon-btn" onClick={() => (timer.running ? pause() : start())} aria-label={timer.running ? 'Pausar' : 'Iniciar'} title={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}>
               {timer.running ? <Pause /> : <Play />}
             </button>
           </span>
-          {active && <span className="bar"><i style={{ width: `${progress * 100}%` }} /></span>}
           <select
             className="field mini-subj"
             value={timer.subjectId || ''}
             onChange={(e) => setTimerSubject(e.target.value || undefined)}
             aria-label="Matéria estudada"
+            title="Reconhecida automaticamente ao estudar (clique para ajustar manualmente)"
           >
             <option value="">Sem matéria</option>
-            <option value={ANKI_SUBJECT_ID}>Anki</option>
             {subjects.map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}

@@ -1,14 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ANKI_SUBJECT_ID,
-  durationOf,
+  freshTimer,
   restoreTimer,
   sessionTimestampForDay,
+  timerSegmentElapsed,
+  timerTotalElapsed,
   upsertFocusSession,
 } from '../src/lib/timer';
+import { getVisibleStations, STATIONS } from '../src/lib/audio';
 import type { Data, Settings } from '../src/lib/types';
-import { dayKey } from '../src/lib/util';
+import { dayKey, fmtStopwatch } from '../src/lib/util';
 
 const baseSettings: Settings = {
   name: 'Pedro',
@@ -20,7 +22,9 @@ const baseSettings: Settings = {
   short: 5,
   long: 15,
   longEvery: 4,
-  sound: true,
+  autoStart: false,
+  chime: true,
+  notifications: true,
   theme: 'dark',
   floatingTimer: true,
 };
@@ -28,10 +32,12 @@ const baseSettings: Settings = {
 const makeData = (overrides: Partial<Data> = {}): Data => ({
   version: 1,
   settings: baseSettings,
-  subjects: [{ id: 's1', name: 'Física', ink: 'azul', topics: [] }],
+  subjects: [{ id: 's1', name: 'Física', ink: 'azul', weight: 1, topics: [] }],
   tasks: [],
   shortcuts: [],
   sessions: [],
+  stations: [],
+  hiddenStations: [],
   pdfs: [],
   summaries: [],
   questions: [],
@@ -40,18 +46,26 @@ const makeData = (overrides: Partial<Data> = {}): Data => ({
   ...overrides,
 });
 
-describe('timer e sessões de foco', () => {
-  it('calcula duração padrão e duração especial do Anki', () => {
-    assert.equal(durationOf(baseSettings, 'focus', 's1'), 40 * 60000);
-    assert.equal(durationOf(baseSettings, 'focus', ANKI_SUBJECT_ID), 10 * 60000);
-    assert.equal(durationOf(baseSettings, 'short'), 5 * 60000);
-    assert.equal(durationOf(baseSettings, 'long'), 15 * 60000);
+describe('cronômetro automático e sessões de estudo', () => {
+  it('calcula tempo corrido do segmento e total acumulado corretamente', () => {
+    const t0 = 1_000_000;
+    const t = {
+      ...freshTimer('s1'),
+      running: true,
+      startedAt: t0 - 60_000,
+      runStartedAt: t0,
+      accrued: 120_000,
+      priorElapsed: 600_000,
+    };
+    assert.equal(timerSegmentElapsed(t, t0 + 30_000), 150_000);
+    assert.equal(timerTotalElapsed(t, t0 + 30_000), 750_000);
+    assert.equal(fmtStopwatch(750_000), '12:30');
+    assert.equal(fmtStopwatch(3_665_000), '1:01:05');
   });
 
   it('grava e atualiza sessão de foco sem duplicar', () => {
     const start = Date.now() - 20 * 60000;
     const first = upsertFocusSession([], {
-      mode: 'focus',
       startedAt: start,
       accrued: 15 * 60000,
       subjectId: 's1',
@@ -63,7 +77,6 @@ describe('timer e sessões de foco', () => {
     assert.ok(first.sessionId);
 
     const updated = upsertFocusSession(first.sessions, {
-      mode: 'focus',
       startedAt: start,
       accrued: 22 * 60000,
       subjectId: 's1',
@@ -74,40 +87,37 @@ describe('timer e sessões de foco', () => {
     assert.equal(updated.sessions[0].minutes, 22);
   });
 
-  it('restaura timer pausado no mesmo dia e limpa matéria removida', () => {
+  it('restaura cronômetro pausado no mesmo dia e limpa matéria removida', () => {
     const now = new Date(2026, 5, 10, 14, 0, 0).getTime();
     const data = makeData({
       timer: {
-        mode: 'focus',
-        remaining: 15 * 60000,
-        completed: 1,
         subjectId: 'removida',
         startedAt: now - 25 * 60000,
         accrued: 25 * 60000,
+        priorElapsed: 10 * 60000,
         sessionId: null,
         savedAt: now - 60000,
       },
     });
     const res = restoreTimer(data, now);
     assert.equal(res.timer.running, false);
-    assert.equal(res.timer.remaining, 15 * 60000);
+    assert.equal(res.timer.accrued, 25 * 60000);
+    assert.equal(res.timer.priorElapsed, 10 * 60000);
     assert.equal(res.timer.subjectId, undefined);
     assert.equal(res.sessions.length, 1);
     assert.equal(res.sessions[0].minutes, 25);
     assert.equal(res.dirty, true);
   });
 
-  it('consolida sessão pendente e zera cronômetro de dia anterior', () => {
+  it('consolida sessão pendente e zera cronômetro de dia anterior mantendo última matéria', () => {
     const yesterday = new Date(2026, 5, 9, 20, 0, 0).getTime();
     const today = new Date(2026, 5, 10, 9, 0, 0).getTime();
     const data = makeData({
       timer: {
-        mode: 'focus',
-        remaining: 10 * 60000,
-        completed: 2,
         subjectId: 's1',
         startedAt: yesterday,
         accrued: 30 * 60000,
+        priorElapsed: 15 * 60000,
         sessionId: null,
         savedAt: yesterday + 30 * 60000,
       },
@@ -115,8 +125,29 @@ describe('timer e sessões de foco', () => {
     const res = restoreTimer(data, today);
     assert.equal(res.sessions.length, 1);
     assert.equal(res.sessions[0].minutes, 30);
-    assert.equal(res.timer.remaining, 40 * 60000);
+    assert.equal(res.timer.accrued, 0);
+    assert.equal(res.timer.priorElapsed, 0);
     assert.equal(res.timer.startedAt, null);
+    assert.equal(res.timer.subjectId, 's1');
+  });
+
+  it('ignora pausa antiga do pomodoro legado ao restaurar', () => {
+    const now = new Date(2026, 5, 10, 14, 0, 0).getTime();
+    const data = makeData({
+      timer: {
+        mode: 'short',
+        remaining: 3 * 60000,
+        completed: 1,
+        subjectId: 's1',
+        startedAt: now - 2 * 60000,
+        accrued: 2 * 60000,
+        sessionId: null,
+        savedAt: now - 30000,
+      },
+    });
+    const res = restoreTimer(data, now);
+    assert.equal(res.sessions.length, 0);
+    assert.equal(res.timer.accrued, 0);
     assert.equal(res.timer.subjectId, 's1');
   });
 
@@ -129,5 +160,14 @@ describe('timer e sessões de foco', () => {
     assert.equal(dayKey(moved), '2026-04-12');
     assert.equal(new Date(moved).getHours(), 18);
     assert.equal(new Date(moved).getMinutes(), 35);
+  });
+
+  it('filtra rádios padrão excluídas e combina com personalizadas', () => {
+    const firstId = STATIONS[0].id;
+    const custom = [{ id: 'c1', name: 'Minha Rádio', genre: 'Minhas rádios', description: 'Teste', urls: ['https://example.com/stream.mp3'], custom: true }];
+    const visible = getVisibleStations(custom, [firstId]);
+    assert.equal(visible.some((s) => s.id === firstId), false);
+    assert.equal(visible.some((s) => s.id === 'c1'), true);
+    assert.equal(visible.length, STATIONS.length - 1 + 1);
   });
 });

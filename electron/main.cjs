@@ -183,7 +183,7 @@ function ensureTimerWindow() {
     alwaysOnTop: true,
     hasShadow: false,
     show: false,
-    title: 'Vértice — Pomodoro',
+    title: 'Vértice — Cronômetro',
     webPreferences: {
       preload: path.join(__dirname, 'timer-preload.cjs'),
       contextIsolation: true,

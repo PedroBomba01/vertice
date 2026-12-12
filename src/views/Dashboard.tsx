@@ -501,7 +501,7 @@ export default function Dashboard() {
             <p className="faint" style={{ margin: 0 }}>
               {isInspectingDay
                 ? `Nenhuma sessão registrada em ${activeDayLabel}.`
-                : 'Escolha a matéria no pomodoro ou clique em Registrar para somar o tempo.'}
+                : 'Inicie o cronômetro ou clique em Registrar para somar o tempo.'}
             </p>
           )}
 

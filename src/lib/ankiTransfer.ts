@@ -5,6 +5,7 @@ import {
   formatColorHex,
   hasFlashcardContent,
   isSafeFlashcardImageDataUrl,
+  parseFlashcardImageWidth,
   protectMathAngleBrackets,
   sanitizeFlashcardHtml,
   stripHtmlToText,
@@ -206,10 +207,15 @@ function normalizeAnkiHtmlDom(safeWithStyles: string): string {
       if (tag === 'img') {
         const src = (el.getAttribute('src') || '').trim();
         if (isSafeFlashcardImageDataUrl(src)) {
+          const widthPct = parseFlashcardImageWidth(el.getAttribute('style') || el.getAttribute('data-width'));
           el.setAttribute('src', src);
           el.setAttribute('class', 'fc-img');
           if (!el.getAttribute('alt')) el.setAttribute('alt', 'Imagem');
-          el.removeAttribute('style');
+          if (widthPct !== null) {
+            el.setAttribute('style', `width: ${widthPct}%`);
+          } else {
+            el.removeAttribute('style');
+          }
           el.removeAttribute('width');
           el.removeAttribute('height');
           continue;
@@ -322,7 +328,10 @@ function normalizeAnkiHtmlFallback(raw: string): string {
       const alt = (altMatch?.[1] ?? altMatch?.[2] ?? '').trim();
       if (isSafeFlashcardImageDataUrl(src)) {
         const safeAlt = (alt || 'Imagem').replace(/[&<>"']/g, '');
-        return `<img class="fc-img" src="${src}" alt="${safeAlt}">`;
+        const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+        const widthPct = parseFlashcardImageWidth(styleMatch?.[1] ?? styleMatch?.[2]);
+        const styleAttr = widthPct !== null ? ` style="width: ${widthPct}%"` : '';
+        return `<img class="fc-img" src="${src}" alt="${safeAlt}"${styleAttr}>`;
       }
       return alt ? `[${alt}]` : '';
     })

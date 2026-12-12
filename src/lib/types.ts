@@ -70,6 +70,10 @@ export interface Playlist {
   tracks: PlaylistTrack[];
 }
 
+export type LastAudio =
+  | { kind: 'station'; stationId: string }
+  | { kind: 'track'; playlistId: string; trackId: string };
+
 export type FlashcardFormatColor =
   | 'default'
   | 'verde'
@@ -108,7 +112,7 @@ export interface FlashcardSettings {
   boldColor: FlashcardFormatColor;
   italicColor: FlashcardFormatColor;
   underlineColor: FlashcardFormatColor;
-  fontScale?: number; // escala do texto no revisor (0.75 – 1.5, padrão 1)
+  fontScale?: number; // escala do cartão e do texto no revisor (0.6 – 2.2, padrão 1)
   cardStyle?: FlashcardCardStyle; // 'paper' (papel + cabeçalho azul) ou 'theme' (segue tema do app)
   deckOverrides?: Record<string, FlashcardDeckOverride>;
   deckLayout?: Record<string, FlashcardDeckLayoutNode>;
@@ -226,12 +230,13 @@ export interface StudyQuestion {
 }
 
 export interface SavedTimer {
-  mode: TimerMode;
-  remaining: number;
-  completed: number;
+  mode?: TimerMode;
+  remaining?: number;
+  completed?: number;
   subjectId?: string;
   startedAt: number | null;
   accrued: number;
+  priorElapsed?: number;
   sessionId?: string | null;
   sessionIds?: string[];
   savedAt: number;
@@ -361,7 +366,9 @@ export interface Data {
   shortcuts: Shortcut[];
   sessions: Session[];
   stations: Station[]; // rádios personalizadas
+  hiddenStations?: string[]; // IDs de rádios padrão excluídas pelo usuário
   playlists?: Playlist[]; // playlists de YouTube e músicas locais
+  lastAudio?: LastAudio; // última rádio ou música tocada
   settings: Settings;
   timer?: SavedTimer;
   pdfs?: PdfDoc[];

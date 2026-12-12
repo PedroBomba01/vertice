@@ -163,6 +163,11 @@ export default function Summaries({ tabsNode, embedded = false }: { tabsNode?: R
     if (summaryOpen && !activeSummary) openSummary(null);
   }, [summaryOpen, activeSummary, openSummary]);
 
+  useEffect(() => {
+    const id = activeSummary?.subjectId || (filterSubject !== 'all' && filterSubject !== '__none__' ? filterSubject : undefined);
+    if (id) useStore.getState().reportStudySubject(id);
+  }, [activeSummary?.id, activeSummary?.subjectId, filterSubject]);
+
   const subjectMap = useMemo(() => {
     const m = new Map<string, Subject>();
     for (const s of subjects) m.set(s.id, s);

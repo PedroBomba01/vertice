@@ -301,15 +301,15 @@ export default function TopicClassroom({
     companionMenu.open(e, items);
   };
 
-  const isFocusingThisSubject = timer.running && timer.mode === 'focus' && timer.subjectId === subject.id;
+  const isFocusingThisSubject = timer.running && timer.subjectId === subject.id;
   const toggleFocusSubject = () => {
     if (isFocusingThisSubject) {
       pause();
-      notify('Pomodoro pausado.');
+      notify('Cronômetro pausado.');
     } else {
       setTimerSubject(subject.id);
       start();
-      notify(`Foco iniciado em ${subject.name}.`);
+      notify(`Cronômetro iniciado em ${subject.name}.`);
     }
   };
 
@@ -345,7 +345,7 @@ export default function TopicClassroom({
               type="button"
               className={`btn sm${isFocusingThisSubject ? ' primary' : ''}`}
               onClick={toggleFocusSubject}
-              title={isFocusingThisSubject ? 'Pausar Pomodoro' : `Iniciar Pomodoro em ${subject.name}`}
+              title={isFocusingThisSubject ? 'Pausar cronômetro' : `Iniciar cronômetro em ${subject.name}`}
             >
               {isFocusingThisSubject ? <><Pause size={13} />Pausar foco</> : <><Play size={13} />Focar matéria</>}
             </button>

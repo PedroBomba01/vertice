@@ -6,6 +6,7 @@ import {
   buildDeckHierarchy,
   buildReviewQueue,
   canDropDeck,
+  clampFlashcardImageWidth,
   createInitialFlashcardFields,
   extractClozeIndices,
   extractClozeTerms,
@@ -18,12 +19,14 @@ import {
   markdownToFlashcardHtml,
   moveDeckInLayout,
   nextIntervalDays,
+  parseFlashcardImageWidth,
   previewRatings,
   removeClozeCardFromList,
   removeClozeIndexFromHtml,
   renderAllClozesHtml,
   renderClozeHtml,
   renderFlashcardHtml,
+  renderInteractiveFlashcardHtml,
   resolveDeckFlashcardSettings,
   resolveFlashcardSettings,
   retrievability,
@@ -31,6 +34,7 @@ import {
   sanitizeFlashcardHtml,
   scheduleCard,
   tomorrowKey,
+  updateFlashcardImageWidthInHtml,
 } from '../src/lib/fsrs';
 import JSZip from 'jszip';
 import initSqlJs from 'sql.js';
@@ -496,6 +500,46 @@ describe('cloze, sanitização semântica e transferência Anki', () => {
     assert.ok(sanitized.includes(png));
     assert.ok(!sanitized.includes('svg+xml'));
     assert.ok(!sanitized.includes('https://x.test'));
+  });
+
+  it('preserva largura percentual segura nas imagens, bloqueia CSS arbitrário e mantém índice em Cloze', () => {
+    const pngA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const pngB = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    assert.equal(clampFlashcardImageWidth(4), 10);
+    assert.equal(clampFlashcardImageWidth(180), 100);
+    assert.equal(parseFlashcardImageWidth('width: 65%;'), 65);
+    assert.equal(parseFlashcardImageWidth('width: 5%; position: fixed'), 10);
+    assert.equal(parseFlashcardImageWidth('color: red'), null);
+
+    // Sanitização mantém apenas width percentual na <img> e remove style de outras tags e propriedades extras
+    const dirty = `<div style="background:red"><b style="font-size:99px">Ok</b><img src="${pngA}" alt="Print" style="width: 55%; position: fixed; z-index: 999"></div>`;
+    const clean = sanitizeFlashcardHtml(dirty);
+    assert.ok(clean.includes('style="width: 55%"'));
+    assert.ok(!clean.includes('position'));
+    assert.ok(!clean.includes('background'));
+    assert.ok(!clean.includes('font-size'));
+
+    // Atualização por índice em card Cloze com duas imagens e LaTeX sem corromper marcações
+    const clozeRaw = `{{c1::Oculta ${flashcardImageHtml(pngA, 'A')}}} e \\(0 < x < 10\\) com ${flashcardImageHtml(pngB, 'B')}`;
+    const hiddenInteractive = renderInteractiveFlashcardHtml(clozeRaw, { activeIndex: 1, reveal: false });
+    assert.ok(!hiddenInteractive.includes('data-fc-idx="0"'), 'Imagem oculta no cloze não deve aparecer antes de revelar');
+    assert.ok(hiddenInteractive.includes('data-fc-idx="1"'), 'Segunda imagem deve manter seu índice bruto 1');
+
+    const resized = updateFlashcardImageWidthInHtml(clozeRaw, 1, 70);
+    assert.ok(resized.includes(`{{c1::Oculta ${flashcardImageHtml(pngA, 'A')}}}`), 'Primeira imagem e Cloze intactos');
+    assert.ok(resized.includes('\\(0 < x < 10\\)'), 'Fórmula LaTeX intacta');
+    assert.ok(resized.includes(`src="${pngB}" alt="B" style="width: 70%"`));
+
+    // Restaurar para automático (null) remove o atributo style
+    const restored = updateFlashcardImageWidthInHtml(resized, 1, null);
+    assert.ok(!restored.includes('style='));
+
+    // Round-trip JSON preserva tamanho customizado da imagem
+    const savedCard = makeCard({ id: 'img-sz', front: flashcardImageHtml(pngA, 'Esquema', 45), back: 'Resposta' });
+    const reimported = parseAnkiImport(exportFlashcardsToJson([savedCard]));
+    assert.equal(reimported.cards.length, 1);
+    assert.ok(reimported.cards[0].front.includes('style="width: 45%"'));
   });
 
   it('agrupa cards Cloze irmãos em 1 nota no Explorar e renderiza todas as omissões juntas', () => {

@@ -1,15 +1,15 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, TimerMode, Topic, TrashItem, VideoLesson, View } from './types';
+import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, VideoLesson, View } from './types';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { fmtMinutes, newTopic, nextInk, uid } from './util';
 import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
-import { ANKI_SUBJECT_ID, durationOf, restoreTimer, sessionTimestampForDay, toSavedTimer, upsertFocusSession, type Timer } from './timer';
+import { ANKI_SUBJECT_ID, freshTimer, restoreTimer, sessionTimestampForDay, timerSegmentElapsed, timerTotalElapsed, toSavedTimer, upsertFocusSession, type Timer } from './timer';
 import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, isSameClozeNote, moveDeckInLayout, removeClozeCardFromList, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey, type DeckDropPosition } from './fsrs';
 
-export { ANKI_SUBJECT_ID };
+export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed };
 export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'flashcards' | 'marcacoes' | 'lixeira';
 export type TopicTab = 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'flashcards' | 'notas';
 
@@ -203,14 +203,13 @@ interface State {
   // ajustes
   updateSettings(p: Partial<Settings>): void;
 
-  // timer
-  setMode(m: TimerMode): void;
+  // cronômetro automático
   start(): void;
   pause(): void;
   reset(): void;
   commitAndReset(): void;
-  skip(): void;
   setTimerSubject(id?: string): void;
+  reportStudySubject(id?: string | null): void;
   flushTimer(): void;
   tick(): void;
 
@@ -222,6 +221,7 @@ interface State {
   setAmbient(id: AmbientId, v: number): void;
   addStation(s: Omit<Station, 'id' | 'custom'>): void;
   removeStation(id: string): void;
+  restoreDefaultStations(): void;
   addPlaylist(name: string): string;
   renamePlaylist(id: string, name: string): void;
   removePlaylist(id: string): void;
@@ -291,11 +291,13 @@ function mergeWithEmpty(d: Partial<Data>): Data {
     shortcuts: Array.isArray(d.shortcuts) ? d.shortcuts : base.shortcuts,
     sessions: Array.isArray(d.sessions) ? d.sessions : base.sessions,
     stations: Array.isArray(d.stations) ? d.stations : base.stations,
+    hiddenStations: Array.isArray(d.hiddenStations) ? d.hiddenStations : base.hiddenStations,
     pdfs: Array.isArray(d.pdfs) ? d.pdfs : base.pdfs,
     openPdfIds: Array.isArray(d.openPdfIds) ? d.openPdfIds : base.openPdfIds,
     videos: Array.isArray(d.videos) ? d.videos : base.videos,
     lastStudied: d.lastStudied && typeof d.lastStudied === 'object' ? d.lastStudied : undefined,
     playlists: Array.isArray(d.playlists) ? d.playlists : base.playlists,
+    lastAudio: d.lastAudio && typeof d.lastAudio === 'object' ? d.lastAudio : undefined,
     essays: Array.isArray(d.essays) ? d.essays : base.essays,
     essayThemes: Array.isArray(d.essayThemes) ? d.essayThemes : base.essayThemes,
     questions: Array.isArray(d.questions) ? d.questions : base.questions,
@@ -310,7 +312,7 @@ function mergeWithEmpty(d: Partial<Data>): Data {
     },
   };
 }
-// Ao fechar: preserva o estado atual do pomodoro (sem zerar), garante o tempo já contado no histórico e grava de forma síncrona
+// Ao fechar: preserva o estado atual do cronômetro (sem zerar), garante o tempo já contado no histórico e grava de forma síncrona
 let lastUnloadFlush = 0;
 function flushBeforeUnload() {
   clearTimeout(saveTimer);
@@ -326,19 +328,31 @@ function flushBeforeUnload() {
 window.addEventListener('beforeunload', flushBeforeUnload);
 window.addEventListener('pagehide', flushBeforeUnload);
 
-const loadSound = (): Sound => {
+const readSoundPrefs = (): { radioVolume?: number; lastAudio?: LastAudio } => {
   try {
-    const s = JSON.parse(localStorage.getItem('vertice-sound') || '{}');
-    return {
-      stationId: null, status: 'idle', radioVolume: s.radioVolume ?? 0.6, ambient: {},
-      playlistId: null, trackId: null, trackPlaying: false, trackShuffle: false, trackRepeat: 'all', showVideo: false,
-    };
+    return JSON.parse(localStorage.getItem('vertice-sound') || '{}') || {};
   } catch {
-    return {
-      stationId: null, status: 'idle', radioVolume: 0.6, ambient: {},
-      playlistId: null, trackId: null, trackPlaying: false, trackShuffle: false, trackRepeat: 'all', showVideo: false,
-    };
+    return {};
   }
+};
+
+const writeSoundPrefs = (patch: { radioVolume?: number; lastAudio?: LastAudio | null }) => {
+  try {
+    const cur = readSoundPrefs();
+    const next: Record<string, unknown> = { ...cur };
+    if (patch.radioVolume !== undefined) next.radioVolume = patch.radioVolume;
+    if (patch.lastAudio === null) delete next.lastAudio;
+    else if (patch.lastAudio !== undefined) next.lastAudio = patch.lastAudio;
+    localStorage.setItem('vertice-sound', JSON.stringify(next));
+  } catch {}
+};
+
+const loadSound = (): Sound => {
+  const s = readSoundPrefs();
+  return {
+    stationId: null, status: 'idle', radioVolume: s.radioVolume ?? 0.6, ambient: {},
+    playlistId: null, trackId: null, trackPlaying: false, trackShuffle: false, trackRepeat: 'all', showVideo: false,
+  };
 };
 
 export const useStore = create<State>((set, get) => {
@@ -363,7 +377,7 @@ export const useStore = create<State>((set, get) => {
     courseTab: 'materias',
     libraryTab: 'arquivos',
     returnTopic: null,
-    timer: { mode: 'focus', running: false, endsAt: null, remaining: 25 * 60000, completed: 0, startedAt: null, accrued: 0, sessionId: null },
+    timer: freshTimer(),
     sound: loadSound(),
     toast: null,
     now: Date.now(),
@@ -376,9 +390,11 @@ export const useStore = create<State>((set, get) => {
       }
       if (data) {
         const hadSummariesField = Array.isArray(data.summaries);
+        const prefs = readSoundPrefs();
         data = {
           ...emptyData(),
           ...data,
+          lastAudio: data.lastAudio ?? prefs.lastAudio,
           settings: {
             ...defaultSettings,
             ...(data.settings || {}),
@@ -398,10 +414,11 @@ export const useStore = create<State>((set, get) => {
         if (restored.dirty || seededDemoSummaries) persist(nextData);
       } else {
         const empty = emptyData();
+        const prefs = readSoundPrefs();
         set({
           loaded: true,
-          data: empty,
-          timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(empty.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
+          data: { ...empty, lastAudio: prefs.lastAudio },
+          timer: freshTimer(),
         });
       }
 
@@ -568,7 +585,7 @@ export const useStore = create<State>((set, get) => {
         summaryJump: null,
         summaryScrolls: {},
         summaryDraft: null,
-        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(d.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
+        timer: freshTimer(d.subjects[0]?.id),
       });
       persist(d);
     },
@@ -592,7 +609,7 @@ export const useStore = create<State>((set, get) => {
         summaryJump: null,
         summaryScrolls: {},
         summaryDraft: null,
-        timer: { mode: 'focus', running: false, endsAt: null, remaining: durationOf(data.settings, 'focus'), completed: 0, startedAt: null, accrued: 0, sessionId: null },
+        timer: freshTimer(data.subjects[0]?.id),
       });
       persistNow(data);
     },
@@ -1854,14 +1871,6 @@ export const useStore = create<State>((set, get) => {
               : resolveFlashcardSettings(d.settings.flashcards),
           },
         }));
-        const { timer, data } = get();
-        const hasCycleStarted = timer.running || timer.startedAt !== null || timer.accrued > 0 || (timer.sessionIds?.length ?? 0) > 0;
-        if (!hasCycleStarted) {
-          const nextTimer: Timer = { ...timer, remaining: durationOf(data.settings, timer.mode, timer.subjectId) };
-          const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, Date.now()) };
-          set({ data: nextData, timer: nextTimer });
-          persist(nextData);
-        }
       };
 
       if (nextTheme && nextTheme !== prevTheme && typeof document !== 'undefined') {
@@ -1897,27 +1906,7 @@ export const useStore = create<State>((set, get) => {
       applyStateUpdate();
     },
 
-    /* timer */
-    setMode(mode) {
-      const { timer, data } = get();
-      const now = Date.now();
-      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
-      const synced = upsertFocusSession(data.sessions, { ...timer, accrued: timer.accrued + activeRun });
-      const nextTimer: Timer = {
-        ...timer,
-        mode,
-        running: false,
-        endsAt: null,
-        startedAt: null,
-        accrued: 0,
-        sessionId: null,
-        sessionIds: [],
-        remaining: durationOf(data.settings, mode, timer.subjectId),
-      };
-      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
-      set({ data: nextData, timer: nextTimer });
-      persistNow(nextData);
-    },
+    /* cronômetro automático */
     start() {
       const { timer, data } = get();
       if (timer.running) return;
@@ -1925,83 +1914,68 @@ export const useStore = create<State>((set, get) => {
       const nextTimer: Timer = {
         ...timer,
         running: true,
-        endsAt: now + timer.remaining,
+        runStartedAt: now,
         startedAt: timer.startedAt ?? now,
       };
       const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
-      set({ data: nextData, timer: nextTimer });
+      set({ now, data: nextData, timer: nextTimer });
       persist(nextData);
     },
     pause() {
       const { timer, data } = get();
-      if (!timer.running || !timer.endsAt) return;
+      if (!timer.running) return;
       const now = Date.now();
-      const rem = Math.max(0, timer.endsAt - now);
-      const added = Math.max(0, timer.remaining - rem);
+      const segElapsed = timerSegmentElapsed(timer, now);
       const pausedTimer: Timer = {
         ...timer,
         running: false,
-        endsAt: null,
-        remaining: rem,
-        accrued: timer.accrued + added,
+        runStartedAt: null,
+        accrued: segElapsed,
       };
       const synced = upsertFocusSession(data.sessions, pausedTimer);
       const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
       const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
-      set({ data: nextData, timer: finalTimer });
+      set({ now, data: nextData, timer: finalTimer });
       persistNow(nextData);
     },
     reset() {
       const { timer, data } = get();
       const now = Date.now();
-      // Reiniciar sem computar: descarta todos os trechos da sessão parcial em andamento (se houver)
       const discardIds = new Set<string>(timer.sessionIds || []);
       if (timer.sessionId) discardIds.add(timer.sessionId);
       const nextSessions = discardIds.size > 0
         ? data.sessions.filter((s) => !discardIds.has(s.id))
         : data.sessions;
-      const nextTimer: Timer = {
-        ...timer,
-        running: false,
-        endsAt: null,
-        startedAt: null,
-        accrued: 0,
-        sessionId: null,
-        sessionIds: [],
-        remaining: durationOf(data.settings, timer.mode, timer.subjectId),
-      };
+      const nextTimer = freshTimer(timer.subjectId);
       const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
-      set({ data: nextData, timer: nextTimer });
+      set({ now, data: nextData, timer: nextTimer });
       persistNow(nextData);
     },
     commitAndReset() {
       const { timer, data } = get();
       const now = Date.now();
-      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
-      const elapsed = timer.accrued + activeRun;
+      const segElapsed = timerSegmentElapsed(timer, now);
       let nextSessions = data.sessions;
       const trackedIds = new Set<string>(timer.sessionIds || []);
       if (timer.sessionId) trackedIds.add(timer.sessionId);
       const hadPriorSegments = trackedIds.size > (timer.sessionId ? 1 : 0);
 
-      if (timer.mode === 'focus') {
-        if (elapsed >= 30000 || (!hadPriorSegments && elapsed >= 5000)) {
-          const segMinutes = Math.max(1, Math.round(elapsed / 60000));
-          const startAt = timer.startedAt ?? (now - elapsed);
-          if (timer.sessionId) {
-            const idx = data.sessions.findIndex((s) => s.id === timer.sessionId);
-            if (idx >= 0) {
-              nextSessions = [...data.sessions];
-              nextSessions[idx] = { ...nextSessions[idx], minutes: segMinutes, subjectId: timer.subjectId };
-            } else {
-              nextSessions = [...data.sessions, { id: timer.sessionId, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
-            }
-            trackedIds.add(timer.sessionId);
+      if (segElapsed >= 30000 || (!hadPriorSegments && segElapsed >= 5000)) {
+        const segMinutes = Math.max(1, Math.round(segElapsed / 60000));
+        const startAt = timer.startedAt ?? (now - segElapsed);
+        if (timer.sessionId) {
+          const idx = data.sessions.findIndex((s) => s.id === timer.sessionId);
+          if (idx >= 0) {
+            nextSessions = [...data.sessions];
+            nextSessions[idx] = { ...nextSessions[idx], minutes: segMinutes, subjectId: timer.subjectId };
           } else {
-            const id = uid();
-            nextSessions = [...data.sessions, { id, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
-            trackedIds.add(id);
+            nextSessions = [...data.sessions, { id: timer.sessionId, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
           }
+          trackedIds.add(timer.sessionId);
+        } else {
+          const id = uid();
+          nextSessions = [...data.sessions, { id, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
+          trackedIds.add(id);
         }
       }
 
@@ -2009,59 +1983,25 @@ export const useStore = create<State>((set, get) => {
         .filter((s) => trackedIds.has(s.id))
         .reduce((sum, s) => sum + s.minutes, 0);
 
-      const nextTimer: Timer = {
-        ...timer,
-        running: false,
-        endsAt: null,
-        startedAt: null,
-        accrued: 0,
-        sessionId: null,
-        sessionIds: [],
-        remaining: durationOf(data.settings, timer.mode, timer.subjectId),
-      };
+      const nextTimer = freshTimer(timer.subjectId);
       const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
-      set({ data: nextData, timer: nextTimer });
+      set({ now, data: nextData, timer: nextTimer });
       persistNow(nextData);
       if (totalCountedMinutes > 0) {
-        get().notify(`${fmtMinutes(totalCountedMinutes)} computados e cronômetro reiniciado.`);
+        get().notify(`${fmtMinutes(totalCountedMinutes)} computados e cronômetro zerado.`);
       } else {
-        get().notify('Cronômetro reiniciado.');
+        get().notify('Cronômetro zerado.');
       }
-    },
-    skip() {
-      const { timer, data } = get();
-      const now = Date.now();
-      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
-      const synced = upsertFocusSession(data.sessions, { ...timer, accrued: timer.accrued + activeRun });
-      const completed = timer.mode === 'focus' ? timer.completed + 1 : timer.completed;
-      const next: TimerMode = timer.mode === 'focus' ? (completed % data.settings.longEvery === 0 ? 'long' : 'short') : 'focus';
-      const nextTimer: Timer = {
-        ...timer,
-        mode: next,
-        completed: timer.mode === 'long' ? 0 : completed,
-        running: false,
-        endsAt: null,
-        startedAt: null,
-        accrued: 0,
-        sessionId: null,
-        sessionIds: [],
-        remaining: durationOf(data.settings, next, timer.subjectId),
-      };
-      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
-      set({ data: nextData, timer: nextTimer });
-      persistNow(nextData);
     },
     setTimerSubject(id) {
       const { timer, data } = get();
       if (timer.subjectId === id) return;
       const now = Date.now();
-      const activeRun = timer.running && timer.endsAt ? Math.max(0, timer.remaining - Math.max(0, timer.endsAt - now)) : 0;
-      const curRemaining = timer.running && timer.endsAt ? Math.max(0, timer.endsAt - now) : timer.remaining;
-      const segElapsed = timer.accrued + activeRun;
+      const segElapsed = timerSegmentElapsed(timer, now);
       const hasCycleStarted = timer.running || timer.startedAt !== null || segElapsed > 0 || (timer.sessionIds?.length ?? 0) > 0;
 
-      if (timer.mode === 'focus' && hasCycleStarted) {
-        // Fecha e preserva o trecho da matéria anterior se já tiver tempo para registrar (>= 30s -> arredonda para minutos)
+      if (hasCycleStarted) {
+        // Fecha e preserva o trecho da matéria anterior se já tiver tempo para registrar (>= 30s)
         if (segElapsed >= 30000 || timer.sessionId) {
           const synced = upsertFocusSession(data.sessions, {
             ...timer,
@@ -2071,15 +2011,15 @@ export const useStore = create<State>((set, get) => {
           const nextTimer: Timer = {
             ...timer,
             subjectId: id,
-            remaining: curRemaining,
-            endsAt: timer.running ? now + curRemaining : null,
-            startedAt: now,
+            startedAt: timer.running ? now : null,
+            runStartedAt: timer.running ? now : null,
             accrued: 0,
+            priorElapsed: (timer.priorElapsed || 0) + segElapsed,
             sessionId: null,
             sessionIds: synced.sessionIds,
           };
           const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
-          set({ data: nextData, timer: nextTimer });
+          set({ now, data: nextData, timer: nextTimer });
           persistNow(nextData);
           return;
         }
@@ -2087,38 +2027,37 @@ export const useStore = create<State>((set, get) => {
         const nextTimer: Timer = {
           ...timer,
           subjectId: id,
-          remaining: curRemaining,
-          endsAt: timer.running ? now + curRemaining : null,
+          runStartedAt: timer.running ? now : null,
           accrued: segElapsed,
         };
         const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
-        set({ data: nextData, timer: nextTimer });
+        set({ now, data: nextData, timer: nextTimer });
         persist(nextData);
         return;
       }
 
-      const canAdjustDuration = timer.mode === 'focus' && !hasCycleStarted;
-      const nextTimer: Timer = {
-        ...timer,
-        subjectId: id,
-        remaining: canAdjustDuration ? durationOf(data.settings, 'focus', id) : timer.remaining,
-      };
+      const nextTimer: Timer = { ...timer, subjectId: id };
       const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
       set({ data: nextData, timer: nextTimer });
       persist(nextData);
     },
+    reportStudySubject(id) {
+      if (!id) return; // mantém a última matéria quando não há matéria vinculada
+      const { data, timer } = get();
+      if (timer.subjectId === id) return;
+      if (!data.subjects.some((s) => s.id === id)) return;
+      get().setTimerSubject(id);
+    },
     flushTimer() {
       const { timer, data } = get();
       const now = Date.now();
-      if (timer.running && timer.endsAt) {
-        const rem = Math.max(0, timer.endsAt - now);
-        const added = Math.max(0, timer.remaining - rem);
+      if (timer.running) {
+        const segElapsed = timerSegmentElapsed(timer, now);
         const pausedTimer: Timer = {
           ...timer,
           running: false,
-          endsAt: null,
-          remaining: rem,
-          accrued: timer.accrued + added,
+          runStartedAt: null,
+          accrued: segElapsed,
         };
         const synced = upsertFocusSession(data.sessions, pausedTimer);
         const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
@@ -2133,68 +2072,37 @@ export const useStore = create<State>((set, get) => {
     },
     tick() {
       const { timer, data } = get();
-      if (!timer.running || !timer.endsAt) return;
+      if (!timer.running) return;
       const now = Date.now();
-      const remaining = timer.endsAt - now;
-      if (remaining > 0) {
-        const added = Math.max(0, timer.remaining - remaining);
-        const nextAccrued = timer.accrued + added;
-        const nextTimer: Timer = { ...timer, remaining, accrued: nextAccrued };
-        const focusMinuteChanged = timer.mode === 'focus' && Math.round(nextAccrued / 60000) !== Math.round(timer.accrued / 60000);
-        const breakMinuteChanged = timer.mode !== 'focus' && Math.floor(remaining / 60000) !== Math.floor(timer.remaining / 60000);
-        if (focusMinuteChanged || breakMinuteChanged) {
-          const synced = upsertFocusSession(data.sessions, nextTimer);
-          const finalTimer: Timer = { ...nextTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
-          const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
-          set({ now, data: nextData, timer: finalTimer });
-          persist(nextData);
-        } else {
-          set({ now, timer: nextTimer });
-        }
-        return;
+      const segElapsed = timerSegmentElapsed(timer, now);
+      const currentMin = Math.round(segElapsed / 60000);
+      const savedMin = Math.round(timer.accrued / 60000);
+      if (currentMin !== savedMin && currentMin >= 1) {
+        const folded: Timer = {
+          ...timer,
+          accrued: segElapsed,
+          runStartedAt: now,
+          startedAt: timer.startedAt ?? (now - segElapsed),
+        };
+        const synced = upsertFocusSession(data.sessions, folded);
+        const finalTimer: Timer = { ...folded, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
+        const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
+        set({ now, data: nextData, timer: finalTimer });
+        persist(nextData);
+      } else {
+        set({ now });
       }
-
-      // terminou
-      const s = data.settings;
-      const finalAdded = Math.max(0, timer.remaining);
-      const finishedTimer: Timer = {
-        ...timer,
-        remaining: 0,
-        endsAt: null,
-        running: false,
-        accrued: timer.accrued + finalAdded,
-      };
-      const synced = upsertFocusSession(data.sessions, finishedTimer);
-      const wasFocus = timer.mode === 'focus';
-      const completed = wasFocus ? timer.completed + 1 : timer.mode === 'long' ? 0 : timer.completed;
-      const next: TimerMode = wasFocus ? (completed % s.longEvery === 0 ? 'long' : 'short') : 'focus';
-      if (s.chime) audio.chime();
-      const nextFocusMins = timer.subjectId === ANKI_SUBJECT_ID ? (s.ankiFocus ?? 10) : s.focus;
-      if (s.notifications) bridge.notify(wasFocus ? 'Foco concluído' : 'Pausa encerrada', wasFocus ? `Hora da ${next === 'long' ? 'pausa longa' : 'pausa'}: ${next === 'long' ? s.long : s.short} min.` : `Próximo foco: ${nextFocusMins} min.`);
-      const remainingNext = durationOf(s, next, timer.subjectId);
-      const nextTimer: Timer = {
-        ...timer,
-        mode: next,
-        completed,
-        accrued: 0,
-        sessionId: null,
-        sessionIds: [],
-        running: s.autoStart,
-        endsAt: s.autoStart ? now + remainingNext : null,
-        startedAt: s.autoStart ? now : null,
-        remaining: remainingNext,
-      };
-      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
-      set({ now, data: nextData, timer: nextTimer });
-      persistNow(nextData);
     },
 
     /* som e playlists */
     playStation(st) {
       audio.playRadio(st.urls, get().sound.radioVolume);
+      const lastAudio: LastAudio = { kind: 'station', stationId: st.id };
+      writeSoundPrefs({ lastAudio });
       set((s) => ({
         sound: { ...s.sound, stationId: st.id, status: 'loading', playlistId: null, trackId: null, trackPlaying: false },
       }));
+      mut((d) => ({ ...d, lastAudio }));
     },
     toggleStationPlay() {
       const { sound, data } = get();
@@ -2203,7 +2111,7 @@ export const useStore = create<State>((set, get) => {
         audio.pauseRadio();
         set((s) => ({ sound: { ...s.sound, status: 'paused' } }));
       } else {
-        const st = [...audio.STATIONS, ...data.stations].find((s) => s.id === sound.stationId);
+        const st = audio.getVisibleStations(data.stations, data.hiddenStations).find((s) => s.id === sound.stationId);
         if (st) get().playStation(st);
       }
     },
@@ -2211,7 +2119,7 @@ export const useStore = create<State>((set, get) => {
     setRadioVolume(v) {
       audio.setRadioVolume(v);
       set((s) => ({ sound: { ...s.sound, radioVolume: v } }));
-      try { localStorage.setItem('vertice-sound', JSON.stringify({ radioVolume: v })); } catch {}
+      writeSoundPrefs({ radioVolume: v });
     },
     setAmbient(id, v) {
       audio.setAmbient(id, v);
@@ -2220,7 +2128,21 @@ export const useStore = create<State>((set, get) => {
     addStation(s) { mut((d) => ({ ...d, stations: [...d.stations, { ...s, id: uid(), custom: true }] })); },
     removeStation(id) {
       if (get().sound.stationId === id) get().stopStation();
-      mut((d) => ({ ...d, stations: d.stations.filter((s) => s.id !== id) }));
+      const isBuiltIn = audio.STATIONS.some((s) => s.id === id);
+      const curLast = get().data.lastAudio;
+      const clearLast = curLast?.kind === 'station' && curLast.stationId === id;
+      if (clearLast) writeSoundPrefs({ lastAudio: null });
+      mut((d) => ({
+        ...d,
+        stations: d.stations.filter((s) => s.id !== id),
+        hiddenStations: isBuiltIn
+          ? [...new Set([...(d.hiddenStations || []), id])]
+          : (d.hiddenStations || []),
+        lastAudio: clearLast ? undefined : d.lastAudio,
+      }));
+    },
+    restoreDefaultStations() {
+      mut((d) => ({ ...d, hiddenStations: [] }));
     },
 
     addPlaylist(name) {
@@ -2236,7 +2158,14 @@ export const useStore = create<State>((set, get) => {
     },
     removePlaylist(id) {
       if (get().sound.playlistId === id) get().stopTrack();
-      mut((d) => ({ ...d, playlists: (d.playlists || []).filter((p) => p.id !== id) }));
+      const curLast = get().data.lastAudio;
+      const clearLast = curLast?.kind === 'track' && curLast.playlistId === id;
+      if (clearLast) writeSoundPrefs({ lastAudio: null });
+      mut((d) => ({
+        ...d,
+        playlists: (d.playlists || []).filter((p) => p.id !== id),
+        lastAudio: clearLast ? undefined : d.lastAudio,
+      }));
     },
     addPlaylistTracks(playlistId, tracks) {
       if (!tracks.length) return;
@@ -2249,9 +2178,13 @@ export const useStore = create<State>((set, get) => {
     removePlaylistTrack(playlistId, trackId) {
       const s = get().sound;
       if (s.playlistId === playlistId && s.trackId === trackId) get().stopTrack();
+      const curLast = get().data.lastAudio;
+      const clearLast = curLast?.kind === 'track' && curLast.playlistId === playlistId && curLast.trackId === trackId;
+      if (clearLast) writeSoundPrefs({ lastAudio: null });
       mut((d) => ({
         ...d,
         playlists: (d.playlists || []).map((p) => (p.id === playlistId ? { ...p, tracks: p.tracks.filter((t) => t.id !== trackId) } : p)),
+        lastAudio: clearLast ? undefined : d.lastAudio,
       }));
     },
     movePlaylistTrack(playlistId, from, to) {
@@ -2269,6 +2202,8 @@ export const useStore = create<State>((set, get) => {
     },
     playTrack(playlistId, trackId) {
       audio.stopRadio();
+      const lastAudio: LastAudio = { kind: 'track', playlistId, trackId };
+      writeSoundPrefs({ lastAudio });
       set((s) => ({
         sound: {
           ...s.sound,
@@ -2279,6 +2214,7 @@ export const useStore = create<State>((set, get) => {
           trackPlaying: true,
         },
       }));
+      mut((d) => ({ ...d, lastAudio }));
     },
     toggleTrackPlay() {
       set((s) => {
@@ -2295,7 +2231,6 @@ export const useStore = create<State>((set, get) => {
       if (!pl || !pl.tracks.length) return;
       const idx = pl.tracks.findIndex((t) => t.id === sound.trackId);
       if (auto && sound.trackRepeat === 'one' && idx >= 0) {
-        // Recomeça a mesma faixa: força um ciclo rápido de trackPlaying
         set((s) => ({ sound: { ...s.sound, trackPlaying: true } }));
         return;
       }
@@ -2320,5 +2255,3 @@ export const useStore = create<State>((set, get) => {
     setShowVideo(v) { set((s) => ({ sound: { ...s.sound, showVideo: v } })); },
   };
 });
-
-export { durationOf };
