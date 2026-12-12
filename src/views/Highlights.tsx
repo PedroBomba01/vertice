@@ -5,9 +5,10 @@ import { bridge } from '../lib/bridge';
 import { HL_COLORS, extractHighlightText, loadPdf, type Note } from '../lib/pdf';
 import { useWeb, normalizeUrl } from '../lib/web';
 import { ask } from '../lib/confirm';
-import { googleSearchUrl } from '../lib/util';
+import { googleSearchUrl, inkHex } from '../lib/util';
 import type { PdfDoc, Subject, Summary, SummaryHighlight, Topic } from '../lib/types';
-import { Empty, Mark, inkVar } from '../components/ui';
+import { Empty, Mark, Select, inkVar } from '../components/ui';
+import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
 type HlNote = Extract<Note, { type: 'hl' }>;
 
@@ -63,9 +64,8 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
     const hasFilter = Boolean(q) || sourceKind !== 'all' || subjectFilter !== 'all' || docFilter !== 'all' || colorFilter !== 'all';
     if (!hasFilter) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || document.querySelector('.overlay')) return;
-      const target = e.target as HTMLElement | null;
-      if (target && /INPUT|TEXTAREA|SELECT/.test(target.tagName)) return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) return;
       setQ('');
       setSourceKind('all');
       setSubjectFilter('all');
@@ -460,43 +460,39 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
               </button>
             </div>
 
-            <select
-              className="field hl-select"
+            <Select
+              className="hl-select"
               value={subjectFilter}
-              onChange={(e) => { setSubjectFilter(e.target.value); setDocFilter('all'); }}
-              aria-label="Filtrar por disciplina"
-            >
-              <option value="all">Todas as disciplinas</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-              {entries.some((e) => !e.subjectId || !subjectIdSet.has(e.subjectId)) && (
-                <option value={UNLINKED_SUBJ}>Sem disciplina vinculada</option>
-              )}
-            </select>
+              onChange={(val) => { setSubjectFilter(val); setDocFilter('all'); }}
+              ariaLabel="Filtrar por disciplina"
+              options={[
+                { value: 'all', label: 'Todas as disciplinas' },
+                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                ...(entries.some((e) => !e.subjectId || !subjectIdSet.has(e.subjectId))
+                  ? [{ value: UNLINKED_SUBJ, label: 'Sem disciplina vinculada' }]
+                  : []),
+              ]}
+            />
 
-            <select
-              className="field hl-select"
+            <Select
+              className="hl-select"
               value={docFilter}
-              onChange={(e) => setDocFilter(e.target.value)}
-              aria-label="Filtrar por documento"
-            >
-              <option value="all">Todos os documentos</option>
-              {docsWithHighlights.summaries.length > 0 && (
-                <optgroup label="Resumos">
-                  {docsWithHighlights.summaries.map((s) => (
-                    <option key={s.id} value={`sum:${s.id}`}>{s.title}</option>
-                  ))}
-                </optgroup>
-              )}
-              {docsWithHighlights.pdfs.length > 0 && (
-                <optgroup label="PDFs">
-                  {docsWithHighlights.pdfs.map((p) => (
-                    <option key={p.id} value={`pdf:${p.id}`}>{p.name}</option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+              onChange={setDocFilter}
+              ariaLabel="Filtrar por documento"
+              options={[
+                { value: 'all', label: 'Todos os documentos' },
+                ...docsWithHighlights.summaries.map((s) => ({
+                  value: `sum:${s.id}`,
+                  label: s.title,
+                  group: 'Resumos',
+                })),
+                ...docsWithHighlights.pdfs.map((p) => ({
+                  value: `pdf:${p.id}`,
+                  label: p.name,
+                  group: 'PDFs',
+                })),
+              ]}
+            />
 
             <div className="hl-colors" role="group" aria-label="Filtrar por cor">
               <button

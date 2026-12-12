@@ -57,6 +57,7 @@ import {
   buildReviewQueue,
   canDropDeck,
   countTodayLogs,
+  createReviewOrderMaps,
   FC_FONT_SCALE_MAX,
   FC_FONT_SCALE_MIN,
   extractClozeTerms,
@@ -74,6 +75,7 @@ import {
   updateFlashcardImageWidthInHtml,
   type BrowseCardGroup,
   type DeckDropPosition,
+  type ReviewOrderMaps,
 } from '../lib/fsrs';
 import { dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
 import { Collapse, Empty, Mark, Modal, Toggle } from '../components/ui';
@@ -87,6 +89,12 @@ import {
   TagTreePopover,
   type FilterSelectOption,
 } from '../components/FlashcardFilterPopovers';
+import {
+  hasOpenBlockingOverlay,
+  hasOpenBlockingPopup,
+  hasOpenFlashcardDrawer,
+  shouldIgnoreViewShortcut,
+} from '../lib/uiGuards';
 
 const NO_SUBJECT = '_none';
 const INITIAL_VISIBLE_ROWS = 40;
@@ -97,6 +105,8 @@ interface ReviewScope {
   subjectIds?: string[];
   topicId?: string;
   label: string;
+  randomize?: boolean;
+  sessionId?: number;
 }
 
 interface DeckSummary {
@@ -643,7 +653,14 @@ export default function Flashcards({
 
   const startReview = (scope: ReviewScope) => {
     setNowTick(Date.now());
-    setReviewScope(scope);
+    const randomize = Boolean(
+      scope.randomize || (!scope.subjectId && !scope.topicId) || (scope.subjectIds?.length ?? 0) > 1,
+    );
+    setReviewScope({
+      ...scope,
+      randomize,
+      sessionId: Date.now() + Math.random(),
+    });
   };
 
   if (reviewScope) {
@@ -651,6 +668,7 @@ export default function Flashcards({
     return (
       <div className={embedded ? 'fc-page fc-review-page' : 'page fc-review-page'} style={colorVars}>
         <ReviewSession
+          key={reviewScope.sessionId ?? 0}
           scope={reviewScope}
           allCards={allCards}
           allLogs={allLogs}
@@ -2117,9 +2135,24 @@ function ReviewSession({
     });
   }, [allCards, scope.subjectId, scope.subjectIds, scope.topicId]);
 
+  const shouldRandomize = Boolean(
+    scope.randomize || (!scope.subjectId && !scope.topicId) || (scope.subjectIds?.length ?? 0) > 1,
+  );
+  const [orderMaps] = useState<ReviewOrderMaps | null>(() =>
+    shouldRandomize ? createReviewOrderMaps(scopeCards) : null,
+  );
+
   const breakdown = useMemo(
-    () => buildReviewQueue(scopeCards, allLogs || [], fcSettings, now),
-    [scopeCards, allLogs, fcSettings, now],
+    () =>
+      buildReviewQueue(
+        scopeCards,
+        allLogs || [],
+        fcSettings,
+        now,
+        undefined,
+        orderMaps ? { orderMaps } : undefined,
+      ),
+    [scopeCards, allLogs, fcSettings, now, orderMaps],
   );
 
   const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
@@ -2146,9 +2179,13 @@ function ReviewSession({
   }
 
   const currentCard = activeQueue[0] ?? null;
+  const currentCardSettings = useMemo(
+    () => (currentCard ? resolveDeckFlashcardSettings(fcSettings, currentCard.subjectId || '_none') : fcSettings),
+    [fcSettings, currentCard],
+  );
   const previews = useMemo(
-    () => (currentCard ? previewRatings(currentCard, now, fcSettings) : null),
-    [currentCard, now, fcSettings],
+    () => (currentCard ? previewRatings(currentCard, now, currentCardSettings) : null),
+    [currentCard, now, currentCardSettings],
   );
 
   useEffect(() => {
@@ -2216,9 +2253,10 @@ function ReviewSession({
   // Atalhos de teclado estilo Anki (Espaço, 1–4, Ctrl+Z, E, S/→, Ctrl++/Ctrl+-/Ctrl+0 para zoom do cartão)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.overlay:not(.closing)')) return;
+      if (e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;
-      if (t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable || t.closest('.fc-widget'))) return;
+      if (shouldIgnoreViewShortcut(t, { blockWhenDrawerOpen: true })) return;
+      if (t?.closest?.('.ui-select-trigger, [role="combobox"], [role="listbox"], [role="menu"]')) return;
 
       const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
       if (mod && e.key.toLowerCase() === 'z') {
@@ -2249,6 +2287,10 @@ function ReviewSession({
 
       if (!currentCard || e.ctrlKey || e.metaKey || e.altKey) return;
 
+      const isSpace = e.code === 'Space' || e.key === ' ';
+      const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter';
+      if ((isSpace || isEnter) && t?.closest?.('button, a[href], summary, [role="button"]')) return;
+
       if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
         openFlashcardModal({ editCard: currentCard });
@@ -2260,9 +2302,6 @@ function ReviewSession({
         handleSkip();
         return;
       }
-
-      const isSpace = e.code === 'Space' || e.key === ' ';
-      const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter';
 
       if (!revealed) {
         if (isSpace || isEnter) {
@@ -2292,9 +2331,9 @@ function ReviewSession({
     const onWheel = (e: WheelEvent) => {
       if (!currentCard) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      if (document.querySelector('.overlay:not(.closing)')) return;
+      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup() || hasOpenFlashcardDrawer()) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest('.fc-widget')) return;
+      if (t?.closest('.fc-drawer, .web-ai-widget, .tasks-pad')) return;
       if (e.deltaY === 0) return;
       e.preventDefault();
       if (Math.abs(e.deltaY) >= 40) {

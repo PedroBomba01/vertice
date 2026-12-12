@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, CheckSquare, ChevronUp, Flag, GripHorizontal, Plus, Trash2, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import type { Task } from '../lib/types';
-import { addDays, dayKey, relDay, shortDate, todayKey } from '../lib/util';
-import { Check, Empty, inkVar } from '../components/ui';
+import { addDays, dayKey, inkHex, relDay, shortDate, todayKey } from '../lib/util';
+import { Check, Empty, Select, inkVar } from '../components/ui';
 import { ask } from '../lib/confirm';
 
 type Filter = 'hoje' | 'semana' | 'todas' | 'feitas';
@@ -304,10 +304,16 @@ export default function Tasks() {
             </div>
             <div className="tp-add-meta">
               <DueChip value={due} onChange={setDue} />
-              <select className="field tp-subj-select" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} aria-label="Matéria">
-                <option value="">Sem matéria</option>
-                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              <Select
+                className="tp-subj-select"
+                value={subjectId}
+                onChange={setSubjectId}
+                ariaLabel="Matéria"
+                options={[
+                  { value: '', label: 'Sem matéria' },
+                  ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                ]}
+              />
               <button
                 className={`chip tp-prio-chip${priority ? ' on' : ''}`}
                 onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)}

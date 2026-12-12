@@ -27,8 +27,8 @@ import {
 import { useStore, type LibraryTab } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import type { Ink, Subject, Topic } from '../lib/types';
-import { INKS, fmtMinutes, parseEdital, pct, subjectPctColor, subjectStats } from '../lib/util';
-import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
+import { INKS, fmtMinutes, inkHex, parseEdital, pct, subjectPctColor, subjectStats } from '../lib/util';
+import { Check, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 import TopicClassroom from './TopicClassroom';
 import { PdfLibrary, TrashView } from './Pdfs';
@@ -717,10 +717,16 @@ function ImportModal({ onClose, defaultSubject }: { onClose: () => void; default
       {needsTarget && (
         <div>
           <label className="label" htmlFor="tg">Assuntos sem matéria vão para</label>
-          <select id="tg" className="field" value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="">Criar “Nova matéria”</option>
-            {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
+          <Select
+            id="tg"
+            value={target}
+            onChange={setTarget}
+            ariaLabel="Assuntos sem matéria vão para"
+            options={[
+              { value: '', label: 'Criar “Nova matéria”' },
+              ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+            ]}
+          />
         </div>
       )}
       {count > 0 && (

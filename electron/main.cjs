@@ -21,6 +21,7 @@ const dataDir = () => app.getPath('userData');
 const dataFile = () => path.join(dataDir(), 'vertice-data.json');
 
 let win;
+let currentTheme = 'dark';
 let timerWin = null;
 let timerReady = false;
 let timerDismissed = false;
@@ -54,6 +55,7 @@ function createWindow() {
   Menu.setApplicationMenu(null); // sem menu: evita Ctrl+W fechar o app e Ctrl+R recarregar a interface
   const saved = loadBounds();
   const light = initialLightTheme();
+  currentTheme = light ? 'light' : 'dark';
   win = new BrowserWindow({
     width: saved?.width || 1360,
     height: saved?.height || 860,
@@ -535,7 +537,7 @@ app.on('web-contents-created', (_e, contents) => {
       // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr para não quebrar teclado ABNT2)
       if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || !contents.hostWebContents) return;
       const key = input.key.toLowerCase();
-      if (!input.shift && /^[1-6twlrk,]$/.test(key)) {
+      if (!input.shift && /^[1-7twlrk,]$/.test(key)) {
         _ev.preventDefault();
         contents.hostWebContents.send('web:key', key);
       } else if (input.shift && key === 't') {
@@ -577,9 +579,10 @@ else {
 app.on('window-all-closed', () => app.quit());
 
 ipcMain.handle('theme:set', (_e, theme) => {
+  const light = theme === 'light';
+  currentTheme = light ? 'light' : 'dark';
   if (!win || win.isDestroyed()) return false;
   try {
-    const light = theme === 'light';
     win.setTitleBarOverlay?.({
       color: light ? '#f6f7f9' : '#000000',
       symbolColor: light ? '#4b5563' : '#8f8f8f',
@@ -1896,6 +1899,122 @@ ipcMain.handle('ai:explain', async (_e, payload) => {
       return { ok: false, error: 'Limite de requisições da API Gemini atingido no momento. Tente novamente em instantes.' };
     }
     return { ok: false, error: 'Não foi possível consultar o Gemini agora. Tente novamente.' };
+  }
+});
+
+const AI_FLASHCARD_INSTRUCTION = [
+  'Você é um especialista em elaboração de flashcards de alta retenção para concursos públicos no Brasil.',
+  'Crie flashcards atômicos, curtos, diretos e fiéis ao texto fornecido — sem inventar artigos, prazos ou dados.',
+  'Use HTML simples nos campos (<b>, <i>, <u>, <br>) seguindo esta convenção visual de cores do estudante:',
+  '- <b>negrito</b> (verde): regra principal, conceito-chave, resposta central.',
+  '- <i>itálico</i> (azul): termos técnicos, latim, exemplos ou detalhes complementares.',
+  '- <u>sublinhado</u> (vermelho): exceções, proibições, prazos críticos ou pegadinhas de prova.',
+  'Para cards do tipo "cloze", coloque o texto com omissões no campo "front" usando a sintaxe {{c1::trecho omitido}} (e opcionalmente {{c2::...}}) e deixe "back" vazio.',
+  'Para cards do tipo "basic", coloque uma pergunta direta em "front" e a resposta concisa em "back".',
+  'O campo "extra" é opcional para uma observação curta, súmula ou bizu.',
+].join('\n');
+
+ipcMain.handle('ai:generateFlashcards', async (_e, payload) => {
+  const body = payload && typeof payload === 'object' ? payload : {};
+  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 6000) : '';
+  const subjectName = typeof body.subjectName === 'string' ? body.subjectName.trim().slice(0, 120) : '';
+  const topicTitle = typeof body.topicTitle === 'string' ? body.topicTitle.trim().slice(0, 160) : '';
+  const mode = body.mode === 'cloze' || body.mode === 'basic' ? body.mode : 'mixed';
+  const count = Math.max(1, Math.min(6, Number(body.count) || 3));
+
+  if (!text) {
+    return { ok: false, error: 'Envie um trecho ou texto de estudo para gerar flashcards.' };
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, noKey: true, error: 'Chave da API Gemini não configurada neste ambiente.' };
+  }
+
+  try {
+    if (!genaiModPromise) genaiModPromise = import('@google/genai');
+    const { GoogleGenAI, ThinkingLevel, Type } = await genaiModPromise;
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const modeHint =
+      mode === 'cloze'
+        ? 'Crie todos os cards no formato "cloze" (omissão de palavras).'
+        : mode === 'basic'
+          ? 'Crie todos os cards no formato "basic" (frente e verso).'
+          : 'Misture formato "basic" e "cloze" escolhendo o melhor para cada ponto.';
+
+    const promptLines = [
+      subjectName ? `Matéria: ${subjectName}` : '',
+      topicTitle ? `Assunto: ${topicTitle}` : '',
+      `Quantidade desejada: ${count} flashcards. ${modeHint}`,
+      '',
+      'Texto base:',
+      '"""',
+      text,
+      '"""',
+    ].filter(Boolean).join('\n');
+
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: promptLines,
+          config: {
+            systemInstruction: AI_FLASHCARD_INSTRUCTION,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  kind: { type: Type.STRING, description: '"basic" ou "cloze"' },
+                  front: { type: Type.STRING, description: 'Pergunta ou texto com {{c1::...}} em HTML simples (<b>, <i>, <u>, <br>).' },
+                  back: { type: Type.STRING, description: 'Resposta concisa em HTML simples (vazio quando kind for "cloze").' },
+                  extra: { type: Type.STRING, description: 'Observação ou bizu curto opcional.' },
+                },
+                required: ['kind', 'front', 'back'],
+              },
+            },
+          },
+        });
+        const raw = (response.text || '[]').trim();
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) throw new Error('Formato inválido.');
+        const cards = parsed
+          .filter((x) => x && typeof x === 'object' && typeof x.front === 'string' && x.front.trim())
+          .slice(0, 6)
+          .map((x) => ({
+            kind: x.kind === 'cloze' ? 'cloze' : 'basic',
+            front: String(x.front).trim(),
+            back: x.kind === 'cloze' ? '' : String(x.back || '').trim(),
+            extra: typeof x.extra === 'string' && x.extra.trim() ? x.extra.trim() : undefined,
+          }));
+        return { ok: true, cards };
+      } catch (err) {
+        lastErr = err;
+        const st = Number(err?.status || 0);
+        if (attempt < 2 && (st === 429 || (st >= 500 && st < 600))) {
+          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw lastErr;
+  } catch (err) {
+    const msg = String(err?.message || err);
+    if (/PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+      return { ok: false, error: 'Chave da API Gemini inválida ou sem permissão.' };
+    }
+    if (/RESOURCE_EXHAUSTED/i.test(msg)) {
+      return { ok: false, error: 'Limite de requisições da API Gemini atingido no momento. Tente novamente em instantes.' };
+    }
+    return { ok: false, error: 'Não foi possível gerar os flashcards com o Gemini agora. Tente novamente.' };
   }
 });
 

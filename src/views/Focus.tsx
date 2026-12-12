@@ -8,8 +8,8 @@ import { AMBIENTS, getVisibleStations } from '../lib/audio';
 import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
 import type { Playlist, PlaylistTrack, Session, Station } from '../lib/types';
-import { dayKey, fmtMinutes, fmtStopwatch, todayKey } from '../lib/util';
-import { Modal, Range } from '../components/ui';
+import { dayKey, fmtMinutes, fmtStopwatch, inkHex, todayKey } from '../lib/util';
+import { Modal, Range, Select } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 
 export default function Focus() {
@@ -51,13 +51,18 @@ export default function Focus() {
       <div className="focus-layout">
         <section className="timer-wrap focus" aria-label="Cronômetro automático">
           <div className="timer-top">
-            <label className="studying">
-              Matéria atual
-              <select className="field" value={timer.subjectId || ''} onChange={(e) => setTimerSubject(e.target.value || undefined)}>
-                <option value="">Sem matéria</option>
-                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
-            </label>
+            <div className="studying">
+              <span>Matéria atual</span>
+              <Select
+                value={timer.subjectId || ''}
+                onChange={(val) => setTimerSubject(val || undefined)}
+                ariaLabel="Matéria atual"
+                options={[
+                  { value: '', label: 'Sem matéria' },
+                  ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                ]}
+              />
+            </div>
             <span className="timer-auto-note">Reconhecida automaticamente ao estudar</span>
           </div>
 
@@ -74,7 +79,7 @@ export default function Focus() {
 
           <div className="timer-meta">
             <div className="ctrls">
-              <button className="btn primary lg" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 136 }}>
+              <button className="btn primary lg" data-focus-play="true" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 136 }}>
                 {timer.running ? <><Pause />Pausar</> : <><Play />{hasProgress ? 'Continuar' : 'Iniciar'}</>}
               </button>
               <button

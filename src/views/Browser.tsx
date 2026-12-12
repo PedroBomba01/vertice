@@ -9,6 +9,7 @@ import { flashcardImageHtml } from '../lib/fsrs';
 import { startScreenSnip } from '../lib/snip';
 import { hostOf } from '../lib/util';
 import { useDelayedUnmount } from '../lib/motion';
+import { EXTRACT_WEB_SIGNALS_JS, detectStudyContextFromWebSignals, setWebStudyContext, type WebPageSignals, type WebStudyContext } from '../lib/studyDetect';
 import { AppIcon, useMenu } from '../components/ui';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
@@ -67,6 +68,10 @@ export default function Browser({ visible }: { visible: boolean }) {
   const editing = useRef(false);
   const tabAnimTimerRef = useRef<number | null>(null);
   const frameOrderRef = useRef<string[]>([]);
+  const detectSeqRef = useRef(0);
+  const lastDetectedRef = useRef<string | undefined>(undefined);
+  const lastDetectedCtxRef = useRef<WebStudyContext>({});
+  const probeActiveRef = useRef<(tabId: string, force: boolean) => void>(() => {});
   const pdfMenu = useMenu();
   const sumMenu = useMenu();
   const tabCtxMenu = useMenu();
@@ -98,6 +103,97 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   useEffect(() => { if (!editing.current) setAddress(tab && tab.current !== NEW ? tab.current : ''); }, [tab?.id, tab?.current]);
 
+  const detectBrowserStudySubject = useCallback(async (forceReport: boolean) => {
+    if (!visible) return;
+    const seq = ++detectSeqRef.current;
+    const st = useStore.getState();
+    const subjList = st.data.subjects;
+    if (!subjList.length) return;
+
+    let sideCtx: WebStudyContext = {};
+    if (sidePayload?.kind === 'summary') {
+      const sum = sidePayload.summary;
+      sideCtx = sum.subjectId
+        ? { subjectId: sum.subjectId, topicId: sum.topicIds?.[0] }
+        : detectStudyContextFromWebSignals({ title: sum.title }, subjList);
+    } else if (sidePayload?.kind === 'pdf') {
+      const doc = sidePayload.doc;
+      const page = doc.lastPage || 1;
+      const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
+      const prefSubj = excerpt?.subjectId || doc.subjectId;
+      sideCtx = prefSubj
+        ? {
+            subjectId: prefSubj,
+            topicId: excerpt?.topicId || detectStudyContextFromWebSignals({ title: doc.name }, subjList, prefSubj).topicId,
+          }
+        : detectStudyContextFromWebSignals({ title: doc.name }, subjList);
+    }
+
+    const wState = useWeb.getState();
+    const curTab = wState.tabs.find((t) => t.id === wState.active && !t.closing) ?? null;
+    let webCtx: WebStudyContext = {};
+
+    if (curTab && curTab.current !== NEW) {
+      let signals: WebPageSignals = { title: curTab.title, url: curTab.current };
+      const webEl = frames.get(curTab.id);
+      if (bridge.native && webEl && typeof webEl.executeJavaScript === 'function') {
+        try {
+          const extracted = await webEl.executeJavaScript(EXTRACT_WEB_SIGNALS_JS);
+          if (seq !== detectSeqRef.current) return;
+          if (extracted && typeof extracted === 'object') {
+            signals = {
+              title: typeof extracted.title === 'string' ? extracted.title : curTab.title,
+              url: typeof extracted.url === 'string' ? extracted.url : curTab.current,
+              explicitSubject: Array.isArray(extracted.explicitSubject) ? extracted.explicitSubject : undefined,
+              explicitTopic: Array.isArray(extracted.explicitTopic) ? extracted.explicitTopic : undefined,
+              breadcrumbs: Array.isArray(extracted.breadcrumbs) ? extracted.breadcrumbs : undefined,
+              headings: Array.isArray(extracted.headings) ? extracted.headings : undefined,
+              bodyHead: typeof extracted.bodyHead === 'string' ? extracted.bodyHead : undefined,
+            };
+          }
+        } catch {
+          // ignora falha se a página ainda está carregando e usa título/URL da aba
+        }
+      }
+      if (seq !== detectSeqRef.current) return;
+      webCtx = detectStudyContextFromWebSignals(signals, subjList);
+    }
+
+    const detectedCtx: WebStudyContext = hasSide && paneFocus === 'pdf'
+      ? (sideCtx.subjectId ? sideCtx : webCtx)
+      : (webCtx.subjectId ? webCtx : sideCtx);
+
+    lastDetectedCtxRef.current = detectedCtx;
+    setWebStudyContext(detectedCtx);
+
+    const detected = detectedCtx.subjectId;
+    if (detected && (forceReport || detected !== lastDetectedRef.current)) {
+      lastDetectedRef.current = detected;
+      useStore.getState().reportStudySubject(detected);
+    } else if (!detected && forceReport) {
+      lastDetectedRef.current = undefined;
+    }
+  }, [visible, hasSide, paneFocus, sidePayload]);
+
+  probeActiveRef.current = (tabId: string, force: boolean) => {
+    if (tabId === useWeb.getState().active) {
+      void detectBrowserStudySubject(force);
+    }
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    void detectBrowserStudySubject(true);
+  }, [visible, tab?.id, tab?.current, paneFocus, sidePayload, subjects, detectBrowserStudySubject]);
+
+  useEffect(() => {
+    if (!visible || !tab || tab.current === NEW) return;
+    const id = window.setInterval(() => {
+      void detectBrowserStudySubject(false);
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [visible, tab?.id, tab?.current, detectBrowserStudySubject]);
+
   // popups dos sites, atalhos de teclado e "Perguntar à IA" vindos de dentro do webview
   useEffect(() => {
     const offOpen = bridge.onWebOpen(({ url, background }) => { useWeb.getState().open(url, { background }); useStore.getState().go('web'); });
@@ -116,7 +212,8 @@ export default function Browser({ visible }: { visible: boolean }) {
       const src = payload?.url ? { kind: 'web' as const, url: payload.url, title: payload.title || hostOf(payload.url) } : undefined;
       openFlashcardModal({
         front: imgHtml || text || undefined,
-        aiSourceText: text || undefined,
+        subjectId: lastDetectedCtxRef.current.subjectId,
+        topicId: lastDetectedCtxRef.current.topicId,
         source: src,
       });
     });
@@ -293,7 +390,8 @@ export default function Browser({ visible }: { visible: boolean }) {
     }
     openFlashcardModal({
       front: selected || undefined,
-      aiSourceText: selected || undefined,
+      subjectId: lastDetectedCtxRef.current.subjectId,
+      topicId: lastDetectedCtxRef.current.topicId,
       source: activeWebSource(),
     });
   };
@@ -308,7 +406,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   // Na prévia no navegador (sem webview do Electron), botão direito abre ações de IA, flashcard e recorte de print
   const handleStageContextMenu = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
-    if (target.closest('.web-ai-widget, .fc-widget') || target.closest('input, textarea, select')) return;
+    if (target.closest('.web-ai-widget, .fc-drawer') || target.closest('input, textarea, select')) return;
     const selected = window.getSelection()?.toString().trim() || '';
     e.preventDefault();
     stageCtxMenu.open(e, [
@@ -339,7 +437,8 @@ export default function Browser({ visible }: { visible: boolean }) {
           if (selected) {
             openFlashcardModal({
               front: selected,
-              aiSourceText: selected,
+              subjectId: lastDetectedCtxRef.current.subjectId,
+              topicId: lastDetectedCtxRef.current.topicId,
               source: activeWebSource(),
             });
           } else {
@@ -512,7 +611,7 @@ export default function Browser({ visible }: { visible: boolean }) {
         >
           {orderedStageTabs.map((t) => (t.current === NEW && t.url === NEW
             ? (t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null)
-            : <Frame key={t.id + t.url} tab={t} active={t.id === active} />))}
+            : <Frame key={t.id + t.url} tab={t} active={t.id === active} onProbe={(id, force) => probeActiveRef.current(id, force)} />))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
         </div>
         {activeSide && (
@@ -559,9 +658,11 @@ export default function Browser({ visible }: { visible: boolean }) {
   );
 }
 
-function Frame({ tab, active }: { tab: WebTab; active: boolean }) {
+function Frame({ tab, active, onProbe }: { tab: WebTab; active: boolean; onProbe?: (tabId: string, force: boolean) => void }) {
   const ref = useRef<any>(null);
   const patch = useWeb((s) => s.patch);
+  const probeRef = useRef(onProbe);
+  probeRef.current = onProbe;
 
   useEffect(() => {
     if (!bridge.native) { patch(tab.id, { loading: false }); return; }
@@ -571,11 +672,11 @@ function Frame({ tab, active }: { tab: WebTab; active: boolean }) {
     const upd = () => { try { patch(tab.id, { canBack: el.canGoBack(), canForward: el.canGoForward(), current: el.getURL() }); } catch {} };
     const on: Record<string, (e: any) => void> = {
       'did-start-loading': () => patch(tab.id, { loading: true }),
-      'did-stop-loading': () => { patch(tab.id, { loading: false }); upd(); },
+      'did-stop-loading': () => { patch(tab.id, { loading: false }); upd(); probeRef.current?.(tab.id, true); },
       'did-fail-load': () => { patch(tab.id, { loading: false }); upd(); },
-      'did-navigate': upd,
-      'did-navigate-in-page': upd,
-      'page-title-updated': (e) => patch(tab.id, { title: e.title }),
+      'did-navigate': () => { upd(); probeRef.current?.(tab.id, true); },
+      'did-navigate-in-page': () => { upd(); probeRef.current?.(tab.id, false); },
+      'page-title-updated': (e) => { patch(tab.id, { title: e.title }); probeRef.current?.(tab.id, false); },
       'page-favicon-updated': (e) => e.favicons?.[0] && patch(tab.id, { favicon: e.favicons[0] }),
     };
     Object.entries(on).forEach(([k, f]) => el.addEventListener(k, f));

@@ -8,6 +8,7 @@ import {
   canDropDeck,
   clampFlashcardImageWidth,
   createInitialFlashcardFields,
+  createReviewOrderMaps,
   extractClozeIndices,
   extractClozeTerms,
   flashcardColorVars,
@@ -47,7 +48,14 @@ import {
   resolveAnkiNoteFields,
 } from '../src/lib/ankiTransfer';
 import { parseApkgFile } from '../src/lib/apkg';
-import type { Flashcard, FlashcardReviewLog } from '../src/lib/types';
+import {
+  buildAutoContextTag,
+  detectStudyContextFromWebSignals,
+  detectSubjectFromWebSignals,
+  hasMatchingAutoTag,
+  syncTagTextWithStudyTarget,
+} from '../src/lib/studyDetect';
+import type { Flashcard, FlashcardReviewLog, Subject } from '../src/lib/types';
 
 const NOW = new Date(2026, 6, 15, 10, 0, 0).getTime();
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -459,8 +467,8 @@ describe('cloze, sanitização semântica e transferência Anki', () => {
     assert.equal(def.fontScale, 1);
     assert.equal(def.cardStyle, 'paper');
     assert.equal(resolveFlashcardSettings({ fontScale: 1.2 }).fontScale, 1.2);
-    assert.equal(resolveFlashcardSettings({ fontScale: 0.2 }).fontScale, 0.75);
-    assert.equal(resolveFlashcardSettings({ fontScale: 3 }).fontScale, 1.5);
+    assert.equal(resolveFlashcardSettings({ fontScale: 0.2 }).fontScale, 0.6);
+    assert.equal(resolveFlashcardSettings({ fontScale: 3 }).fontScale, 2.2);
     assert.equal(resolveFlashcardSettings({ cardStyle: 'theme' }).cardStyle, 'theme');
 
     const vars = flashcardColorVars(resolveFlashcardSettings({ fontScale: 1.3 }), 'dark');
@@ -1022,3 +1030,250 @@ describe('cloze, sanitização semântica e transferência Anki', () => {
     assert.ok(direct.back.includes('ato de ceder'));
   });
 });
+
+describe('fila aleatória multi-baralho ("Revisar agora") e detecção automática de matéria', () => {
+  it('mistura todos os baralhos no "Revisar agora" sem esgotar um baralho antes, respeitando prioridades do FSRS e estabilidade na sessão', () => {
+    // Cria 40 cards novos e 15 revisões vencidas mais antigas em Direito Constitucional (d-const),
+    // além de cards em Administrativo (d-adm) e Português (d-port), mais 2 em aprendizagem.
+    const cards: Flashcard[] = [];
+    for (let i = 0; i < 40; i++) {
+      cards.push(
+        makeCard({
+          id: `const-new-${i}`,
+          subjectId: 'd-const',
+          state: 'new',
+          createdAt: NOW - 100_000 + i,
+        }),
+      );
+    }
+    for (let i = 0; i < 15; i++) {
+      cards.push(
+        makeCard({
+          id: `const-rev-${i}`,
+          subjectId: 'd-const',
+          state: 'review',
+          dueAt: NOW - 5 * DAY_MS + i * 1000,
+        }),
+      );
+    }
+    for (let i = 0; i < 6; i++) {
+      cards.push(
+        makeCard({
+          id: `adm-new-${i}`,
+          subjectId: 'd-adm',
+          state: 'new',
+          createdAt: NOW - 10_000 + i,
+        }),
+        makeCard({
+          id: `port-rev-${i}`,
+          subjectId: 'd-port',
+          state: 'review',
+          dueAt: NOW - 2 * DAY_MS + i * 1000,
+        }),
+      );
+    }
+    cards.push(
+      makeCard({ id: 'learn-due', subjectId: 'd-adm', state: 'learning', dueAt: NOW - 30_000 }),
+      makeCard({ id: 'learn-ahead', subjectId: 'd-port', state: 'learning', dueAt: NOW + 10 * 60_000 }),
+      makeCard({ id: 'learn-too-far', subjectId: 'd-const', state: 'learning', dueAt: NOW + 35 * 60_000 }),
+    );
+
+    // PRNG determinístico para testar aleatoriedade reprodutível
+    let seed = 42;
+    const rng = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    const orderMaps = createReviewOrderMaps(cards, rng);
+    const settings = { ...DEFAULT_FLASHCARD_SETTINGS, dailyNewLimit: 9, dailyReviewLimit: 10 };
+    const first = buildReviewQueue(cards, [], settings, NOW, undefined, { orderMaps });
+
+    // Respeita prioridades FSRS: learning vencido primeiro, learningAhead (<= 20 min) por último, > 20 min fora
+    assert.equal(first.queue[0]?.id, 'learn-due');
+    assert.equal(first.queue[first.queue.length - 1]?.id, 'learn-ahead');
+    assert.ok(!first.queue.some((c) => c.id === 'learn-too-far'));
+    assert.equal(first.newCount, 9);
+    assert.equal(first.reviewCount, 10);
+    assert.equal(first.learningCount, 2);
+
+    // Mesmo com limites menores que o total de Direito Constitucional, todos os 3 baralhos entram na fila
+    const middle = first.queue.slice(1, first.queue.length - 1);
+    const middleSubjects = new Set(middle.map((c) => c.subjectId));
+    assert.equal(middleSubjects.has('d-const'), true);
+    assert.equal(middleSubjects.has('d-adm'), true);
+    assert.equal(middleSubjects.has('d-port'), true);
+
+    // Não agrupa todos os cards de Direito Constitucional em bloco antes dos outros
+    let switches = 0;
+    for (let i = 1; i < middle.length; i++) {
+      if (middle[i].subjectId !== middle[i - 1].subjectId) switches++;
+    }
+    assert.ok(switches >= 4, `Esperava alternância entre matérias na fila, obteve ${switches} trocas`);
+
+    // Estabilidade na sessão: ao responder/remover o primeiro card, os restantes mantêm a mesma ordem relativa
+    const withoutLearnDue = cards.filter((c) => c.id !== 'learn-due');
+    const second = buildReviewQueue(withoutLearnDue, [], settings, NOW, undefined, { orderMaps });
+    assert.deepEqual(
+      second.queue.map((c) => c.id),
+      first.queue.slice(1).map((c) => c.id),
+    );
+  });
+
+  it('detecta matéria e assunto corretos no Navegador (TecConcursos) sem confundir com Constitucional', () => {
+    const subjects: Subject[] = [
+      {
+        id: 'sub-const',
+        name: 'Direito Constitucional',
+        ink: 'azul',
+        weight: 1,
+        topics: [
+          { id: 'top-defesa', title: '04. Defesa do Estado (Art. 136-144)', level: 0, done: false, notes: '' },
+          { id: 'top-adm-pub', title: 'Da Administração Pública (Art. 37 a 41)', level: 0, done: false, notes: '' },
+        ],
+      },
+      {
+        id: 'sub-adm',
+        name: 'Direito Administrativo',
+        ink: 'verde',
+        weight: 1,
+        topics: [
+          { id: 'top-regime', title: '02. Regimes e Princípios — Regime Jurídico Administrativo', level: 0, done: false, notes: '' },
+          { id: 'top-atos', title: 'Atos Administrativos', level: 0, done: false, notes: '' },
+        ],
+      },
+      {
+        id: 'sub-port',
+        name: 'Língua Portuguesa',
+        ink: 'amarelo',
+        weight: 1,
+        topics: [{ id: 'top-crase', title: 'Crase', level: 0, done: false, notes: '' }],
+      },
+      {
+        id: 'sub-penal',
+        name: 'Direito Penal',
+        ink: 'laranja',
+        weight: 1,
+        topics: [],
+      },
+      {
+        id: 'sub-penal-mil',
+        name: 'Direito Penal Militar',
+        ink: 'vermelho',
+        weight: 1,
+        topics: [],
+      },
+    ];
+
+    // Caso real do print do usuário no TecConcursos: enunciado menciona "Constituição Federal",
+    // mas Matéria explícita e breadcrumb indicam "Direito Administrativo"
+    const tecCtx = detectStudyContextFromWebSignals(
+      {
+        title: 'Caderno 02. Regimes e Princípios - Tec Concursos',
+        url: 'https://www.tecconcursos.com.br/questoes/cadernos/110136774',
+        breadcrumbs: ['Estudo > Minhas pastas > CBMGO > 3. Direito Administrativo > 02. Regimes e Princípios'],
+        explicitSubject: ['Direito Administrativo (Doutrina e Leis Federais)'],
+        explicitTopic: ['Regime Jurídico da Administração e Regime Jurídico Administrativo'],
+        bodyHead: 'Questão 21 de 2159. Conforme a Constituição Federal e os princípios da Administração Pública...',
+      },
+      subjects,
+    );
+    assert.equal(tecCtx.subjectId, 'sub-adm');
+    assert.equal(tecCtx.topicId, 'top-regime');
+
+    // Caso de Direito Constitucional com tópico no título (Caderno 04. Defesa do Estado)
+    const constCtx = detectStudyContextFromWebSignals(
+      {
+        title: 'Caderno 04. Defesa do Estado (Art. 136-144)',
+        explicitSubject: ['Direito Constitucional'],
+      },
+      subjects,
+    );
+    assert.equal(constCtx.subjectId, 'sub-const');
+    assert.equal(constCtx.topicId, 'top-defesa');
+
+    // Prefixo "Noções de ..." e alias Português <-> Língua Portuguesa
+    assert.equal(
+      detectSubjectFromWebSignals({ explicitSubject: ['Noções de Direito Administrativo'] }, subjects),
+      'sub-adm',
+    );
+    assert.equal(
+      detectSubjectFromWebSignals({ explicitSubject: ['Português'], headings: ['Questões de Crase'] }, subjects),
+      'sub-port',
+    );
+
+    // Especificidade: "Direito Penal Militar" ganha de "Direito Penal"
+    assert.equal(
+      detectSubjectFromWebSignals({ explicitSubject: ['Direito Penal Militar'] }, subjects),
+      'sub-penal-mil',
+    );
+
+    // Página neutra sem sinais não força matéria errada
+    assert.equal(
+      detectSubjectFromWebSignals({ title: 'Google', url: 'https://www.google.com', bodyHead: 'Pesquisa na web' }, subjects),
+      undefined,
+    );
+  });
+
+  it('gera e sincroniza tag hierárquica automática a partir de Matéria e Assunto preservando especificações digitadas', () => {
+    const subjects: Subject[] = [
+      {
+        id: 'sub-adm',
+        name: 'Direito Administrativo',
+        ink: 'verde',
+        weight: 1,
+        topics: [
+          { id: 'top-atos', title: 'Atos Administrativos', level: 0, done: false, notes: '' },
+          { id: 'top-poderes', title: 'Poderes, Deveres', level: 0, done: false, notes: '' },
+        ],
+      },
+      {
+        id: 'sub-const',
+        name: 'Direito Constitucional',
+        ink: 'azul',
+        weight: 1,
+        topics: [],
+      },
+    ];
+
+    assert.equal(buildAutoContextTag('sub-adm', '', subjects), 'Direito Administrativo');
+    assert.equal(
+      buildAutoContextTag('sub-adm', 'top-atos', subjects),
+      'Direito Administrativo::Atos Administrativos',
+    );
+    // Vírgulas em nome do assunto não quebram a tag
+    assert.equal(
+      buildAutoContextTag('sub-adm', 'top-poderes', subjects),
+      'Direito Administrativo::Poderes Deveres',
+    );
+    assert.equal(buildAutoContextTag('', '', subjects), '');
+
+    // Preenche inicialmente quando vazio e preserva especificação "::Anulação" + tags extras ao trocar assunto
+    const initial = syncTagTextWithStudyTarget('', '', 'Direito Administrativo::Atos Administrativos');
+    assert.equal(initial, 'Direito Administrativo::Atos Administrativos');
+
+    const refined = `${initial}::Anulação, sumula-473`;
+    assert.equal(hasMatchingAutoTag(refined, initial), true);
+
+    const switchedTopic = syncTagTextWithStudyTarget(
+      refined,
+      'Direito Administrativo::Atos Administrativos',
+      'Direito Administrativo::Poderes Deveres',
+    );
+    assert.equal(switchedTopic, 'Direito Administrativo::Poderes Deveres::Anulação, sumula-473');
+
+    // Trocar para "Geral da matéria" mantém o subnível "::Anulação" sob a matéria
+    const clearedTopic = syncTagTextWithStudyTarget(
+      switchedTopic,
+      'Direito Administrativo::Poderes Deveres',
+      'Direito Administrativo',
+    );
+    assert.equal(clearedTopic, 'Direito Administrativo::Anulação, sumula-473');
+
+    // Trocar para "Sem matéria" mantém apenas a especificação restante sem duplicar
+    const clearedSubj = syncTagTextWithStudyTarget(clearedTopic, 'Direito Administrativo', '');
+    assert.equal(clearedSubj, 'Anulação, sumula-473');
+  });
+});
+
+

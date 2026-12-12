@@ -4,6 +4,7 @@ import { useNews, REGIONS, isNew, isSeen, sortNewsItems, todayBr, type NewsItem 
 import { useWeb } from '../lib/web';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
+import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
@@ -24,7 +25,9 @@ export default function News() {
   useEffect(() => {
     if (!q) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setQ('');
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) return;
+      setQ('');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

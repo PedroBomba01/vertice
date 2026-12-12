@@ -11,12 +11,13 @@ import { loadPdf } from '../lib/pdf';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { markdownToFlashcardHtml } from '../lib/fsrs';
 import { ask } from '../lib/confirm';
-import { dayKey, parseJsonFromAiResponse, pct, shortDate, subjectPctColor, uid } from '../lib/util';
+import { dayKey, inkHex, parseJsonFromAiResponse, pct, shortDate, subjectPctColor, uid } from '../lib/util';
 import type {
   EssayBanca, QuestionDifficulty, QuestionFormat,
   QuestionOption, StudyQuestion,
 } from '../lib/types';
-import { Collapse, Empty, Mark, Modal, inkVar } from '../components/ui';
+import { Collapse, Empty, Mark, Modal, Select, inkVar } from '../components/ui';
+import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
 /* ================= constantes ================= */
 
@@ -274,9 +275,8 @@ export default function Questions({
     const hasFilter = statusFilter !== 'all' || subjectFilter !== 'all' || bancaFilter !== 'all' || aiFilter !== 'all' || Boolean(q);
     if (!hasFilter) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || genOpen || document.querySelector('.overlay')) return;
-      const target = e.target as HTMLElement | null;
-      if (target && /INPUT|TEXTAREA|SELECT/.test(target.tagName)) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || genOpen) return;
+      if (shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) return;
       setStatusFilter('all');
       setSubjectFilter('all');
       setBancaFilter('all');
@@ -556,37 +556,37 @@ export default function Questions({
                 />
               </div>
 
-              <select
-                className="field"
+              <Select
                 value={subjectFilter}
-                onChange={(e) => { setSubjectFilter(e.target.value); setActiveIndex(0); }}
-                aria-label="Filtrar por matéria"
-              >
-                <option value="all">Todas as matérias</option>
-                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                {customSubjectsList.map((c) => <option key={`custom:${c}`} value={`custom:${c}`}>{c}</option>)}
-              </select>
+                onChange={(val) => { setSubjectFilter(val); setActiveIndex(0); }}
+                ariaLabel="Filtrar por matéria"
+                options={[
+                  { value: 'all', label: 'Todas as matérias' },
+                  ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                  ...customSubjectsList.map((c) => ({ value: `custom:${c}`, label: c })),
+                ]}
+              />
 
-              <select
-                className="field"
+              <Select
                 value={bancaFilter}
-                onChange={(e) => { setBancaFilter(e.target.value); setActiveIndex(0); }}
-                aria-label="Filtrar por banca"
-              >
-                <option value="all">Todas as bancas</option>
-                {BANCAS.map((b) => <option key={b.id} value={b.id}>{b.shortName}</option>)}
-              </select>
+                onChange={(val) => { setBancaFilter(val); setActiveIndex(0); }}
+                ariaLabel="Filtrar por banca"
+                options={[
+                  { value: 'all', label: 'Todas as bancas' },
+                  ...BANCAS.map((b) => ({ value: b.id, label: b.shortName })),
+                ]}
+              />
 
-              <select
-                className="field"
+              <Select
                 value={aiFilter}
-                onChange={(e) => { setAiFilter(e.target.value); setActiveIndex(0); }}
-                aria-label="Filtrar por IA"
-              >
-                <option value="all">Gemini + Claude</option>
-                <option value="gemini">Geradas pelo Gemini</option>
-                <option value="claude">Geradas pelo Claude</option>
-              </select>
+                onChange={(val) => { setAiFilter(val); setActiveIndex(0); }}
+                ariaLabel="Filtrar por IA"
+                options={[
+                  { value: 'all', label: 'Gemini + Claude' },
+                  { value: 'gemini', label: 'Geradas pelo Gemini' },
+                  { value: 'claude', label: 'Geradas pelo Claude' },
+                ]}
+              />
 
               <div className="seg" role="group" aria-label="Modo de visualização">
                 <button aria-pressed={viewMode === 'caderno'} onClick={() => setViewMode('caderno')} title="Uma questão por vez">
@@ -1146,7 +1146,10 @@ function GenerateQuestionsModal({
       } else {
         setSourceText((prev) => (prev.trim() ? `${prev.trim()}\n\n${chunks.join('\n\n')}` : chunks.join('\n\n')));
         if (!sourceTitle.trim()) setSourceTitle(`${doc.name} (p. ${start}–${end})`);
-        if (!subjectId && doc.subjectId) setSubjectId(doc.subjectId);
+        if (!subjectId && doc.subjectId) {
+          setSubjectId(doc.subjectId);
+          setTopicId('');
+        }
         setShowPdfPicker(false);
         notify(`Texto extraído das páginas ${start} a ${end} de ${doc.name}.`);
       }
@@ -1307,11 +1310,15 @@ function GenerateQuestionsModal({
             <div className="q-pdf-extractor">
               <div style={{ flex: 1, minWidth: 180 }}>
                 <label className="label">Arquivo PDF</label>
-                <select className="field" value={selectedPdfId} onChange={(e) => setSelectedPdfId(e.target.value)}>
-                  {pdfs.map((p) => (
-                    <option key={p.id} value={p.id}>{p.name}{p.pages ? ` (${p.pages} pág.)` : ''}</option>
-                  ))}
-                </select>
+                <Select
+                  value={selectedPdfId}
+                  onChange={setSelectedPdfId}
+                  ariaLabel="Arquivo PDF"
+                  options={pdfs.map((p) => ({
+                    value: p.id,
+                    label: `${p.name}${p.pages ? ` (${p.pages} pág.)` : ''}`,
+                  }))}
+                />
               </div>
               <div style={{ width: 90 }}>
                 <label className="label">Pág. inicial</label>
@@ -1343,23 +1350,29 @@ function GenerateQuestionsModal({
           <div className="q-gen-grid">
             <div>
               <label className="label">Matéria do edital</label>
-              <select
-                className="field"
+              <Select
                 value={subjectId}
-                onChange={(e) => { setSubjectId(e.target.value); setTopicId(''); }}
-              >
-                <option value="">Outra matéria / Legislação específica…</option>
-                {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+                onChange={(val) => { setSubjectId(val); setTopicId(''); }}
+                ariaLabel="Matéria do edital"
+                options={[
+                  { value: '', label: 'Outra matéria / Legislação específica…' },
+                  ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                ]}
+              />
             </div>
 
             {subjectId && selectedSubject ? (
               <div>
                 <label className="label">Tópico (opcional)</label>
-                <select className="field" value={topicId} onChange={(e) => setTopicId(e.target.value)}>
-                  <option value="">Geral da matéria</option>
-                  {selectedSubject.topics.map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-                </select>
+                <Select
+                  value={topicId}
+                  onChange={setTopicId}
+                  ariaLabel="Tópico"
+                  options={[
+                    { value: '', label: 'Geral da matéria' },
+                    ...selectedSubject.topics.map((t) => ({ value: t.id, label: t.title, depth: t.level })),
+                  ]}
+                />
               </div>
             ) : (
               <div>
@@ -1387,27 +1400,41 @@ function GenerateQuestionsModal({
           <div className="q-gen-grid-4">
             <div>
               <label className="label">Banca</label>
-              <select className="field" value={banca} onChange={(e) => setBanca(e.target.value as EssayBanca)}>
-                {BANCAS.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <Select
+                value={banca}
+                onChange={(val) => setBanca(val as EssayBanca)}
+                ariaLabel="Banca"
+                options={BANCAS.map((b) => ({ value: b.id, label: b.name }))}
+              />
             </div>
             <div>
               <label className="label">Formato</label>
-              <select className="field" value={format} onChange={(e) => setFormat(e.target.value as QuestionFormat)}>
-                {FORMATS.map((f) => <option key={f.id} value={f.id}>{f.short}</option>)}
-              </select>
+              <Select
+                value={format}
+                onChange={(val) => setFormat(val as QuestionFormat)}
+                ariaLabel="Formato"
+                options={FORMATS.map((f) => ({ value: f.id, label: f.short }))}
+              />
             </div>
             <div>
               <label className="label">Dificuldade</label>
-              <select className="field" value={difficulty} onChange={(e) => setDifficulty(e.target.value as QuestionDifficulty)}>
-                {DIFFICULTIES.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
-              </select>
+              <Select
+                value={difficulty}
+                onChange={(val) => setDifficulty(val as QuestionDifficulty)}
+                ariaLabel="Dificuldade"
+                options={DIFFICULTIES.map((d) => ({ value: d.id, label: d.label }))}
+              />
             </div>
             <div>
               <label className="label">Quantidade</label>
-              <select className="field num" value={count} onChange={(e) => setCount(Number(e.target.value))}>
-                {[3, 5, 8, 10, 15, 20].map((n) => <option key={n} value={n}>{n} questões</option>)}
-              </select>
+              <Select
+                className="num"
+                value={String(count)}
+                onChange={(val) => setCount(Number(val))}
+                ariaLabel="Quantidade"
+                searchable={false}
+                options={[3, 5, 8, 10, 15, 20].map((n) => ({ value: String(n), label: `${n} questões` }))}
+              />
             </div>
           </div>
 

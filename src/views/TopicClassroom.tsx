@@ -10,7 +10,7 @@ import { normalizeUrl, useWeb } from '../lib/web';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import type { PdfDoc, PdfExcerpt, Subject, Summary, Topic, VideoLesson } from '../lib/types';
 import { fmtSeconds, parseYoutubePlaylistId, parseYoutubeVideoId, pct } from '../lib/util';
-import { Check, Empty, Mark, Modal, inkVar, useMenu } from '../components/ui';
+import { Check, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { useDelayedUnmount } from '../lib/motion';
 import { ask } from '../lib/confirm';
 import Questions from './Questions';
@@ -1417,11 +1417,13 @@ function QuickExcerptModal({
     >
       <div>
         <label className="label" htmlFor="ex-pdf">Arquivo PDF</label>
-        <select id="ex-pdf" className="field" value={pdfId} onChange={(e) => setPdfId(e.target.value)}>
-          {pdfs.map((p) => (
-            <option key={p.id} value={p.id}>{p.name}</option>
-          ))}
-        </select>
+        <Select
+          id="ex-pdf"
+          value={pdfId}
+          onChange={setPdfId}
+          ariaLabel="Arquivo PDF"
+          options={pdfs.map((p) => ({ value: p.id, label: p.name }))}
+        />
       </div>
       <div className="sess-form-grid">
         <div>

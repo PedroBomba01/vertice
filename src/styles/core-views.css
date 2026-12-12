@@ -255,7 +255,7 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .tp-add-top > input::placeholder { color: var(--text-3); }
 .tp-add-btn { height: 32px; padding: 0 11px; font-size: 12.5px; }
 .tp-add-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.tp-subj-select { height: 30px; width: auto; flex: 1; min-width: 110px; font-size: 12.5px; padding: 0 26px 0 9px; }
+.tp-subj-select { height: 30px; width: auto; flex: 1; min-width: 110px; font-size: 12.5px; padding: 0 9px; }
 
 .tp-bar {
   display: flex; align-items: center; justify-content: space-between;
@@ -336,7 +336,7 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .timer-wrap { padding-top: 8px; }
 .timer-top { display: flex; align-items: center; gap: 14px; margin-bottom: 48px; flex-wrap: wrap; }
 .studying { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 13.5px; }
-.studying select { width: auto; min-width: 200px; }
+.studying .ui-select-trigger { width: auto; min-width: 210px; }
 .timer-auto-note { font-size: 12.5px; color: var(--text-3); }
 .clock { font-size: clamp(112px, 14vw, 184px); font-weight: 200; letter-spacing: -0.06em; line-height: 0.88; font-variant-numeric: tabular-nums; margin-left: -0.05em; color: var(--white); transition: color 0.3s; white-space: nowrap; }
 .clock.long { font-size: clamp(78px, 9.5vw, 128px); letter-spacing: -0.05em; }

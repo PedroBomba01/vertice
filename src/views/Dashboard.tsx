@@ -6,6 +6,7 @@ import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct,
 import { buildReviewQueue } from '../lib/fsrs';
 import { AppIcon, Check, Collapse, Mark, inkVar } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
+import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
 const NO_SUBJECT_ID = '_';
 const RANGE_STORAGE_KEY = 'vertice-dash-range-v1';
@@ -57,9 +58,8 @@ export default function Dashboard() {
   useEffect(() => {
     if (!isInspectingDay && !filterSubject) return;
     const onKey = (e: KeyboardEvent) => {
-      if (sessionModal || document.querySelector('.overlay')) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable)) return;
+      if (sessionModal || e.defaultPrevented) return;
+      if (shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) return;
       if (e.key === 'Escape') {
         setSelectedDay(null);
         setFilterSubject(null);

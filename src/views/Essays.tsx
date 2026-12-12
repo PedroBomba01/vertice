@@ -9,7 +9,7 @@ import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
 import { dayKey, parseJsonFromAiResponse, pct, shortDate, uid } from '../lib/util';
 import type { Essay, EssayBanca, EssayCriterion, EssayReview, EssayThemeItem } from '../lib/types';
-import { Empty, Modal } from '../components/ui';
+import { Empty, Modal, Select } from '../components/ui';
 
 /* ================= bancas e rubricas ================= */
 
@@ -708,25 +708,25 @@ export default function Essays() {
                 />
               </div>
               <div className="essay-filter-row">
-                <select
-                  className="field"
+                <Select
                   value={filterBanca}
-                  onChange={(e) => setFilterBanca(e.target.value)}
-                  aria-label="Filtrar por banca"
-                >
-                  <option value="all">Todas as bancas</option>
-                  {BANCAS.map((b) => <option key={b.id} value={b.id}>{b.shortName}</option>)}
-                </select>
-                <select
-                  className="field"
+                  onChange={setFilterBanca}
+                  ariaLabel="Filtrar por banca"
+                  options={[
+                    { value: 'all', label: 'Todas as bancas' },
+                    ...BANCAS.map((b) => ({ value: b.id, label: b.shortName })),
+                  ]}
+                />
+                <Select
                   value={filterStatus}
-                  onChange={(e) => setFilterStatus(e.target.value as any)}
-                  aria-label="Filtrar por status"
-                >
-                  <option value="all">Todas</option>
-                  <option value="reviewed">Corrigidas</option>
-                  <option value="draft">Rascunhos</option>
-                </select>
+                  onChange={(val) => setFilterStatus(val as any)}
+                  ariaLabel="Filtrar por status"
+                  options={[
+                    { value: 'all', label: 'Todas' },
+                    { value: 'reviewed', label: 'Corrigidas' },
+                    { value: 'draft', label: 'Rascunhos' },
+                  ]}
+                />
               </div>
             </div>
 
@@ -890,14 +890,13 @@ function EssayEditorAndReview({
       <div className="essay-detail-head">
         <div className="essay-head-main">
           <div className="essay-head-kicker">
-            <select
-              className="field sm-select"
+            <Select
+              className="sm-select"
               value={essay.banca}
-              onChange={(e) => handleBancaChange(e.target.value as EssayBanca)}
-              aria-label="Banca examinadora"
-            >
-              {BANCAS.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-            </select>
+              onChange={(val) => handleBancaChange(val as EssayBanca)}
+              ariaLabel="Banca examinadora"
+              options={BANCAS.map((b) => ({ value: b.id, label: b.name }))}
+            />
             <span>·</span>
             <label className="inline-num-field">
               Nota máx.
@@ -919,7 +918,10 @@ function EssayEditorAndReview({
                 min={5}
                 max={60}
                 value={essay.minLines}
-                onChange={(e) => onUpdate({ minLines: Math.max(1, Number(e.target.value) || 20) })}
+                onChange={(e) => {
+                  const nextMin = Math.max(1, Math.min(90, Number(e.target.value) || 20));
+                  onUpdate(nextMin > essay.maxLines ? { minLines: nextMin, maxLines: nextMin } : { minLines: nextMin });
+                }}
               />
               <span>a</span>
               <input
@@ -928,7 +930,10 @@ function EssayEditorAndReview({
                 min={10}
                 max={90}
                 value={essay.maxLines}
-                onChange={(e) => onUpdate({ maxLines: Math.max(essay.minLines, Number(e.target.value) || 30) })}
+                onChange={(e) => {
+                  const nextMax = Math.min(90, Math.max(essay.minLines, Number(e.target.value) || 30));
+                  onUpdate({ maxLines: nextMax });
+                }}
               />
             </label>
             <span>·</span>
@@ -1019,7 +1024,7 @@ function EssayEditorAndReview({
 
           <div className="essay-lined-sheet">
             <div className="essay-line-numbers num" aria-hidden="true">
-              {lineNumberArray.slice(0, 35).map((n) => (
+              {lineNumberArray.map((n) => (
                 <span
                   key={n}
                   className={
@@ -1038,6 +1043,7 @@ function EssayEditorAndReview({
             </div>
             <textarea
               className="essay-textarea"
+              style={{ minHeight: Math.max(540, lineNumberArray.length * 28 + 28) }}
               value={essay.content}
               onChange={(e) => handleContentChange(e.target.value)}
               placeholder={`Escreva ou cole sua redação aqui (${essay.minLines} a ${essay.maxLines} linhas)…\n\nDica: Separe os parágrafos com uma quebra de linha. O Vértice calcula automaticamente a estimativa de linhas manuscritas, palavras, parágrafos e conectivos empregados.`}
@@ -1711,15 +1717,21 @@ function ThemeBankModal({
           <div className="grid-2">
             <div>
               <label className="label">Banca examinadora</label>
-              <select className="field" value={genBanca} onChange={(e) => setGenBanca(e.target.value as EssayBanca)}>
-                {BANCAS.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <Select
+                value={genBanca}
+                onChange={(val) => setGenBanca(val as EssayBanca)}
+                ariaLabel="Banca examinadora"
+                options={BANCAS.map((b) => ({ value: b.id, label: b.name }))}
+              />
             </div>
             <div>
               <label className="label">Eixo temático</label>
-              <select className="field" value={genAxis} onChange={(e) => setGenAxis(e.target.value)}>
-                {AXES.map((a) => <option key={a} value={a}>{a}</option>)}
-              </select>
+              <Select
+                value={genAxis}
+                onChange={setGenAxis}
+                ariaLabel="Eixo temático"
+                options={AXES.map((a) => ({ value: a, label: a }))}
+              />
             </div>
           </div>
           <div>
@@ -1795,15 +1807,21 @@ function ThemeBankModal({
           <div className="grid-2">
             <div>
               <label className="label">Banca</label>
-              <select className="field" value={manBanca} onChange={(e) => setManBanca(e.target.value as EssayBanca)}>
-                {BANCAS.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-              </select>
+              <Select
+                value={manBanca}
+                onChange={(val) => setManBanca(val as EssayBanca)}
+                ariaLabel="Banca"
+                options={BANCAS.map((b) => ({ value: b.id, label: b.name }))}
+              />
             </div>
             <div>
               <label className="label">Eixo temático</label>
-              <select className="field" value={manAxis} onChange={(e) => setManAxis(e.target.value)}>
-                {AXES.map((a) => <option key={a} value={a}>{a}</option>)}
-              </select>
+              <Select
+                value={manAxis}
+                onChange={setManAxis}
+                ariaLabel="Eixo temático"
+                options={AXES.map((a) => ({ value: a, label: a }))}
+              />
             </div>
           </div>
           <div>

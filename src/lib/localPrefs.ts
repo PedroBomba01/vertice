@@ -8,15 +8,21 @@ export const BACKUP_PREF_KEYS = [
   'vertice-news-seen',
   'vertice-news-baseline',
   'vertice-tasks-pad-v1',
-  'vertice-ai-widget-size-v1',
-  'vertice-fc-widget-rect-v1',
+  'vertice-web-ai-size-v1',
+  'vertice-fc-drawer-width-v1',
   'vertice-web-side-v2',
   'vertice-web-pdf-ratio',
   'vertice-pdf-zoom',
+  'vertice-pdf-night',
   'vertice-summary-font',
   'vertice-dash-range-v1',
   'vertice-video-rate',
 ] as const;
+
+const LEGACY_RESTORE_PREF_KEYS = new Set<string>([
+  'vertice-ai-widget-size-v1',
+  'vertice-fc-widget-rect-v1',
+]);
 
 export function snapshotLocalPrefs(): Record<string, string> {
   const out: Record<string, string> = {};
@@ -35,7 +41,7 @@ export function restoreLocalPrefs(prefs: Record<string, unknown> | null | undefi
   const allowed = new Set<string>(BACKUP_PREF_KEYS);
   try {
     for (const [k, v] of Object.entries(prefs)) {
-      if (!allowed.has(k) || typeof v !== 'string') continue;
+      if ((!allowed.has(k) && !LEGACY_RESTORE_PREF_KEYS.has(k)) || typeof v !== 'string') continue;
       localStorage.setItem(k, v);
       restored = true;
     }

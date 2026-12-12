@@ -12,16 +12,18 @@ import { useWeb } from './lib/web';
 import { ANKI_SUBJECT_ID, timerTotalElapsed, useStore } from './lib/store';
 import { bridge } from './lib/bridge';
 import { getVisibleStations } from './lib/audio';
-import { fmtStopwatch } from './lib/util';
+import { fmtStopwatch, inkHex } from './lib/util';
 import { buildReviewQueue } from './lib/fsrs';
+import { detectSubjectFromWebSignals } from './lib/studyDetect';
 import type { View } from './lib/types';
-import { Logo, Modal, Range } from './components/ui';
+import { Logo, Modal, Range, Select } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
 import CommandPalette from './components/CommandPalette';
 import { FlashcardDraftHost } from './components/FlashcardModal';
 import { NativeContextMenuHost } from './components/NativeContextMenuHost';
 import { SnipOverlayHost } from './components/SnipOverlay';
+import { shouldBlockFocusSpace } from './lib/uiGuards';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -57,8 +59,6 @@ export default function App() {
   const courseTab = useStore((s) => s.courseTab);
   const pdfOpen = useStore((s) => s.pdfOpen);
   const summaryOpen = useStore((s) => s.summaryOpen);
-  const webPdfId = useStore((s) => s.webPdfId);
-  const webSummaryId = useStore((s) => s.webSummaryId);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const timer = useStore((s) => s.timer);
   const now = useStore((s) => s.now);
@@ -113,24 +113,13 @@ export default function App() {
     } else if (view === 'pdf') {
       if (summaryOpen) {
         const sum = summaries.find((s) => s.id === summaryOpen);
-        detected = sum?.subjectId;
+        detected = sum?.subjectId || (sum?.title ? detectSubjectFromWebSignals({ title: sum.title }, subjects) : undefined);
       } else if (pdfOpen) {
         const doc = pdfs.find((p) => p.id === pdfOpen);
         if (doc) {
           const page = doc.lastPage || 1;
           const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
-          detected = excerpt?.subjectId || doc.subjectId;
-        }
-      }
-    } else if (view === 'web') {
-      if (webSummaryId) {
-        detected = summaries.find((s) => s.id === webSummaryId)?.subjectId;
-      } else if (webPdfId) {
-        const doc = pdfs.find((p) => p.id === webPdfId);
-        if (doc) {
-          const page = doc.lastPage || 1;
-          const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
-          detected = excerpt?.subjectId || doc.subjectId;
+          detected = excerpt?.subjectId || doc.subjectId || detectSubjectFromWebSignals({ title: doc.name }, subjects);
         }
       }
     } else if (view === 'redacoes') {
@@ -144,7 +133,7 @@ export default function App() {
     if (detected) {
       useStore.getState().reportStudySubject(detected);
     }
-  }, [loaded, view, subjectId, topicId, courseTab, pdfOpen, summaryOpen, webPdfId, webSummaryId, pdfs, summaries, subjects]);
+  }, [loaded, view, subjectId, topicId, courseTab, pdfOpen, summaryOpen, pdfs, summaries, subjects]);
 
   useEffect(() => {
     const elapsed = timerTotalElapsed(timer, now);
@@ -190,13 +179,12 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         useStore.getState().toggleCommand();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-6,]$/.test(e.key)) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-7,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
         const v = e.key === ',' ? 'ajustes' : NAV.find((n) => n.key === e.key)?.id;
@@ -212,7 +200,8 @@ export default function App() {
           st.go(v);
         }
       }
-      if (!typing && e.code === 'Space' && useStore.getState().view === 'foco' && !document.querySelector('.overlay')) {
+      const allowPlayBtn = Boolean(target?.closest?.('[data-focus-play]'));
+      if (e.code === 'Space' && useStore.getState().view === 'foco' && !shouldBlockFocusSpace(target, allowPlayBtn)) {
         e.preventDefault();
         target?.blur?.(); // evita que o Espaço também "clique" no botão focado
         const s = useStore.getState();
@@ -507,18 +496,17 @@ function Sidebar() {
               {timer.running ? <Pause /> : <Play />}
             </button>
           </span>
-          <select
-            className="field mini-subj"
+          <Select
+            className="mini-subj"
             value={timer.subjectId || ''}
-            onChange={(e) => setTimerSubject(e.target.value || undefined)}
-            aria-label="Matéria estudada"
+            onChange={(val) => setTimerSubject(val || undefined)}
+            ariaLabel="Matéria estudada"
             title="Reconhecida automaticamente ao estudar (clique para ajustar manualmente)"
-          >
-            <option value="">Sem matéria</option>
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </select>
+            options={[
+              { value: '', label: 'Sem matéria' },
+              ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+            ]}
+          />
         </div>
       </div>
     </aside>

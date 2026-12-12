@@ -1,14 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowUpDown,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Crop,
   Download,
-  GripHorizontal,
   ImagePlus,
   Layers,
   List,
@@ -16,16 +23,21 @@ import {
   Maximize2,
   Minimize2,
   Quote,
-  Sparkles,
-  Subscript,
-  Superscript,
+  Sigma,
   Table2,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { useStore } from '../lib/store';
-import { bridge, type AiGeneratedFlashcard } from '../lib/bridge';
+import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
+import {
+  buildAutoContextTag,
+  detectStudyContextFromWebSignals,
+  getWebStudyContext,
+  hasMatchingAutoTag,
+  normDetect,
+  syncTagTextWithStudyTarget,
+} from '../lib/studyDetect';
 import { useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
 import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
@@ -42,7 +54,6 @@ import {
   renderFlashcardHtml,
   resolveFlashcardSettings,
   sanitizeFlashcardHtml,
-  stripHtmlToText,
 } from '../lib/fsrs';
 import { FlashcardImageResizer } from './FlashcardImageResizer';
 import { ask } from '../lib/confirm';
@@ -56,23 +67,59 @@ import {
   type ParsedAnkiImport,
 } from '../lib/ankiTransfer';
 import { isZipBuffer, parseApkgFile } from '../lib/apkg';
-import { Check as CheckBox, Collapse, Modal } from './ui';
+import { inkHex } from '../lib/util';
+import { hasOpenBlockingOverlay, hasOpenBlockingPopup } from '../lib/uiGuards';
+import { Check as CheckBox, Modal, Select } from './ui';
 
 // =============================================================================
-// Editor Rico contentEditable com formatação semântica (Ctrl+B/I/U + Cloze)
+// Editor Rico contentEditable controlado pela barra geral (Ctrl+B/I/U, Cloze, LaTeX)
 // =============================================================================
 
-function RichTextField({
-  label,
-  value,
-  onChange,
-  placeholder,
-  allowCloze = false,
-  compact = false,
-  autoFocus = false,
-  onCtrlEnter,
-  onRequestSnip,
-}: {
+type EditorFieldKey = 'front' | 'back' | 'extra';
+
+interface RichFmtState {
+  ul: boolean;
+  ol: boolean;
+  quote: boolean;
+  table: boolean;
+  tableHasHeader: boolean;
+}
+
+const EMPTY_FMT_STATE: RichFmtState = {
+  ul: false,
+  ol: false,
+  quote: false,
+  table: false,
+  tableHasHeader: false,
+};
+
+interface LatexInspectResult {
+  tex: string;
+  mode: 'inline' | 'block';
+  isEdit: boolean;
+  range: Range | null;
+}
+
+interface RichFieldHandle {
+  focus: () => void;
+  applyCmd: (cmd: 'insertUnorderedList' | 'insertOrderedList') => void;
+  toggleBlockquote: () => void;
+  wrapCloze: (sameIndex?: boolean) => void;
+  captureRange: () => Range | null;
+  inspectLatexContext: () => LatexInspectResult;
+  insertLatex: (tex: string, mode: 'inline' | 'block', replaceRange?: Range | null) => void;
+  insertTable: (rows: number, cols: number, withHeader: boolean, savedRange?: Range | null) => void;
+  addTableRow: (where?: 'above' | 'below') => void;
+  removeTableRow: () => void;
+  addTableCol: () => void;
+  removeTableCol: () => void;
+  toggleTableHeader: () => void;
+  removeTable: () => void;
+  triggerImagePicker: () => void;
+  getFmtState: () => RichFmtState;
+}
+
+interface RichTextFieldProps {
   label: string;
   value: string;
   onChange: (html: string) => void;
@@ -81,29 +128,31 @@ function RichTextField({
   compact?: boolean;
   autoFocus?: boolean;
   onCtrlEnter?: () => void;
-  onRequestSnip?: () => void;
-}) {
+  onRequestLatex?: () => void;
+  onFocusField?: () => void;
+  onFmtChange?: (fmt: RichFmtState) => void;
+}
+
+const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function RichTextField(
+  {
+    label,
+    value,
+    onChange,
+    placeholder,
+    allowCloze = false,
+    compact = false,
+    autoFocus = false,
+    onCtrlEnter,
+    onRequestLatex,
+    onFocusField,
+    onFmtChange,
+  },
+  forwardedRef,
+) {
   const ref = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const tableBtnRef = useRef<HTMLButtonElement>(null);
-  const tablePopRef = useRef<HTMLDivElement>(null);
-  const savedRangeRef = useRef<Range | null>(null);
   const lastHtmlRef = useRef<string>(value);
-  const [tablePicker, setTablePicker] = useState<{ left: number; top: number } | null>(null);
-  const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({ rows: 2, cols: 2 });
-  const [tableWithHeader, setTableWithHeader] = useState(true);
-  const [fmtActive, setFmtActive] = useState({
-    bold: false,
-    italic: false,
-    underline: false,
-    ul: false,
-    ol: false,
-    quote: false,
-    sup: false,
-    sub: false,
-    table: false,
-    tableHasHeader: false,
-  });
+  const lastFmtRef = useRef<RichFmtState>(EMPTY_FMT_STATE);
 
   const getActiveTableCell = () => {
     const el = ref.current;
@@ -142,27 +191,9 @@ function RichTextField({
     sel.addRange(range);
   };
 
-  const refreshFmtState = () => {
+  const computeFmtState = (): RichFmtState => {
     const el = ref.current;
-    if (!el || document.activeElement !== el) {
-      setFmtActive((cur) =>
-        cur.bold || cur.italic || cur.underline || cur.ul || cur.ol || cur.quote || cur.sup || cur.sub || cur.table
-          ? {
-              bold: false,
-              italic: false,
-              underline: false,
-              ul: false,
-              ol: false,
-              quote: false,
-              sup: false,
-              sub: false,
-              table: false,
-              tableHasHeader: false,
-            }
-          : cur,
-      );
-      return;
-    }
+    if (!el || document.activeElement !== el) return EMPTY_FMT_STATE;
     const sel = window.getSelection();
     const anchorEl =
       sel && sel.rangeCount > 0
@@ -170,32 +201,30 @@ function RichTextField({
         : null;
     const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
     const activeTable = getActiveTableCell();
-    const next = {
-      bold: document.queryCommandState('bold'),
-      italic: document.queryCommandState('italic'),
-      underline: document.queryCommandState('underline'),
+    return {
       ul: document.queryCommandState('insertUnorderedList'),
       ol: document.queryCommandState('insertOrderedList'),
       quote: inQuote,
-      sup: document.queryCommandState('superscript'),
-      sub: document.queryCommandState('subscript'),
       table: Boolean(activeTable),
       tableHasHeader: activeTable ? tableHasHeaderRow(activeTable.table) : false,
     };
-    setFmtActive((cur) =>
-      cur.bold === next.bold &&
-      cur.italic === next.italic &&
-      cur.underline === next.underline &&
-      cur.ul === next.ul &&
-      cur.ol === next.ol &&
-      cur.quote === next.quote &&
-      cur.sup === next.sup &&
-      cur.sub === next.sub &&
-      cur.table === next.table &&
-      cur.tableHasHeader === next.tableHasHeader
-        ? cur
-        : next,
-    );
+  };
+
+  const refreshFmtState = () => {
+    const el = ref.current;
+    if (!el || document.activeElement !== el) return;
+    const next = computeFmtState();
+    const cur = lastFmtRef.current;
+    if (
+      cur.ul !== next.ul ||
+      cur.ol !== next.ol ||
+      cur.quote !== next.quote ||
+      cur.table !== next.table ||
+      cur.tableHasHeader !== next.tableHasHeader
+    ) {
+      lastFmtRef.current = next;
+      onFmtChange?.(next);
+    }
   };
 
   useEffect(() => {
@@ -204,30 +233,6 @@ function RichTextField({
     return () => document.removeEventListener('selectionchange', onSelChange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  // Fecha o seletor de grade de tabela ao clicar fora ou apertar Esc
-  useEffect(() => {
-    if (!tablePicker) return;
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (tablePopRef.current?.contains(target) || tableBtnRef.current?.contains(target)) return;
-      setTablePicker(null);
-    };
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setTablePicker(null);
-      }
-    };
-    window.addEventListener('mousedown', onDown, true);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('mousedown', onDown, true);
-      window.removeEventListener('keydown', onKey, true);
-    };
-  }, [tablePicker]);
 
   useEffect(() => {
     const el = ref.current;
@@ -273,6 +278,7 @@ function RichTextField({
       el.innerHTML = `${el.innerHTML}${el.innerHTML ? '<br>' : ''}${html}`;
     }
     sync();
+    refreshFmtState();
   };
 
   const applyCmd = (
@@ -282,8 +288,6 @@ function RichTextField({
       | 'underline'
       | 'insertUnorderedList'
       | 'insertOrderedList'
-      | 'superscript'
-      | 'subscript'
       | 'indent'
       | 'outdent',
   ) => {
@@ -322,8 +326,7 @@ function RichTextField({
     const existing = extractClozeIndices(el.innerHTML);
     const nextIdx = sameIndex && existing.length ? existing[existing.length - 1] : (existing.length ? Math.max(...existing) + 1 : 1);
 
-    // Usa cloneContents() (sem mutar o DOM fora do histórico nativo) para que
-    // document.execCommand('insertHTML') substitua a seleção em 1 única ação desfazível via Ctrl+Z
+    // Usa cloneContents() para que document.execCommand('insertHTML') seja 1 única ação desfazível via Ctrl+Z
     const frag = range.cloneContents();
     const tmp = document.createElement('div');
     tmp.appendChild(frag);
@@ -339,35 +342,91 @@ function RichTextField({
     refreshFmtState();
   };
 
-  const toggleTablePicker = () => {
-    if (tablePicker) {
-      setTablePicker(null);
-      return;
-    }
+  const captureRange = (): Range | null => {
     const el = ref.current;
     const sel = window.getSelection();
     if (el && sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
-      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
-    } else {
-      savedRangeRef.current = null;
+      return sel.getRangeAt(0).cloneRange();
     }
-    const btn = tableBtnRef.current;
-    if (!btn) return;
-    const rect = btn.getBoundingClientRect();
-    const popW = 196;
-    const popH = 224;
-    const pad = 10;
-    const left = Math.max(pad, Math.min(window.innerWidth - popW - pad, rect.right - popW));
-    const below = rect.bottom + 6;
-    const top = below + popH <= window.innerHeight - pad ? below : Math.max(pad, rect.top - popH - 6);
-    setTableHover({ rows: 2, cols: 2 });
-    setTablePicker({ left, top });
+    return null;
   };
 
-  const insertTable = (rows: number, cols: number, withHeader: boolean) => {
+  const inspectLatexContext = (): LatexInspectResult => {
+    const el = ref.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
+      return { tex: '', mode: 'inline', isEdit: false, range: null };
+    }
+    const range = sel.getRangeAt(0);
+    if (!range.collapsed) {
+      const selected = range.toString().trim();
+      const inlineMatch = /^\\\(([\s\S]*)\\\)$/.exec(selected);
+      if (inlineMatch) {
+        return { tex: inlineMatch[1].trim(), mode: 'inline', isEdit: true, range: range.cloneRange() };
+      }
+      const blockMatch = /^\\\[([\s\S]*)\\\]$/.exec(selected);
+      if (blockMatch) {
+        return { tex: blockMatch[1].trim(), mode: 'block', isEdit: true, range: range.cloneRange() };
+      }
+      return { tex: selected, mode: 'inline', isEdit: false, range: range.cloneRange() };
+    }
+
+    if (range.startContainer.nodeType === 3) {
+      const textNode = range.startContainer as Text;
+      const text = textNode.nodeValue || '';
+      const offset = range.startOffset;
+      const inlineStart = text.lastIndexOf('\\(', offset);
+      const blockStart = text.lastIndexOf('\\[', offset);
+      const start = Math.max(inlineStart, blockStart);
+      if (start !== -1) {
+        const mode: 'inline' | 'block' = start === blockStart ? 'block' : 'inline';
+        const closeDelim = mode === 'block' ? '\\]' : '\\)';
+        const afterOpen = start + 2;
+        const closeBeforeCaret = text.indexOf(closeDelim, afterOpen);
+        if (closeBeforeCaret !== -1 && closeBeforeCaret + 2 >= offset) {
+          const formulaRange = document.createRange();
+          formulaRange.setStart(textNode, start);
+          formulaRange.setEnd(textNode, closeBeforeCaret + 2);
+          return {
+            tex: text.slice(afterOpen, closeBeforeCaret).trim(),
+            mode,
+            isEdit: true,
+            range: formulaRange,
+          };
+        }
+      }
+    }
+
+    return { tex: '', mode: 'inline', isEdit: false, range: range.cloneRange() };
+  };
+
+  const insertLatex = (tex: string, mode: 'inline' | 'block', replaceRange?: Range | null) => {
+    const el = ref.current;
+    const clean = tex.trim();
+    if (!el || !clean) return;
+    const wrapped = mode === 'block' ? `\\[${clean}\\]` : `\\(${clean}\\)`;
+    el.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      if (replaceRange && el.contains(replaceRange.commonAncestorContainer)) {
+        sel.removeAllRanges();
+        sel.addRange(replaceRange);
+      } else if (!el.contains(sel.anchorNode)) {
+        const endRange = document.createRange();
+        endRange.selectNodeContents(el);
+        endRange.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(endRange);
+      }
+    }
+    document.execCommand('insertText', false, wrapped);
+    sync();
+    refreshFmtState();
+  };
+
+  const insertTable = (rows: number, cols: number, withHeader: boolean, savedRange?: Range | null) => {
     const el = ref.current;
     if (!el) return;
-    setTablePicker(null);
 
     const table = document.createElement('table');
     if (withHeader) {
@@ -398,15 +457,13 @@ function RichTextField({
     }
 
     el.focus();
-    const saved = savedRangeRef.current;
-    savedRangeRef.current = null;
 
     let insertedAfterTable: HTMLTableElement | null = null;
-    if (saved && el.contains(saved.commonAncestorContainer)) {
+    if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
       const ancEl =
-        saved.commonAncestorContainer.nodeType === 1
-          ? (saved.commonAncestorContainer as HTMLElement)
-          : saved.commonAncestorContainer.parentElement;
+        savedRange.commonAncestorContainer.nodeType === 1
+          ? (savedRange.commonAncestorContainer as HTMLElement)
+          : savedRange.commonAncestorContainer.parentElement;
       const existingTable = ancEl?.closest('table') as HTMLTableElement | null;
       if (existingTable && el.contains(existingTable)) {
         insertedAfterTable = existingTable;
@@ -415,14 +472,14 @@ function RichTextField({
 
     if (insertedAfterTable) {
       insertedAfterTable.after(table);
-    } else if (saved && el.contains(saved.commonAncestorContainer)) {
-      saved.deleteContents();
-      saved.insertNode(table);
+    } else if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
+      savedRange.deleteContents();
+      savedRange.insertNode(table);
     } else {
       el.appendChild(table);
     }
 
-    // Garante um parágrafo logo após a tabela para o usuário conseguir continuar digitando abaixo dela
+    // Garante um parágrafo logo após a tabela para continuar digitando abaixo dela
     if (!table.nextSibling) {
       const spacer = document.createElement('div');
       spacer.innerHTML = '<br>';
@@ -465,6 +522,31 @@ function RichTextField({
 
     const targetCol = focusFirstCol ? 0 : Math.min(colIndex, newRow.cells.length - 1);
     focusCell(newRow.cells[targetCol]);
+    sync();
+    refreshFmtState();
+  };
+
+  const removeTable = () => {
+    const el = ref.current;
+    const info = getActiveTableCell();
+    if (!el || !info) return;
+    const { table } = info;
+    const nextFocus = table.nextSibling || table.previousSibling;
+    table.remove();
+    el.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      if (nextFocus && el.contains(nextFocus)) {
+        range.selectNodeContents(nextFocus);
+        range.collapse(true);
+      } else {
+        range.selectNodeContents(el);
+        range.collapse(false);
+      }
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
     sync();
     refreshFmtState();
   };
@@ -583,30 +665,24 @@ function RichTextField({
     refreshFmtState();
   };
 
-  const removeTable = () => {
-    const el = ref.current;
-    const info = getActiveTableCell();
-    if (!el || !info) return;
-    const { table } = info;
-    const nextFocus = table.nextSibling || table.previousSibling;
-    table.remove();
-    el.focus();
-    const sel = window.getSelection();
-    if (sel) {
-      const range = document.createRange();
-      if (nextFocus && el.contains(nextFocus)) {
-        range.selectNodeContents(nextFocus);
-        range.collapse(true);
-      } else {
-        range.selectNodeContents(el);
-        range.collapse(false);
-      }
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-    sync();
-    refreshFmtState();
-  };
+  useImperativeHandle(forwardedRef, () => ({
+    focus: () => ref.current?.focus(),
+    applyCmd: (cmd) => applyCmd(cmd),
+    toggleBlockquote,
+    wrapCloze,
+    captureRange,
+    inspectLatexContext,
+    insertLatex,
+    insertTable,
+    addTableRow: (where = 'below') => addTableRow(where),
+    removeTableRow,
+    addTableCol,
+    removeTableCol,
+    toggleTableHeader,
+    removeTable,
+    triggerImagePicker: () => fileInputRef.current?.click(),
+    getFmtState: computeFmtState,
+  }));
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const mod = e.ctrlKey || e.metaKey;
@@ -660,6 +736,11 @@ function RichTextField({
         applyCmd('underline');
         return;
       }
+      if (k === 'm') {
+        e.preventDefault();
+        onRequestLatex?.();
+        return;
+      }
     }
     if (mod && e.shiftKey && !e.altKey) {
       if (e.key === '7' || e.code === 'Digit7') {
@@ -683,267 +764,20 @@ function RichTextField({
     <div className="fc-field-wrap">
       <div className="fc-field-head">
         <label>{label}</label>
-        <div className="fc-fmt-bar" role="toolbar" aria-label={`Formatação de ${label}`}>
-          <button
-            type="button"
-            className={`fc-fmt-btn bold${fmtActive.bold ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('bold'); }}
-            title="Negrito (Ctrl+B)"
-            aria-label="Negrito"
-            aria-pressed={fmtActive.bold}
-          >
-            B
-          </button>
-          <button
-            type="button"
-            className={`fc-fmt-btn italic${fmtActive.italic ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('italic'); }}
-            title="Itálico (Ctrl+I)"
-            aria-label="Itálico"
-            aria-pressed={fmtActive.italic}
-          >
-            I
-          </button>
-          <button
-            type="button"
-            className={`fc-fmt-btn underline${fmtActive.underline ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('underline'); }}
-            title="Sublinhado (Ctrl+U)"
-            aria-label="Sublinhado"
-            aria-pressed={fmtActive.underline}
-          >
-            U
-          </button>
-
-          <span className="fc-fmt-sep" aria-hidden="true" />
-
-          <button
-            type="button"
-            className={`fc-fmt-btn${fmtActive.ul ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('insertUnorderedList'); }}
-            title="Lista com marcadores (Ctrl+Shift+8)"
-            aria-label="Lista com marcadores"
-            aria-pressed={fmtActive.ul}
-          >
-            <List size={13} />
-          </button>
-          <button
-            type="button"
-            className={`fc-fmt-btn${fmtActive.ol ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('insertOrderedList'); }}
-            title="Lista ordenada / numerada (Ctrl+Shift+7)"
-            aria-label="Lista ordenada"
-            aria-pressed={fmtActive.ol}
-          >
-            <ListOrdered size={13} />
-          </button>
-          <button
-            type="button"
-            className={`fc-fmt-btn${fmtActive.quote ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); toggleBlockquote(); }}
-            title="Citação ou destaque"
-            aria-label="Citação"
-            aria-pressed={fmtActive.quote}
-          >
-            <Quote size={12} />
-          </button>
-          <button
-            type="button"
-            className={`fc-fmt-btn${fmtActive.sup ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('superscript'); }}
-            title="Sobrescrito (ex.: m², 10³)"
-            aria-label="Sobrescrito"
-            aria-pressed={fmtActive.sup}
-          >
-            <Superscript size={13} />
-          </button>
-          <button
-            type="button"
-            className={`fc-fmt-btn${fmtActive.sub ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); applyCmd('subscript'); }}
-            title="Subscrito (ex.: H₂O)"
-            aria-label="Subscrito"
-            aria-pressed={fmtActive.sub}
-          >
-            <Subscript size={13} />
-          </button>
-          <button
-            ref={tableBtnRef}
-            type="button"
-            className={`fc-fmt-btn${fmtActive.table || tablePicker ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); toggleTablePicker(); }}
-            title="Inserir tabela"
-            aria-label="Inserir tabela"
-            aria-expanded={Boolean(tablePicker)}
-            aria-haspopup="dialog"
-          >
-            <Table2 size={13} />
-          </button>
-
-          {allowCloze && (
-            <>
-              <span className="fc-fmt-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className="fc-fmt-btn cloze"
-                onMouseDown={(e) => { e.preventDefault(); wrapCloze(e.altKey); }}
-                title="Criar omissão Cloze (Ctrl+Shift+C · Alt para mesmo índice)"
-                aria-label="Criar omissão Cloze"
-              >
-                […]
-              </button>
-            </>
-          )}
-
-          <span className="fc-fmt-sep" aria-hidden="true" />
-
-          {onRequestSnip && (
-            <button
-              type="button"
-              className="fc-fmt-btn"
-              onMouseDown={(e) => { e.preventDefault(); onRequestSnip(); }}
-              title="Tirar print de uma área da tela e inserir neste campo"
-              aria-label="Tirar print da tela"
-            >
-              <Crop size={12} />
-            </button>
-          )}
-          <button
-            type="button"
-            className="fc-fmt-btn"
-            onMouseDown={(e) => { e.preventDefault(); fileInputRef.current?.click(); }}
-            title="Inserir imagem do computador (ou cole com Ctrl+V)"
-            aria-label="Inserir imagem"
-          >
-            <ImagePlus size={12} />
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            style={{ display: 'none' }}
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = '';
-              if (!file) return;
-              const dataUrl = await compressImageBlobToDataUrl(file);
-              if (dataUrl) insertImageDataUrl(dataUrl);
-            }}
-          />
-        </div>
       </div>
-      {fmtActive.table && (
-        <div className="fc-table-bar" role="toolbar" aria-label="Controles da tabela">
-          <span className="fc-table-bar-lbl">Tabela</span>
-          <button
-            type="button"
-            className="fc-table-bar-btn"
-            onMouseDown={(e) => { e.preventDefault(); addTableRow('below'); }}
-            title="Adicionar linha abaixo (ou pressione Tab na última célula)"
-          >
-            + Linha
-          </button>
-          <button
-            type="button"
-            className="fc-table-bar-btn"
-            onMouseDown={(e) => { e.preventDefault(); removeTableRow(); }}
-            title="Remover linha atual"
-          >
-            − Linha
-          </button>
-          <span className="fc-fmt-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="fc-table-bar-btn"
-            onMouseDown={(e) => { e.preventDefault(); addTableCol(); }}
-            title="Adicionar coluna à direita"
-          >
-            + Coluna
-          </button>
-          <button
-            type="button"
-            className="fc-table-bar-btn"
-            onMouseDown={(e) => { e.preventDefault(); removeTableCol(); }}
-            title="Remover coluna atual"
-          >
-            − Coluna
-          </button>
-          <span className="fc-fmt-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className={`fc-table-bar-btn${fmtActive.tableHasHeader ? ' on' : ''}`}
-            onMouseDown={(e) => { e.preventDefault(); toggleTableHeader(); }}
-            title="Ativar ou desativar linha de cabeçalho"
-            aria-pressed={fmtActive.tableHasHeader}
-          >
-            Cabeçalho
-          </button>
-          <button
-            type="button"
-            className="fc-table-bar-btn danger"
-            onMouseDown={(e) => { e.preventDefault(); removeTable(); }}
-            title="Excluir tabela"
-            aria-label="Excluir tabela"
-          >
-            <Trash2 size={12} />
-          </button>
-        </div>
-      )}
-      {tablePicker && typeof document !== 'undefined' && createPortal(
-        <div
-          ref={tablePopRef}
-          className="fc-table-pop"
-          style={{ left: tablePicker.left, top: tablePicker.top }}
-          role="dialog"
-          aria-label="Escolher dimensões da tabela"
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <div className="fc-table-pop-head">
-            <span>Inserir tabela</span>
-            <b className="num">{tableHover.cols} × {tableHover.rows}</b>
-          </div>
-          <div className="fc-table-grid" role="grid" aria-label="Grade de colunas e linhas">
-            {Array.from({ length: 6 }, (_, rIdx) => {
-              const r = rIdx + 1;
-              return Array.from({ length: 6 }, (_, cIdx) => {
-                const c = cIdx + 1;
-                const active = r <= tableHover.rows && c <= tableHover.cols;
-                const isHead = tableWithHeader && r === 1 && active;
-                return (
-                  <button
-                    key={`${r}-${c}`}
-                    type="button"
-                    className={`fc-table-cell${active ? ' on' : ''}${isHead ? ' head' : ''}`}
-                    onMouseEnter={() => setTableHover({ rows: r, cols: c })}
-                    onFocus={() => setTableHover({ rows: r, cols: c })}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      insertTable(r, c, tableWithHeader);
-                    }}
-                    aria-label={`Tabela de ${c} ${c === 1 ? 'coluna' : 'colunas'} por ${r} ${r === 1 ? 'linha' : 'linhas'}`}
-                  />
-                );
-              });
-            })}
-          </div>
-          <label
-            className="fc-table-pop-opt"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              setTableWithHeader((v) => !v);
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={tableWithHeader}
-              onChange={() => {}}
-              tabIndex={-1}
-            />
-            <span>Linha de cabeçalho</span>
-          </label>
-        </div>,
-        document.body,
-      )}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        style={{ display: 'none' }}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          const dataUrl = await compressImageBlobToDataUrl(file);
+          if (dataUrl) insertImageDataUrl(dataUrl);
+        }}
+      />
       <div
         ref={ref}
         contentEditable
@@ -954,10 +788,14 @@ function RichTextField({
           sync();
           refreshFmtState();
         }}
-        onFocus={refreshFmtState}
+        onFocus={() => {
+          onFocusField?.();
+          const next = computeFmtState();
+          lastFmtRef.current = next;
+          onFmtChange?.(next);
+        }}
         onBlur={() => {
           sync();
-          refreshFmtState();
         }}
         onKeyUp={refreshFmtState}
         onMouseUp={refreshFmtState}
@@ -1003,84 +841,162 @@ function RichTextField({
       />
     </div>
   );
-}
+});
 
-// =============================================================================
-// Widget Flutuante de Criação / Edição + Geração assistida por IA
-// (móvel, redimensionável, minimizável e utilizável sobre qualquer aba)
-// =============================================================================
+const LATEX_QUICK_SNIPPETS: { label: string; tex: string; title: string }[] = [
+  { label: 'a/b', tex: '\\frac{}{}', title: 'Fração' },
+  { label: 'xⁿ', tex: '^{}', title: 'Expoente' },
+  { label: 'xₙ', tex: '_{}', title: 'Índice' },
+  { label: '√x', tex: '\\sqrt{}', title: 'Raiz quadrada' },
+  { label: '∑', tex: '\\sum_{}^{}', title: 'Somatório' },
+  { label: '∫', tex: '\\int_{}^{}', title: 'Integral' },
+  { label: 'Quím', tex: '\\ce{}', title: 'Fórmula química (mhchem)' },
+  { label: '×', tex: '\\times ', title: 'Multiplicação' },
+  { label: '·', tex: '\\cdot ', title: 'Produto' },
+  { label: '≤', tex: '\\leq ', title: 'Menor ou igual' },
+  { label: '≥', tex: '\\geq ', title: 'Maior ou igual' },
+  { label: '≠', tex: '\\neq ', title: 'Diferente' },
+  { label: '→', tex: '\\rightarrow ', title: 'Seta' },
+  { label: 'α', tex: '\\alpha ', title: 'Alfa' },
+  { label: 'Δ', tex: '\\Delta ', title: 'Delta' },
+  { label: 'π', tex: '\\pi ', title: 'Pi' },
+];
 
-type FcResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-
-interface FcWidgetRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-const FC_WIDGET_STORAGE_KEY = 'vertice-fc-widget-rect-v1';
-const FC_MIN_W = 360;
-const FC_MIN_H = 320;
-const FC_DEFAULT_W = 500;
-const FC_DEFAULT_H = 620;
-const FC_PAD = 12;
-const FC_MIN_TOP = 42;
-const FC_COLLAPSED_H = 44;
-
-const FC_CURSOR_BY_DIR: Record<FcResizeDir, string> = {
-  n: 'ns-resize',
-  s: 'ns-resize',
-  e: 'ew-resize',
-  w: 'ew-resize',
-  ne: 'nesw-resize',
-  sw: 'nesw-resize',
-  nw: 'nwse-resize',
-  se: 'nwse-resize',
+const FIELD_LABELS: Record<EditorFieldKey, string> = {
+  front: 'Frente',
+  back: 'Verso',
+  extra: 'Observações',
 };
 
-function clampFcRect(r: FcWidgetRect, collapsed = false): FcWidgetRect {
+// =============================================================================
+// Painel Lateral Direito de Criação / Edição
+// (altura total do app, largura ajustável, animação fluida e uso sobre qualquer aba)
+// =============================================================================
+
+const FC_DRAWER_WIDTH_KEY = 'vertice-fc-drawer-width-v1';
+const FC_MIN_W = 390;
+const FC_DEFAULT_W = 520;
+const FC_MAX_W = 820;
+
+function clampFcDrawerWidth(w: number): number {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const maxW = Math.max(FC_MIN_W, vw - FC_PAD * 2);
-  const maxH = Math.max(FC_MIN_H, vh - FC_MIN_TOP - FC_PAD);
-  const w = Math.max(Math.min(FC_MIN_W, maxW), Math.min(r.w, maxW));
-  const h = Math.max(Math.min(FC_MIN_H, maxH), Math.min(r.h, maxH));
-  const effH = collapsed ? FC_COLLAPSED_H : h;
-  const maxX = Math.max(FC_PAD, vw - w - FC_PAD);
-  const maxY = Math.max(FC_MIN_TOP, vh - effH - FC_PAD);
-  const x = Math.max(FC_PAD, Math.min(r.x, maxX));
-  const y = Math.max(FC_MIN_TOP, Math.min(r.y, maxY));
-  return { x, y, w, h };
+  const maxAllowed = Math.max(FC_MIN_W, Math.min(FC_MAX_W, vw - 100));
+  const minAllowed = Math.min(FC_MIN_W, vw - 24);
+  return Math.round(Math.max(minAllowed, Math.min(w, maxAllowed)));
 }
 
-function loadFcWidgetRect(): FcWidgetRect {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const fallback = { x: vw - FC_DEFAULT_W - 24, y: 56, w: FC_DEFAULT_W, h: FC_DEFAULT_H };
+function loadFcDrawerWidth(): number {
   try {
-    const raw = localStorage.getItem(FC_WIDGET_STORAGE_KEY);
+    const raw = localStorage.getItem(FC_DRAWER_WIDTH_KEY);
     if (raw) {
-      const p = JSON.parse(raw);
-      if (
-        typeof p?.w === 'number' && typeof p?.h === 'number'
-        && Number.isFinite(p.w) && Number.isFinite(p.h)
-      ) {
-        const x = typeof p.x === 'number' && Number.isFinite(p.x) ? p.x : vw - p.w - 24;
-        const y = typeof p.y === 'number' && Number.isFinite(p.y) ? p.y : 56;
-        return clampFcRect({ x, y, w: p.w, h: p.h });
-      }
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 200) return clampFcDrawerWidth(n);
     }
   } catch {}
-  return clampFcRect(fallback);
+  return clampFcDrawerWidth(FC_DEFAULT_W);
 }
 
-function saveFcWidgetRect(r: FcWidgetRect) {
+function saveFcDrawerWidth(w: number) {
   try {
-    localStorage.setItem(
-      FC_WIDGET_STORAGE_KEY,
-      JSON.stringify({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.w), h: Math.round(r.h) }),
-    );
+    localStorage.setItem(FC_DRAWER_WIDTH_KEY, String(Math.round(w)));
   } catch {}
+}
+
+function resolveDefaultStudyTarget(draft: FlashcardDraft): { subjectId: string; topicId: string } {
+  if (draft.editCard) {
+    return {
+      subjectId: draft.editCard.subjectId ?? '',
+      topicId: draft.editCard.topicId ?? '',
+    };
+  }
+  const st = useStore.getState();
+  const subjects = st.data.subjects;
+  const pickValidTopic = (sid: string, tid?: string): string => {
+    if (!sid || !tid) return '';
+    const subj = subjects.find((s) => s.id === sid);
+    return subj?.topics.some((t) => t.id === tid) ? tid : '';
+  };
+
+  let sid = draft.subjectId && subjects.some((s) => s.id === draft.subjectId) ? draft.subjectId : '';
+  let tid = pickValidTopic(sid, draft.topicId);
+  if (sid && tid) return { subjectId: sid, topicId: tid };
+
+  if (!sid) {
+    if (st.view === 'edital' && st.subjectId && subjects.some((s) => s.id === st.subjectId)) {
+      sid = st.subjectId;
+      tid = pickValidTopic(sid, st.topicId ?? undefined);
+    } else if (st.view === 'pdf') {
+      if (st.summaryOpen) {
+        const sum = (st.data.summaries || []).find((s) => s.id === st.summaryOpen);
+        if (sum) {
+          if (sum.subjectId && subjects.some((s) => s.id === sum.subjectId)) {
+            sid = sum.subjectId;
+            tid = pickValidTopic(sid, sum.topicIds?.[0]);
+          } else if (sum.title) {
+            const ctx = detectStudyContextFromWebSignals({ title: sum.title }, subjects);
+            sid = ctx.subjectId || '';
+            tid = pickValidTopic(sid, ctx.topicId);
+          }
+        }
+      } else if (st.pdfOpen) {
+        const doc = (st.data.pdfs || []).find((p) => p.id === st.pdfOpen);
+        if (doc) {
+          const page = doc.lastPage || 1;
+          const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
+          const candSubj = excerpt?.subjectId || doc.subjectId || '';
+          if (candSubj && subjects.some((s) => s.id === candSubj)) {
+            sid = candSubj;
+            tid = pickValidTopic(sid, excerpt?.topicId);
+          } else {
+            const ctx = detectStudyContextFromWebSignals({ title: doc.name }, subjects);
+            sid = ctx.subjectId || '';
+            tid = pickValidTopic(sid, ctx.topicId);
+          }
+        }
+      }
+    } else if (st.view === 'web') {
+      const webCtx = getWebStudyContext();
+      if (webCtx.subjectId && subjects.some((s) => s.id === webCtx.subjectId)) {
+        sid = webCtx.subjectId;
+        tid = pickValidTopic(sid, webCtx.topicId);
+      }
+    } else if (st.view === 'redacoes') {
+      const essaySubj = subjects.find((s) => {
+        const n = normDetect(s.name);
+        return n.includes('redac') || n.includes('discursiv');
+      });
+      if (essaySubj) sid = essaySubj.id;
+    }
+  }
+
+  if ((!sid || !tid) && draft.source) {
+    const srcCtx = detectStudyContextFromWebSignals(
+      { title: draft.source.title, url: draft.source.url },
+      subjects,
+      sid || undefined,
+    );
+    if (!sid && srcCtx.subjectId && subjects.some((s) => s.id === srcCtx.subjectId)) {
+      sid = srcCtx.subjectId;
+    }
+    if (sid && !tid && srcCtx.topicId) {
+      tid = pickValidTopic(sid, srcCtx.topicId);
+    }
+  }
+
+  if (!sid && st.timer.subjectId && st.timer.subjectId !== ANKI_SUBJECT_ID) {
+    if (subjects.some((s) => s.id === st.timer.subjectId)) {
+      sid = st.timer.subjectId;
+    }
+  }
+
+  if (sid && !tid && st.view === 'web') {
+    const webCtx = getWebStudyContext();
+    if (webCtx.subjectId === sid && webCtx.topicId) {
+      tid = pickValidTopic(sid, webCtx.topicId);
+    }
+  }
+
+  return { subjectId: sid, topicId: pickValidTopic(sid, tid) };
 }
 
 export function FlashcardEditorModal({
@@ -1095,9 +1011,10 @@ export function FlashcardEditorModal({
   onClose: () => void;
 }) {
   const subjects = useStore((s) => s.data.subjects);
+  const allFlashcards = useStore((s) => s.data.flashcards);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const fcSettings = resolveFlashcardSettings(useStore((s) => s.data.settings.flashcards));
-  const { addFlashcard, addFlashcardsBatch, updateFlashcard, notify } = useStore.getState();
+  const { addFlashcard, updateFlashcard, notify } = useStore.getState();
 
   const draftId = 'id' in draft ? draft.id : 0;
   const editing = draft.editCard;
@@ -1105,80 +1022,195 @@ export function FlashcardEditorModal({
   const [front, setFront] = useState(editing?.front ?? draft.front ?? '');
   const [back, setBack] = useState(editing?.back ?? draft.back ?? '');
   const [extra, setExtra] = useState(editing?.extra ?? draft.extra ?? '');
-  const [subjectId, setSubjectId] = useState(editing?.subjectId ?? draft.subjectId ?? '');
-  const [topicId, setTopicId] = useState(editing?.topicId ?? draft.topicId ?? '');
-  const [tagsText, setTagsText] = useState((editing?.tags ?? draft.tags ?? []).join(', '));
+  const initialTarget = useMemo(() => resolveDefaultStudyTarget(draft), // eslint-disable-next-line react-hooks/exhaustive-deps
+    []);
+  const initialAutoMeta = useMemo(() => {
+    const rawTags = (editing?.tags ?? draft.tags ?? []).join(', ');
+    const auto = buildAutoContextTag(initialTarget.subjectId, initialTarget.topicId, subjects);
+    if (editing) {
+      return {
+        autoRef: hasMatchingAutoTag(rawTags, auto) ? auto : '',
+        tags: rawTags,
+      };
+    }
+    return {
+      autoRef: auto,
+      tags: syncTagTextWithStudyTarget(rawTags, '', auto, true),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [subjectId, setSubjectId] = useState(initialTarget.subjectId);
+  const [topicId, setTopicId] = useState(initialTarget.topicId);
+  const lastAutoTagRef = useRef<string>(initialAutoMeta.autoRef);
+  const [tagsText, setTagsText] = useState(initialAutoMeta.tags);
+  const [tagsFocused, setTagsFocused] = useState(false);
+  const [tagsCaret, setTagsCaret] = useState(0);
+  const [tagSugIdx, setTagSugIdx] = useState(0);
+  const tagsInputRef = useRef<HTMLInputElement>(null);
+  const [tagsPopRect, setTagsPopRect] = useState<{ left: number; top: number; width: number; openUp: boolean } | null>(null);
   const [keepOpen, setKeepOpen] = useState(false);
   const [formKey, setFormKey] = useState(0);
   const [snipHidden, setSnipHidden] = useState(false);
 
-  // Estado do widget flutuante (posição, tamanho, expandir e minimizar)
-  const [rect, setRect] = useState<FcWidgetRect>(() => loadFcWidgetRect());
+  // Barra única de formatação aplicada ao campo em edição + editor LaTeX
+  const [activeField, setActiveField] = useState<EditorFieldKey>('front');
+  const [toolbarFmt, setToolbarFmt] = useState<RichFmtState>(EMPTY_FMT_STATE);
+  const frontFieldRef = useRef<RichFieldHandle>(null);
+  const backFieldRef = useRef<RichFieldHandle>(null);
+  const extraFieldRef = useRef<RichFieldHandle>(null);
+  const tableBtnRef = useRef<HTMLButtonElement>(null);
+  const tablePopRef = useRef<HTMLDivElement>(null);
+  const savedTableRangeRef = useRef<Range | null>(null);
+  const [tablePicker, setTablePicker] = useState<{ left: number; top: number } | null>(null);
+  const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({ rows: 2, cols: 2 });
+  const [tableWithHeader, setTableWithHeader] = useState(true);
+
+  const latexBtnRef = useRef<HTMLButtonElement>(null);
+  const latexPopRef = useRef<HTMLDivElement>(null);
+  const latexInputRef = useRef<HTMLTextAreaElement>(null);
+  const savedLatexRangeRef = useRef<Range | null>(null);
+  const [latexEditor, setLatexEditor] = useState<{
+    left: number;
+    top: number;
+    target: EditorFieldKey;
+    isEdit: boolean;
+  } | null>(null);
+  const [latexTex, setLatexTex] = useState('');
+  const [latexMode, setLatexMode] = useState<'inline' | 'block'>('inline');
+
+  // Estado do painel lateral direito (largura ajustável + expandir)
+  const [drawerWidth, setDrawerWidth] = useState<number>(() => loadFcDrawerWidth());
   const [expanded, setExpanded] = useState(false);
-  const [minimized, setMinimized] = useState(false);
-  const [boundsAnim, setBoundsAnim] = useState(false);
-  const [interaction, setInteraction] = useState<{ kind: 'drag' | 'resize'; cursor: string } | null>(null);
+  const [widthAnim, setWidthAnim] = useState(false);
+  const [resizing, setResizing] = useState(false);
 
   const widgetRef = useRef<HTMLDivElement>(null);
-  const rectRef = useRef<FcWidgetRect>(rect);
-  const prevRectRef = useRef<FcWidgetRect | null>(null);
-  const boundsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const drawerBodyRef = useRef<HTMLDivElement>(null);
+  const widthRef = useRef<number>(drawerWidth);
+  const prevWidthRef = useRef<number | null>(null);
+  const widthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDraftIdRef = useRef<number>(draftId);
-  rectRef.current = rect;
+  widthRef.current = drawerWidth;
 
-  // Assistente de geração com IA
-  const [aiOpen, setAiOpen] = useState(Boolean(!editing && draft.aiSourceText));
-  const [aiText, setAiText] = useState(draft.aiSourceText || '');
-  const [aiMode, setAiMode] = useState<'mixed' | 'basic' | 'cloze'>('mixed');
-  const [aiCount, setAiCount] = useState(3);
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiSuggestions, setAiSuggestions] = useState<(AiGeneratedFlashcard & { selected: boolean })[]>([]);
-
-  // Quando um novo rascunho/edição chega com o widget já aberto, atualiza os campos
+  // Quando um novo rascunho/edição chega com o painel já aberto, atualiza os campos
   useEffect(() => {
     if (draftId === lastDraftIdRef.current) return;
     lastDraftIdRef.current = draftId;
+    const latestSubjects = useStore.getState().data.subjects;
     const nextEdit = draft.editCard;
+    const nextTarget = resolveDefaultStudyTarget(draft);
+    const nextAuto = buildAutoContextTag(nextTarget.subjectId, nextTarget.topicId, latestSubjects);
+    const nextRawTags = (nextEdit?.tags ?? draft.tags ?? []).join(', ');
     setKind(nextEdit?.kind ?? draft.kind ?? 'basic');
     setFront(nextEdit?.front ?? draft.front ?? '');
     setBack(nextEdit?.back ?? draft.back ?? '');
     setExtra(nextEdit?.extra ?? draft.extra ?? '');
-    setSubjectId(nextEdit?.subjectId ?? draft.subjectId ?? '');
-    setTopicId(nextEdit?.topicId ?? draft.topicId ?? '');
-    setTagsText((nextEdit?.tags ?? draft.tags ?? []).join(', '));
-    setAiOpen(Boolean(!nextEdit && draft.aiSourceText));
-    setAiText(draft.aiSourceText || '');
-    setAiError(null);
-    setAiSuggestions([]);
-    setMinimized(false);
+    setSubjectId(nextTarget.subjectId);
+    setTopicId(nextTarget.topicId);
+    if (nextEdit) {
+      lastAutoTagRef.current = hasMatchingAutoTag(nextRawTags, nextAuto) ? nextAuto : '';
+      setTagsText(nextRawTags);
+    } else {
+      lastAutoTagRef.current = nextAuto;
+      setTagsText(syncTagTextWithStudyTarget(nextRawTags, '', nextAuto, true));
+    }
+    setTagsFocused(false);
+    setTagSugIdx(0);
+    setActiveField('front');
+    setToolbarFmt(EMPTY_FMT_STATE);
+    setTablePicker(null);
+    setLatexEditor(null);
     setFormKey((k) => k + 1);
   }, [draftId, draft]);
 
-  // Ao chamar openFlashcardModal() novamente com o widget minimizado, restaura
+  // Ao chamar openFlashcardModal() novamente, garante foco no campo frontal
   useEffect(() => {
-    if (focusSeq > 0) setMinimized(false);
+    if (focusSeq > 0) {
+      requestAnimationFrame(() => frontFieldRef.current?.focus());
+    }
   }, [focusSeq]);
 
-  // Mantém o widget sempre dentro da janela quando ela mudar de tamanho
+  const resolvedField: EditorFieldKey = kind === 'cloze' && activeField === 'back' ? 'front' : activeField;
+  const getFieldHandle = (key: EditorFieldKey = resolvedField): RichFieldHandle | null => {
+    if (key === 'front') return frontFieldRef.current;
+    if (key === 'back') return backFieldRef.current;
+    return extraFieldRef.current;
+  };
+
   useEffect(() => {
-    const onResize = () => setRect((cur) => clampFcRect(cur, minimized));
+    const h = getFieldHandle(resolvedField);
+    if (h) setToolbarFmt(h.getFmtState());
+    else setToolbarFmt(EMPTY_FMT_STATE);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolvedField, kind]);
+
+  // Fecha o seletor de grade de tabela ao clicar fora ou apertar Esc
+  useEffect(() => {
+    if (!tablePicker) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (tablePopRef.current?.contains(target) || tableBtnRef.current?.contains(target)) return;
+      setTablePicker(null);
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setTablePicker(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [tablePicker]);
+
+  // Fecha o editor de LaTeX ao clicar fora ou apertar Esc e foca o campo de fórmula ao abrir
+  useEffect(() => {
+    if (!latexEditor) return;
+    setTimeout(() => latexInputRef.current?.focus(), 20);
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (latexPopRef.current?.contains(target) || latexBtnRef.current?.contains(target)) return;
+      setLatexEditor(null);
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setLatexEditor(null);
+      }
+    };
+    window.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [latexEditor]);
+
+  // Mantém a largura do painel dentro da janela ao redimensionar
+  useEffect(() => {
+    const onResize = () => setDrawerWidth((cur) => clampFcDrawerWidth(cur));
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [minimized]);
-
-  useEffect(() => () => {
-    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current);
   }, []);
 
-  // Evita conflito com regiões arrastáveis da janela do Electron durante drag/resize
+  useEffect(() => () => {
+    if (widthTimerRef.current) clearTimeout(widthTimerRef.current);
+  }, []);
+
+  // Evita conflito com regiões arrastáveis da janela do Electron durante resize
   useEffect(() => {
-    const active = Boolean(interaction);
-    document.documentElement.classList.toggle('tasks-dragging', active);
+    document.documentElement.classList.toggle('tasks-dragging', resizing);
     return () => {
       document.documentElement.classList.remove('tasks-dragging');
     };
-  }, [interaction]);
+  }, [resizing]);
 
   const selectedSubject = useMemo(() => subjects.find((s) => s.id === subjectId), [subjects, subjectId]);
   const colorVars = useMemo(() => flashcardColorVars(fcSettings, theme) as CSSProperties, [fcSettings, theme]);
@@ -1211,11 +1243,162 @@ export function FlashcardEditorModal({
     setFront((prev) => removeClozeIndexFromHtml(prev, idx));
   };
 
+  const applyStudyTargetChange = (nextSubjectId: string, nextTopicId: string) => {
+    const prevAuto = lastAutoTagRef.current;
+    const nextAuto = buildAutoContextTag(nextSubjectId, nextTopicId, subjects);
+    setSubjectId(nextSubjectId);
+    setTopicId(nextTopicId);
+    lastAutoTagRef.current = nextAuto;
+    setTagsText((cur) => syncTagTextWithStudyTarget(cur, prevAuto, nextAuto, !editing));
+  };
+
   const parsedTags = () =>
     tagsText
       .split(/[,;]+/)
-      .map((t) => t.trim())
+      .map((t) =>
+        t
+          .split('::')
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join('::'),
+      )
       .filter(Boolean);
+
+  const tagCatalog = useMemo(() => {
+    const counts = new Map<string, number>();
+    const subjectCounts = new Map<string, number>();
+    const labels = new Map<string, string>();
+    const fcList = allFlashcards || [];
+    for (let i = 0; i < fcList.length; i++) {
+      const c = fcList[i];
+      for (const raw of c.tags || []) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!labels.has(key)) labels.set(key, clean);
+        counts.set(key, (counts.get(key) || 0) + 1);
+        if (subjectId && c.subjectId === subjectId) {
+          subjectCounts.set(key, (subjectCounts.get(key) || 0) + 1);
+        }
+      }
+    }
+    return Array.from(labels.entries()).map(([key, tag]) => ({
+      tag,
+      norm: normDetect(tag),
+      lower: key,
+      count: counts.get(key) || 0,
+      sameSubj: subjectCounts.get(key) || 0,
+    }));
+  }, [allFlashcards, subjectId]);
+
+  const activeTagSegment = useMemo(() => {
+    const pos = Math.max(0, Math.min(tagsText.length, tagsCaret));
+    const before = tagsText.slice(0, pos);
+    const after = tagsText.slice(pos);
+    const prevSep = Math.max(before.lastIndexOf(','), before.lastIndexOf(';'));
+    const start = prevSep + 1;
+    const nextComma = after.indexOf(',');
+    const nextSemi = after.indexOf(';');
+    const nextRel =
+      nextComma === -1 ? nextSemi : nextSemi === -1 ? nextComma : Math.min(nextComma, nextSemi);
+    const end = nextRel === -1 ? tagsText.length : pos + nextRel;
+    const query = tagsText.slice(start, end).trim();
+
+    const existingSet = new Set<string>();
+    const otherText = `${tagsText.slice(0, start)},${tagsText.slice(end)}`;
+    for (const part of otherText.split(/[,;]+/)) {
+      const p = part.trim().toLowerCase();
+      if (p) existingSet.add(p);
+    }
+    return { start, end, query, existingSet };
+  }, [tagsText, tagsCaret]);
+
+  const tagSuggestions = useMemo(() => {
+    if (!tagsFocused) return [];
+    const qRaw = activeTagSegment.query;
+    const qNorm = normDetect(qRaw);
+    if (!qNorm) return [];
+    const qLower = qRaw.toLowerCase();
+    return tagCatalog
+      .filter(
+        (item) =>
+          !activeTagSegment.existingSet.has(item.lower) &&
+          item.tag !== qRaw &&
+          (item.norm.includes(qNorm) || item.lower.includes(qLower)),
+      )
+      .sort((a, b) => {
+        const aPref = a.norm.startsWith(qNorm) ? 0 : 1;
+        const bPref = b.norm.startsWith(qNorm) ? 0 : 1;
+        if (aPref !== bPref) return aPref - bPref;
+        const aExactSub = a.sameSubj > 0 ? 0 : 1;
+        const bExactSub = b.sameSubj > 0 ? 0 : 1;
+        if (aExactSub !== bExactSub) return aExactSub - bExactSub;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.tag.localeCompare(b.tag, 'pt-BR', { sensitivity: 'base' });
+      })
+      .slice(0, 8);
+  }, [tagsFocused, activeTagSegment, tagCatalog]);
+
+  useEffect(() => {
+    setTagSugIdx((idx) => (tagSuggestions.length ? Math.min(idx, tagSuggestions.length - 1) : 0));
+  }, [tagSuggestions.length]);
+
+  useEffect(() => {
+    if (!tagsFocused || tagSuggestions.length === 0) {
+      setTagsPopRect(null);
+      return;
+    }
+    const updatePos = () => {
+      const inp = tagsInputRef.current;
+      if (!inp) return;
+      const r = inp.getBoundingClientRect();
+      const bodyEl = drawerBodyRef.current;
+      if (bodyEl) {
+        const br = bodyEl.getBoundingClientRect();
+        if (r.bottom < br.top + 8 || r.top > br.bottom - 8) {
+          setTagsPopRect(null);
+          return;
+        }
+      }
+      const spaceBelow = window.innerHeight - r.bottom;
+      const openUp = spaceBelow < 170 && r.top > spaceBelow;
+      setTagsPopRect({
+        left: r.left,
+        top: openUp ? r.top - 4 : r.bottom + 4,
+        width: r.width,
+        openUp,
+      });
+    };
+    updatePos();
+    const bodyEl = drawerBodyRef.current;
+    window.addEventListener('resize', updatePos);
+    bodyEl?.addEventListener('scroll', updatePos, { passive: true });
+    return () => {
+      window.removeEventListener('resize', updatePos);
+      bodyEl?.removeEventListener('scroll', updatePos);
+    };
+  }, [tagsFocused, tagSuggestions.length, tagsText, drawerWidth]);
+
+  const applyTagSuggestion = (tag: string) => {
+    const { start, end } = activeTagSegment;
+    const before = tagsText.slice(0, start);
+    const after = tagsText.slice(end);
+    const leadSpace = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+    const hasAfterTags = after.replace(/^[,;\s]+/, '').length > 0;
+    const inserted = `${leadSpace}${tag}${hasAfterTags ? '' : ', '}`;
+    const nextText = `${before}${inserted}${after}`;
+    const nextCaret = before.length + inserted.length;
+    setTagsText(nextText);
+    setTagsCaret(nextCaret);
+    setTagSugIdx(0);
+    requestAnimationFrame(() => {
+      const inp = tagsInputRef.current;
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
 
   const canSave = useMemo(() => {
     const hasFront = hasFlashcardContent(front);
@@ -1243,98 +1426,44 @@ export function FlashcardEditorModal({
     });
   };
 
+  // Fecha o painel lateral com Esc mesmo se o foco estiver fora da gaveta (respeitando overlays, menus e popovers)
+  useEffect(() => {
+    if (closing || snipHidden) return;
+    const onWinKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (tablePicker || latexEditor) return;
+      if (tagsFocused && tagSuggestions.length > 0) return;
+      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onWinKey);
+    return () => window.removeEventListener('keydown', onWinKey);
+  }, [closing, snipHidden, tablePicker, latexEditor, tagsFocused, tagSuggestions.length, onClose]);
+
   if (snipHidden) return null;
 
-  const currentRect = (): FcWidgetRect => {
-    if (rectRef.current) return rectRef.current;
-    const box = widgetRef.current;
-    if (box) {
-      const br = box.getBoundingClientRect();
-      return { x: br.left, y: br.top, w: br.width, h: br.height };
-    }
-    return loadFcWidgetRect();
-  };
-
-  const startDrag = (e: ReactMouseEvent) => {
+  const startWidthResize = (e: ReactMouseEvent) => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button')) return;
     e.preventDefault();
     e.stopPropagation();
 
     const startX = e.clientX;
-    const startY = e.clientY;
-    const init = currentRect();
-    let latest = init;
-    setInteraction({ kind: 'drag', cursor: 'grabbing' });
-
-    const onMove = (ev: MouseEvent) => {
-      latest = clampFcRect(
-        {
-          ...init,
-          x: init.x + (ev.clientX - startX),
-          y: init.y + (ev.clientY - startY),
-        },
-        minimized,
-      );
-      setRect(latest);
-    };
-    const onUp = () => {
-      setInteraction(null);
-      saveFcWidgetRect(latest);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', onUp);
-  };
-
-  const startResize = (dir: FcResizeDir, e: ReactMouseEvent) => {
-    if (e.button !== 0 || minimized) return;
-    e.preventDefault();
-    e.stopPropagation();
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const init = currentRect();
-    let latest = init;
+    const initW = widthRef.current;
+    let latestW = initW;
     setExpanded(false);
-    setInteraction({ kind: 'resize', cursor: FC_CURSOR_BY_DIR[dir] });
+    setResizing(true);
 
     const onMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      let { x, y, w, h } = init;
-
-      if (dir.includes('e')) {
-        w = Math.max(FC_MIN_W, Math.min(vw - x - FC_PAD, init.w + dx));
-      }
-      if (dir.includes('s')) {
-        h = Math.max(FC_MIN_H, Math.min(vh - y - FC_PAD, init.h + dy));
-      }
-      if (dir.includes('w')) {
-        const maxLeft = init.x + init.w - FC_MIN_W;
-        const newX = Math.max(FC_PAD, Math.min(maxLeft, init.x + dx));
-        w = init.w + (init.x - newX);
-        x = newX;
-      }
-      if (dir.includes('n')) {
-        const maxTop = init.y + init.h - FC_MIN_H;
-        const newY = Math.max(FC_MIN_TOP, Math.min(maxTop, init.y + dy));
-        h = init.h + (init.y - newY);
-        y = newY;
-      }
-
-      latest = clampFcRect({ x, y, w, h });
-      setRect(latest);
+      const dx = startX - ev.clientX;
+      latestW = clampFcDrawerWidth(initW + dx);
+      setDrawerWidth(latestW);
     };
 
     const onUp = () => {
-      setInteraction(null);
-      saveFcWidgetRect(latest);
+      setResizing(false);
+      saveFcDrawerWidth(latestW);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onUp);
@@ -1346,39 +1475,26 @@ export function FlashcardEditorModal({
 
   const toggleExpand = () => {
     const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const cur = currentRect();
+    const curW = widthRef.current;
 
-    setMinimized(false);
-    if (boundsTimerRef.current) clearTimeout(boundsTimerRef.current);
-    setBoundsAnim(true);
-    boundsTimerRef.current = setTimeout(() => {
-      boundsTimerRef.current = null;
-      setBoundsAnim(false);
+    if (widthTimerRef.current) clearTimeout(widthTimerRef.current);
+    setWidthAnim(true);
+    widthTimerRef.current = setTimeout(() => {
+      widthTimerRef.current = null;
+      setWidthAnim(false);
     }, 260);
 
     if (!expanded) {
-      prevRectRef.current = cur;
-      const targetW = Math.min(Math.max(660, Math.round(vw * 0.54)), vw - FC_PAD * 2);
-      const targetH = Math.min(Math.max(680, Math.round(vh * 0.86)), vh - FC_MIN_TOP - FC_PAD);
-      const next = clampFcRect({ x: cur.x + cur.w - targetW, y: cur.y, w: targetW, h: targetH });
-      setRect(next);
+      prevWidthRef.current = curW;
+      const targetW = clampFcDrawerWidth(Math.max(660, Math.round(vw * 0.54)));
+      setDrawerWidth(targetW);
       setExpanded(true);
     } else {
-      const restore = prevRectRef.current || { x: vw - FC_DEFAULT_W - 24, y: 56, w: FC_DEFAULT_W, h: FC_DEFAULT_H };
-      const next = clampFcRect(restore);
-      setRect(next);
-      saveFcWidgetRect(next);
+      const restore = clampFcDrawerWidth(prevWidthRef.current || FC_DEFAULT_W);
+      setDrawerWidth(restore);
+      saveFcDrawerWidth(restore);
       setExpanded(false);
     }
-  };
-
-  const toggleMinimize = () => {
-    setMinimized((prev) => {
-      const next = !prev;
-      setRect((cur) => clampFcRect(cur, next));
-      return next;
-    });
   };
 
   const handleSave = async () => {
@@ -1438,145 +1554,130 @@ export function FlashcardEditorModal({
       setFront('');
       setBack('');
       setExtra('');
+      setActiveField('front');
+      setToolbarFmt(EMPTY_FMT_STATE);
       setFormKey((k) => k + 1);
     } else {
       onClose();
     }
   };
 
-  const runAiGenerate = async () => {
-    const clean = aiText.trim();
-    if (!clean) {
-      setAiError('Cole ou informe um trecho de estudo para gerar flashcards.');
+  const toggleTablePicker = () => {
+    if (tablePicker) {
+      setTablePicker(null);
       return;
     }
-    setAiLoading(true);
-    setAiError(null);
-    const topicTitle = selectedSubject?.topics.find((t) => t.id === topicId)?.title;
-    const res = await bridge.generateFlashcards({
-      text: clean,
-      subjectName: selectedSubject?.name,
-      topicTitle,
-      mode: aiMode,
-      count: aiCount,
+    setLatexEditor(null);
+    const handle = getFieldHandle(resolvedField);
+    savedTableRangeRef.current = handle?.captureRange() ?? null;
+    const btn = tableBtnRef.current;
+    if (!btn) return;
+    const bRect = btn.getBoundingClientRect();
+    const popW = 196;
+    const popH = 224;
+    const pad = 10;
+    const left = Math.max(pad, Math.min(window.innerWidth - popW - pad, bRect.left));
+    const below = bRect.bottom + 6;
+    const top = below + popH <= window.innerHeight - pad ? below : Math.max(pad, bRect.top - popH - 6);
+    setTableHover({ rows: 2, cols: 2 });
+    setTablePicker({ left, top });
+  };
+
+  const openLatexEditor = (targetField: EditorFieldKey = resolvedField) => {
+    setTablePicker(null);
+    const handle = getFieldHandle(targetField);
+    const ctx = handle?.inspectLatexContext() ?? { tex: '', mode: 'inline' as const, isEdit: false, range: null };
+    savedLatexRangeRef.current = ctx.range;
+    setLatexTex(ctx.tex);
+    setLatexMode(ctx.mode);
+
+    const anchorEl = latexBtnRef.current ?? widgetRef.current;
+    const bRect = anchorEl?.getBoundingClientRect();
+    const popW = Math.min(392, window.innerWidth - 20);
+    const popH = 310;
+    const pad = 10;
+    const rawLeft = bRect ? bRect.left - 40 : (window.innerWidth - popW) / 2;
+    const left = Math.max(pad, Math.min(window.innerWidth - popW - pad, rawLeft));
+    const below = bRect ? bRect.bottom + 6 : (window.innerHeight - popH) / 2;
+    const top = below + popH <= window.innerHeight - pad
+      ? below
+      : Math.max(pad, (bRect ? bRect.top - popH - 6 : (window.innerHeight - popH) / 2));
+
+    setLatexEditor({ left, top, target: targetField, isEdit: ctx.isEdit });
+  };
+
+  const insertLatexSnippet = (snippet: string) => {
+    const ta = latexInputRef.current;
+    if (!ta) {
+      setLatexTex((prev) => `${prev}${snippet}`);
+      return;
+    }
+    const start = ta.selectionStart ?? latexTex.length;
+    const end = ta.selectionEnd ?? latexTex.length;
+    const next = latexTex.slice(0, start) + snippet + latexTex.slice(end);
+    const bracePos = snippet.indexOf('{}');
+    const caretPos = bracePos !== -1 ? start + bracePos + 1 : start + snippet.length;
+    setLatexTex(next);
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(caretPos, caretPos);
     });
-    setAiLoading(false);
-    if (!res.ok) {
-      setAiError(res.error);
-      return;
-    }
-    if (!res.cards.length) {
-      setAiError('Nenhum card retornado. Tente enviar um trecho mais detalhado.');
-      return;
-    }
-    setAiSuggestions(res.cards.map((c) => ({ ...c, selected: true })));
   };
 
-  const saveSelectedAiCards = () => {
-    const chosen = aiSuggestions.filter((c) => c.selected);
-    if (!chosen.length) {
-      notify('Selecione pelo menos um flashcard para salvar.');
-      return;
-    }
-    const tags = parsedTags();
-    const ids = addFlashcardsBatch(
-      chosen.map((c) => ({
-        kind: c.kind,
-        front: c.front,
-        back: c.back,
-        extra: c.extra,
-        subjectId: subjectId || undefined,
-        topicId: topicId || undefined,
-        tags,
-        source: draft.source,
-      })),
-    );
-    notify(ids.length === 1 ? '1 flashcard salvo.' : `${ids.length} flashcards salvos.`);
-    onClose();
+  const commitLatexEditor = () => {
+    if (!latexEditor || !latexTex.trim()) return;
+    const handle = getFieldHandle(latexEditor.target);
+    handle?.insertLatex(latexTex, latexMode, savedLatexRangeRef.current);
+    savedLatexRangeRef.current = null;
+    setLatexEditor(null);
   };
 
-  const selectedAiCount = aiSuggestions.filter((s) => s.selected).length;
-  const interacting = Boolean(interaction);
-  const narrow = rect.w < 430;
-  const sourceLabel = draft.source?.title
-    ? `${draft.source.title}${draft.source.page ? ` · p. ${draft.source.page}` : ''}`
-    : '';
+  const latexPreviewHtml = useMemo(() => {
+    const clean = latexTex.trim();
+    if (!clean) return '';
+    return renderFlashcardHtml(latexMode === 'block' ? `\\[${clean}\\]` : `\\(${clean}\\)`);
+  }, [latexTex, latexMode]);
+
+  const narrow = drawerWidth < 430;
 
   return (
     <>
-      {interacting && (
+      {resizing && (
         <div
           className="fc-widget-shield"
-          style={{ cursor: interaction?.cursor }}
+          style={{ cursor: 'ew-resize' }}
           aria-hidden="true"
         />
       )}
       <aside
         ref={widgetRef}
-        className={`fc-widget${interacting ? ' dragging' : ''}${boundsAnim && !interacting ? ' bounds-anim' : ''}${minimized ? ' minimized' : ''}${closing ? ' closing' : ''}`}
-        style={{
-          left: rect.x,
-          top: rect.y,
-          width: rect.w,
-          height: minimized ? 'auto' : rect.h,
-        }}
+        tabIndex={-1}
+        className={`fc-drawer${resizing ? ' dragging' : ''}${widthAnim && !resizing ? ' width-anim' : ''}${closing ? ' closing' : ''}`}
+        style={{ width: drawerWidth }}
         role="dialog"
         aria-modal="false"
         aria-label={editing ? 'Editar flashcard' : 'Novo flashcard'}
         onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            e.stopPropagation();
-            onClose();
-          }
-        }}
       >
-        {!minimized && (
-          <>
-            <div className="ai-resizer n" onMouseDown={(e) => startResize('n', e)} />
-            <div className="ai-resizer s" onMouseDown={(e) => startResize('s', e)} />
-            <div className="ai-resizer e" onMouseDown={(e) => startResize('e', e)} />
-            <div className="ai-resizer w" onMouseDown={(e) => startResize('w', e)} />
-            <div className="ai-resizer ne" onMouseDown={(e) => startResize('ne', e)} />
-            <div className="ai-resizer nw" onMouseDown={(e) => startResize('nw', e)} />
-            <div className="ai-resizer sw" onMouseDown={(e) => startResize('sw', e)} />
-            <div className="ai-resizer se" onMouseDown={(e) => startResize('se', e)} title="Arraste para ajustar o tamanho" />
-          </>
-        )}
-
         <div
-          className="fc-widget-head"
-          onMouseDown={startDrag}
-          onDragStart={(e) => e.preventDefault()}
-          onDoubleClick={(e) => {
-            if ((e.target as HTMLElement).closest('button')) return;
-            if (minimized) toggleMinimize();
-            else toggleExpand();
-          }}
-          title="Arraste para mover o widget"
-        >
-          <div className="fc-widget-title">
+          className="fc-drawer-resizer"
+          onMouseDown={startWidthResize}
+          title="Arraste para ajustar a largura do painel"
+          aria-hidden="true"
+        />
+
+        <div className="fc-drawer-head">
+          <div className="fc-drawer-title">
             <Layers size={14} className="web-ai-ico" />
             <b>{editing ? 'Editar flashcard' : 'Novo flashcard'}</b>
-            {sourceLabel && <span className="fc-widget-source" title={sourceLabel}>{sourceLabel}</span>}
           </div>
-          <div className="fc-widget-head-acts">
-            <GripHorizontal size={14} className="web-ai-grip" aria-hidden="true" />
-            <button
-              type="button"
-              className="icon-btn sm"
-              onClick={toggleMinimize}
-              aria-label={minimized ? 'Restaurar widget de flashcard' : 'Recolher widget de flashcard'}
-              title={minimized ? 'Restaurar' : 'Recolher'}
-            >
-              {minimized ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
+          <div className="fc-drawer-head-acts">
             <button
               type="button"
               className="icon-btn sm"
               onClick={toggleExpand}
-              aria-label={expanded ? 'Restaurar tamanho do widget' : 'Expandir widget'}
-              title={expanded ? 'Restaurar tamanho' : 'Expandir'}
+              aria-label={expanded ? 'Restaurar largura do painel' : 'Expandir largura do painel'}
+              title={expanded ? 'Restaurar largura' : 'Expandir largura'}
             >
               {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
@@ -1584,7 +1685,7 @@ export function FlashcardEditorModal({
               type="button"
               className="icon-btn sm"
               onClick={onClose}
-              aria-label="Fechar widget de flashcard"
+              aria-label="Fechar painel de flashcard"
               title="Fechar (Esc)"
             >
               <X size={14} />
@@ -1592,296 +1693,590 @@ export function FlashcardEditorModal({
           </div>
         </div>
 
-        {!minimized && (
-          <>
-            <div className="fc-widget-body" style={colorVars}>
-              <div className="fc-editor-form">
-                {(!editing || (kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)))) && (
-                  <div className="fc-editor-toprow">
-                    {!editing && (
-                      <div className="seg" role="tablist" aria-label="Tipo do flashcard">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-pressed={kind === 'basic'}
-                          onClick={() => setKind('basic')}
-                        >
-                          Básico
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-pressed={kind === 'cloze'}
-                          onClick={() => setKind('cloze')}
-                        >
-                          Omissão (Cloze)
-                        </button>
-                      </div>
-                    )}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginLeft: editing ? 'auto' : undefined }}>
-                      {kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)) && (
-                        <button
-                          type="button"
-                          className="btn sm ghost"
-                          onClick={() => {
-                            const prevFront = front;
-                            setFront(back);
-                            setBack(prevFront);
-                          }}
-                          title="Inverter conteúdo entre Frente e Verso"
-                        >
-                          <ArrowUpDown size={13} />Trocar
-                        </button>
-                      )}
-                      {!editing && (
-                        <button
-                          type="button"
-                          className={`btn sm${aiOpen ? ' primary' : ''}`}
-                          onClick={() => setAiOpen((v) => !v)}
-                        >
-                          <Sparkles size={13} />
-                          {aiOpen ? 'Ocultar IA' : 'Gerar com IA'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {!editing && (
-                  <Collapse open={aiOpen}>
-                    <div className="fc-ai-panel">
-                      <div className="fc-field-head">
-                        <label>Trecho de estudo para a IA transformar em flashcards</label>
-                        <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>Você escolhe quais cards aprovar</span>
-                      </div>
-                      <textarea
-                        className="field"
-                        rows={3}
-                        value={aiText}
-                        onChange={(e) => setAiText(e.target.value)}
-                        placeholder="Cole um artigo de lei, trecho de PDF, resumo ou explicação de questão…"
-                      />
-                      <div className="fc-ai-controls">
-                        <select className="field" style={{ width: 'auto' }} value={aiMode} onChange={(e) => setAiMode(e.target.value as any)}>
-                          <option value="mixed">Misto (Básico + Cloze)</option>
-                          <option value="basic">Apenas Frente / Verso</option>
-                          <option value="cloze">Apenas Omissão (Cloze)</option>
-                        </select>
-                        <select className="field" style={{ width: 'auto' }} value={aiCount} onChange={(e) => setAiCount(Number(e.target.value))}>
-                          {[1, 2, 3, 4, 5, 6].map((n) => (
-                            <option key={n} value={n}>{n} {n === 1 ? 'card' : 'cards'}</option>
-                          ))}
-                        </select>
-                        <button type="button" className="btn sm primary" disabled={aiLoading} onClick={runAiGenerate}>
-                          <Sparkles size={13} />
-                          {aiLoading ? 'Gerando…' : 'Sugerir flashcards'}
-                        </button>
-                        {aiSuggestions.length > 0 && (
-                          <button type="button" className="btn sm ghost" onClick={() => setAiSuggestions([])}>
-                            Voltar ao editor manual
-                          </button>
-                        )}
-                      </div>
-                      {aiError && <p style={{ margin: 0, fontSize: 12.5, color: 'var(--red)' }}>{aiError}</p>}
-                      {aiSuggestions.length > 0 && (
-                        <div className="fc-ai-list">
-                          {aiSuggestions.map((item, idx) => (
-                            <div key={idx} className={`fc-ai-item${item.selected ? '' : ' off'}`}>
-                              <CheckBox
-                                on={item.selected}
-                                onChange={(on) => setAiSuggestions((prev) => prev.map((x, i) => (i === idx ? { ...x, selected: on } : x)))}
-                                label={`Selecionar sugestão ${idx + 1}`}
-                              />
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
-                                <div style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-                                  {item.kind === 'cloze' ? 'Omissão (Cloze)' : 'Básico'}
-                                </div>
-                                <div
-                                  className="fc-rich"
-                                  style={{ fontSize: 13.5 }}
-                                  dangerouslySetInnerHTML={{
-                                    __html: item.kind === 'cloze'
-                                      ? renderClozeHtml(item.front, extractClozeIndices(item.front)[0] || 1, true)
-                                      : renderFlashcardHtml(item.front),
-                                  }}
-                                />
-                                {item.kind === 'basic' && item.back && (
-                                  <div
-                                    className="fc-rich"
-                                    style={{ fontSize: 13, color: 'var(--text-2)', paddingTop: 4, borderTop: '1px solid var(--line)' }}
-                                    dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(item.back) }}
-                                  />
-                                )}
-                                {item.extra && (
-                                  <div
-                                    className="fc-rich"
-                                    style={{ fontSize: 12, color: 'var(--text-3)' }}
-                                    dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(item.extra) }}
-                                  />
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </Collapse>
-                )}
-
-                {aiSuggestions.length === 0 && (
-                  <div key={formKey} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <RichTextField
-                      label={kind === 'cloze' ? 'Texto com omissões' : 'Frente (pergunta)'}
-                      value={front}
-                      onChange={setFront}
-                      allowCloze={kind === 'cloze'}
-                      autoFocus={!aiOpen}
-                      onCtrlEnter={handleSave}
-                      onRequestSnip={() => snipIntoField('front')}
-                      placeholder={
-                        kind === 'cloze'
-                          ? 'Digite a frase, selecione a palavra-chave e aperte Ctrl+Shift+C para criar a lacuna {{c1::...}}.'
-                          : 'Pergunta objetiva, trecho ou print (Ctrl+V para colar imagem)…'
-                      }
-                    />
-
-                    {kind === 'cloze' ? (
-                      clozeIndices.length > 0 && (
-                        <div className="fc-cloze-bar">
-                          <span className="fc-cloze-bar-lbl">
-                            {clozeIndices.length === 1 ? '1 omissão' : `${clozeIndices.length} omissões`}
-                          </span>
-                          <div className="fc-cloze-chips" role="group" aria-label="Omissões deste card">
-                            {clozeIndices.map((idx) => (
-                              <span key={idx} className="fc-cloze-chip num">
-                                <span className="fc-cloze-chip-lbl">c{idx}</span>
-                                <button
-                                  type="button"
-                                  className="fc-cloze-chip-rm"
-                                  onClick={() => stripClozeIndex(idx)}
-                                  title={`Excluir omissão c${idx} (mantém o texto)`}
-                                  aria-label={`Excluir omissão c${idx}`}
-                                >
-                                  <X size={11} />
-                                </button>
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )
-                    ) : (
-                      <RichTextField
-                        label="Verso (resposta)"
-                        value={back}
-                        onChange={setBack}
-                        onCtrlEnter={handleSave}
-                        onRequestSnip={() => snipIntoField('back')}
-                        placeholder="Resposta concisa, explicação ou print (Ctrl+V para colar imagem)."
-                      />
-                    )}
-
-                    <RichTextField
-                      label="Observações"
-                      value={extra}
-                      onChange={setExtra}
-                      compact
-                      onCtrlEnter={handleSave}
-                      onRequestSnip={() => snipIntoField('extra')}
-                      placeholder="Súmula, artigo de lei, exceção ou dica rápida…"
-                    />
-                  </div>
-                )}
-
-                <div className={`fc-meta-grid${narrow ? ' single' : ''}`}>
-                  <div className="fc-field-wrap">
-                    <div className="fc-field-head"><label>Matéria</label></div>
-                    <select
-                      className="field"
-                      value={subjectId}
-                      onChange={(e) => {
-                        setSubjectId(e.target.value);
-                        setTopicId('');
-                      }}
-                    >
-                      <option value="">Sem matéria</option>
-                      {subjects.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="fc-field-wrap">
-                    <div className="fc-field-head"><label>Assunto</label></div>
-                    <select
-                      className="field"
-                      value={topicId}
-                      disabled={!selectedSubject}
-                      onChange={(e) => setTopicId(e.target.value)}
-                    >
-                      <option value="">Geral da matéria</option>
-                      {(selectedSubject?.topics || []).map((t) => (
-                        <option key={t.id} value={t.id}>{t.title}</option>
-                      ))}
-                    </select>
-                  </div>
+        <div ref={drawerBodyRef} className="fc-drawer-body" style={colorVars}>
+          <div className="fc-editor-form">
+            <div className="fc-editor-toprow">
+              {!editing && (
+                <div className="seg" role="tablist" aria-label="Tipo do flashcard">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={kind === 'basic'}
+                    aria-pressed={kind === 'basic'}
+                    onClick={() => setKind('basic')}
+                  >
+                    Básico
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={kind === 'cloze'}
+                    aria-pressed={kind === 'cloze'}
+                    onClick={() => setKind('cloze')}
+                  >
+                    Cloze
+                  </button>
                 </div>
-
-                <div className="fc-field-wrap">
-                  <div className="fc-field-head">
-                    <label>Tags (opcional, separadas por vírgula)</label>
-                  </div>
-                  <input
-                    className="field"
-                    value={tagsText}
-                    onChange={(e) => setTagsText(e.target.value)}
-                    placeholder="Ex.: lei-seca, prazo, sumula"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="fc-widget-foot">
-              {!editing && !aiSuggestions.length && (
-                <label className="fc-widget-keep">
-                  <CheckBox on={keepOpen} onChange={setKeepOpen} label="Criar outro em seguida" />
-                  <span>Criar outro</span>
-                </label>
               )}
-              <div className="fc-widget-foot-acts">
-                <button type="button" className="btn sm ghost" onClick={onClose}>Cancelar</button>
-                {aiSuggestions.length > 0 ? (
+
+              <div className="fc-fmt-bar" role="toolbar" aria-label="Formatação geral dos campos">
+                <button
+                  type="button"
+                  className={`fc-fmt-btn${toolbarFmt.ul ? ' on' : ''}`}
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.applyCmd('insertUnorderedList'); }}
+                  title="Lista com marcadores (Ctrl+Shift+8)"
+                  aria-label="Lista com marcadores"
+                  aria-pressed={toolbarFmt.ul}
+                >
+                  <List size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`fc-fmt-btn${toolbarFmt.ol ? ' on' : ''}`}
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.applyCmd('insertOrderedList'); }}
+                  title="Lista ordenada / numerada (Ctrl+Shift+7)"
+                  aria-label="Lista ordenada"
+                  aria-pressed={toolbarFmt.ol}
+                >
+                  <ListOrdered size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`fc-fmt-btn${toolbarFmt.quote ? ' on' : ''}`}
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.toggleBlockquote(); }}
+                  title="Citação ou destaque"
+                  aria-label="Citação"
+                  aria-pressed={toolbarFmt.quote}
+                >
+                  <Quote size={12} />
+                </button>
+                <button
+                  ref={tableBtnRef}
+                  type="button"
+                  className={`fc-fmt-btn${toolbarFmt.table || tablePicker ? ' on' : ''}`}
+                  onMouseDown={(e) => { e.preventDefault(); toggleTablePicker(); }}
+                  title="Inserir tabela"
+                  aria-label="Inserir tabela"
+                  aria-expanded={Boolean(tablePicker)}
+                  aria-haspopup="dialog"
+                >
+                  <Table2 size={13} />
+                </button>
+
+                {kind === 'cloze' && (
+                  <>
+                    <span className="fc-fmt-sep" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="fc-fmt-btn cloze"
+                      disabled={resolvedField !== 'front'}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        if (resolvedField === 'front') frontFieldRef.current?.wrapCloze(e.altKey);
+                      }}
+                      title="Criar omissão Cloze no texto da frente (Ctrl+Shift+C · Alt para mesmo índice)"
+                      aria-label="Criar omissão Cloze"
+                    >
+                      […]
+                    </button>
+                  </>
+                )}
+
+                <span className="fc-fmt-sep" aria-hidden="true" />
+
+                <button
+                  ref={latexBtnRef}
+                  type="button"
+                  className={`fc-fmt-btn latex${latexEditor ? ' on' : ''}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    if (latexEditor) setLatexEditor(null);
+                    else openLatexEditor(resolvedField);
+                  }}
+                  title="Inserir ou editar fórmula em LaTeX (Ctrl+M)"
+                  aria-label="Editor de LaTeX"
+                  aria-expanded={Boolean(latexEditor)}
+                  aria-haspopup="dialog"
+                >
+                  <Sigma size={13} />
+                </button>
+
+                <span className="fc-fmt-sep" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  className="fc-fmt-btn"
+                  onMouseDown={(e) => { e.preventDefault(); snipIntoField(resolvedField); }}
+                  title={`Tirar print da tela e inserir em ${FIELD_LABELS[resolvedField]}`}
+                  aria-label="Tirar print da tela"
+                >
+                  <Crop size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="fc-fmt-btn"
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.triggerImagePicker(); }}
+                  title={`Inserir imagem em ${FIELD_LABELS[resolvedField]} (ou cole com Ctrl+V)`}
+                  aria-label="Inserir imagem"
+                >
+                  <ImagePlus size={12} />
+                </button>
+              </div>
+
+              <div className="fc-editor-toprow-end">
+                {kind === 'basic' && (hasFlashcardContent(front) || hasFlashcardContent(back)) && (
                   <button
                     type="button"
-                    className="btn sm primary"
-                    disabled={selectedAiCount === 0}
-                    onClick={saveSelectedAiCards}
+                    className="btn sm ghost"
+                    onClick={() => {
+                      const prevFront = front;
+                      setFront(back);
+                      setBack(prevFront);
+                    }}
+                    title="Inverter conteúdo entre Frente e Verso"
                   >
-                    Salvar {selectedAiCount} {selectedAiCount === 1 ? 'card' : 'cards'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    disabled={!canSave}
-                    onClick={handleSave}
-                  >
-                    {editing ? 'Salvar alterações' : 'Salvar flashcard'}
+                    <ArrowUpDown size={13} />Trocar
                   </button>
                 )}
+                <span className="fc-fmt-target" title="Campo onde a barra será aplicada">
+                  {FIELD_LABELS[resolvedField]}
+                </span>
               </div>
             </div>
-          </>
-        )}
+
+            {toolbarFmt.table && (
+              <div className="fc-table-bar" role="toolbar" aria-label="Controles da tabela">
+                <span className="fc-table-bar-lbl">Tabela</span>
+                <button
+                  type="button"
+                  className="fc-table-bar-btn"
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.addTableRow('below'); }}
+                  title="Adicionar linha abaixo (ou pressione Tab na última célula)"
+                >
+                  + Linha
+                </button>
+                <button
+                  type="button"
+                  className="fc-table-bar-btn"
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.removeTableRow(); }}
+                  title="Remover linha atual"
+                >
+                  − Linha
+                </button>
+                <span className="fc-fmt-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="fc-table-bar-btn"
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.addTableCol(); }}
+                  title="Adicionar coluna à direita"
+                >
+                  + Coluna
+                </button>
+                <button
+                  type="button"
+                  className="fc-table-bar-btn"
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.removeTableCol(); }}
+                  title="Remover coluna atual"
+                >
+                  − Coluna
+                </button>
+                <span className="fc-fmt-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className={`fc-table-bar-btn${toolbarFmt.tableHasHeader ? ' on' : ''}`}
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.toggleTableHeader(); }}
+                  title="Ativar ou desativar linha de cabeçalho"
+                  aria-pressed={toolbarFmt.tableHasHeader}
+                >
+                  Cabeçalho
+                </button>
+                <button
+                  type="button"
+                  className="fc-table-bar-btn danger"
+                  onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.removeTable(); }}
+                  title="Excluir tabela"
+                  aria-label="Excluir tabela"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            )}
+
+            <div key={formKey} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <RichTextField
+                ref={frontFieldRef}
+                label={kind === 'cloze' ? 'Texto com omissões' : 'Frente (pergunta)'}
+                value={front}
+                onChange={setFront}
+                allowCloze={kind === 'cloze'}
+                autoFocus
+                onCtrlEnter={handleSave}
+                onRequestLatex={() => openLatexEditor('front')}
+                onFocusField={() => setActiveField('front')}
+                onFmtChange={setToolbarFmt}
+                placeholder={
+                  kind === 'cloze'
+                    ? 'Digite a frase, selecione a palavra-chave e aperte Ctrl+Shift+C para criar a lacuna {{c1::...}}.'
+                    : 'Pergunta objetiva, trecho ou print (Ctrl+V para colar imagem)…'
+                }
+              />
+
+              {kind === 'cloze' ? (
+                clozeIndices.length > 0 && (
+                  <div className="fc-cloze-bar">
+                    <span className="fc-cloze-bar-lbl">
+                      {clozeIndices.length === 1 ? '1 omissão' : `${clozeIndices.length} omissões`}
+                    </span>
+                    <div className="fc-cloze-chips" role="group" aria-label="Omissões deste card">
+                      {clozeIndices.map((idx) => (
+                        <span key={idx} className="fc-cloze-chip num">
+                          <span className="fc-cloze-chip-lbl">c{idx}</span>
+                          <button
+                            type="button"
+                            className="fc-cloze-chip-rm"
+                            onClick={() => stripClozeIndex(idx)}
+                            title={`Excluir omissão c${idx} (mantém o texto)`}
+                            aria-label={`Excluir omissão c${idx}`}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )
+              ) : (
+                <RichTextField
+                  ref={backFieldRef}
+                  label="Verso (resposta)"
+                  value={back}
+                  onChange={setBack}
+                  onCtrlEnter={handleSave}
+                  onRequestLatex={() => openLatexEditor('back')}
+                  onFocusField={() => setActiveField('back')}
+                  onFmtChange={setToolbarFmt}
+                  placeholder="Resposta concisa, explicação ou print (Ctrl+V para colar imagem)."
+                />
+              )}
+
+              <RichTextField
+                ref={extraFieldRef}
+                label="Observações"
+                value={extra}
+                onChange={setExtra}
+                compact
+                onCtrlEnter={handleSave}
+                onRequestLatex={() => openLatexEditor('extra')}
+                onFocusField={() => setActiveField('extra')}
+                onFmtChange={setToolbarFmt}
+                placeholder="Súmula, artigo de lei, exceção ou dica rápida…"
+              />
+            </div>
+
+            <div className={`fc-meta-grid${narrow ? ' single' : ''}`}>
+              <div className="fc-field-wrap">
+                <div className="fc-field-head"><label>Matéria</label></div>
+                <Select
+                  value={subjectId}
+                  onChange={(val) => applyStudyTargetChange(val, '')}
+                  ariaLabel="Matéria"
+                  options={[
+                    { value: '', label: 'Sem matéria' },
+                    ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                  ]}
+                />
+              </div>
+              <div className="fc-field-wrap">
+                <div className="fc-field-head"><label>Assunto</label></div>
+                <Select
+                  value={topicId}
+                  disabled={!selectedSubject}
+                  onChange={(val) => applyStudyTargetChange(subjectId, val)}
+                  ariaLabel="Assunto"
+                  options={[
+                    { value: '', label: 'Geral da matéria' },
+                    ...(selectedSubject?.topics || []).map((t) => ({
+                      value: t.id,
+                      label: t.title,
+                      depth: t.level,
+                    })),
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="fc-field-wrap">
+              <div className="fc-field-head">
+                <label>Tags (opcional, separadas por vírgula)</label>
+              </div>
+              <input
+                ref={tagsInputRef}
+                className="field"
+                value={tagsText}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={Boolean(tagsPopRect && tagSuggestions.length > 0)}
+                onFocus={(e) => {
+                  setTagsFocused(true);
+                  setTagsCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+                }}
+                onBlur={() => setTagsFocused(false)}
+                onClick={(e) => setTagsCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+                onKeyUp={(e) => setTagsCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+                onChange={(e) => {
+                  setTagsText(e.target.value);
+                  setTagsCaret(e.target.selectionStart ?? e.target.value.length);
+                  setTagSugIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (!tagSuggestions.length) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setTagSugIdx((i) => (i + 1) % tagSuggestions.length);
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setTagSugIdx((i) => (i - 1 + tagSuggestions.length) % tagSuggestions.length);
+                  } else if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    const chosen = tagSuggestions[Math.min(tagSugIdx, tagSuggestions.length - 1)];
+                    if (chosen) applyTagSuggestion(chosen.tag);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTagsFocused(false);
+                  }
+                }}
+                placeholder="Ex.: Direito Administrativo::Atos::Anulação, lei-seca"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="fc-drawer-foot">
+          {!editing && (
+            <label className="fc-drawer-keep">
+              <CheckBox on={keepOpen} onChange={setKeepOpen} label="Criar em série" />
+              <span>Criar em série</span>
+            </label>
+          )}
+          <div className="fc-drawer-foot-acts">
+            <button type="button" className="btn sm ghost" onClick={onClose}>Cancelar</button>
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={!canSave}
+              onClick={handleSave}
+            >
+              {editing ? 'Salvar alterações' : 'Salvar flashcard'}
+            </button>
+          </div>
+        </div>
       </aside>
+
+      {tablePicker && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={tablePopRef}
+          className="fc-table-pop"
+          style={{ left: tablePicker.left, top: tablePicker.top }}
+          role="dialog"
+          aria-label="Escolher dimensões da tabela"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="fc-table-pop-head">
+            <span>Inserir tabela</span>
+            <b className="num">{tableHover.cols} × {tableHover.rows}</b>
+          </div>
+          <div className="fc-table-grid" role="grid" aria-label="Grade de colunas e linhas">
+            {Array.from({ length: 6 }, (_, rIdx) => {
+              const r = rIdx + 1;
+              return Array.from({ length: 6 }, (_, cIdx) => {
+                const c = cIdx + 1;
+                const active = r <= tableHover.rows && c <= tableHover.cols;
+                const isHead = tableWithHeader && r === 1 && active;
+                return (
+                  <button
+                    key={`${r}-${c}`}
+                    type="button"
+                    className={`fc-table-cell${active ? ' on' : ''}${isHead ? ' head' : ''}`}
+                    onMouseEnter={() => setTableHover({ rows: r, cols: c })}
+                    onFocus={() => setTableHover({ rows: r, cols: c })}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      const saved = savedTableRangeRef.current;
+                      savedTableRangeRef.current = null;
+                      setTablePicker(null);
+                      getFieldHandle()?.insertTable(r, c, tableWithHeader, saved);
+                    }}
+                    aria-label={`Tabela de ${c} ${c === 1 ? 'coluna' : 'colunas'} por ${r} ${r === 1 ? 'linha' : 'linhas'}`}
+                  />
+                );
+              });
+            })}
+          </div>
+          <label
+            className="fc-table-pop-opt"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setTableWithHeader((v) => !v);
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={tableWithHeader}
+              onChange={() => {}}
+              tabIndex={-1}
+            />
+            <span>Linha de cabeçalho</span>
+          </label>
+        </div>,
+        document.body,
+      )}
+
+      {latexEditor && typeof document !== 'undefined' && createPortal(
+        <div
+          ref={latexPopRef}
+          className="fc-latex-pop"
+          style={{ left: latexEditor.left, top: latexEditor.top }}
+          role="dialog"
+          aria-label="Editor de fórmula LaTeX"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="fc-latex-pop-head">
+            <div className="fc-latex-pop-title">
+              <Sigma size={14} />
+              <span>Editor LaTeX</span>
+              <span className="fc-latex-target-lbl">· {FIELD_LABELS[latexEditor.target]}</span>
+            </div>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={() => setLatexEditor(null)}
+              aria-label="Fechar editor LaTeX"
+              title="Fechar (Esc)"
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div className="seg fc-latex-mode" role="tablist" aria-label="Formato de exibição">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={latexMode === 'inline'}
+              aria-pressed={latexMode === 'inline'}
+              onClick={() => setLatexMode('inline')}
+            >
+              Em linha \(…\)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={latexMode === 'block'}
+              aria-pressed={latexMode === 'block'}
+              onClick={() => setLatexMode('block')}
+            >
+              Em bloco \[…\]
+            </button>
+          </div>
+
+          <div className="fc-latex-chips" aria-label="Atalhos de símbolos LaTeX">
+            {LATEX_QUICK_SNIPPETS.map((item) => (
+              <button
+                key={item.title}
+                type="button"
+                className="fc-latex-chip"
+                title={`${item.title}: ${item.tex.trim()}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertLatexSnippet(item.tex);
+                }}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <textarea
+            ref={latexInputRef}
+            className="field fc-latex-input"
+            rows={3}
+            value={latexTex}
+            onChange={(e) => setLatexTex(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                commitLatexEditor();
+              }
+            }}
+            spellCheck={false}
+            placeholder="Ex.: \frac{-b \pm \sqrt{b^2 - 4ac}}{2a} ou \ce{H2SO4}"
+          />
+
+          <div className="fc-latex-preview" style={colorVars}>
+            {latexPreviewHtml ? (
+              <div
+                className="fc-rich"
+                dangerouslySetInnerHTML={{ __html: latexPreviewHtml }}
+              />
+            ) : (
+              <span className="fc-latex-preview-empty">A prévia da fórmula aparecerá aqui</span>
+            )}
+          </div>
+
+          <div className="fc-latex-pop-foot">
+            <button type="button" className="btn sm ghost" onClick={() => setLatexEditor(null)}>
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={!latexTex.trim()}
+              onClick={commitLatexEditor}
+            >
+              {latexEditor.isEdit ? 'Atualizar fórmula' : 'Inserir fórmula'}
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+      {tagsPopRect && tagSuggestions.length > 0 && typeof document !== 'undefined' && createPortal(
+        <div
+          className={`fc-tag-sugs${tagsPopRect.openUp ? ' up' : ''}`}
+          style={{ left: tagsPopRect.left, top: tagsPopRect.top, width: tagsPopRect.width }}
+          role="listbox"
+          aria-label="Tags existentes"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {tagSuggestions.map((item, idx) => (
+            <button
+              key={item.tag}
+              type="button"
+              role="option"
+              aria-selected={idx === tagSugIdx}
+              className={`fc-tag-sug${idx === tagSugIdx ? ' on' : ''}`}
+              onMouseEnter={() => setTagSugIdx(idx)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                applyTagSuggestion(item.tag);
+              }}
+            >
+              <span className="fc-tag-sug-name">{item.tag}</span>
+              <span className="fc-tag-sug-cnt num">{item.count}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
     </>
   );
 }
 
-// Host global montado em App.tsx para capturar flashcards em widget flutuante sobre qualquer aba
+// Host global montado em App.tsx para abrir o painel lateral de flashcards sobre qualquer aba
 export function FlashcardDraftHost() {
   const draft = useFlashcardDraft((s) => s.draft);
   const focusSeq = useFlashcardDraft((s) => s.focusSeq);
   const close = useFlashcardDraft((s) => s.close);
-  const { rendered: activeDraft, closing } = useDelayedUnmount(draft, 185);
+  const { rendered: activeDraft, closing } = useDelayedUnmount(draft, 210);
   if (!activeDraft) return null;
   return <FlashcardEditorModal draft={activeDraft} closing={closing} focusSeq={focusSeq} onClose={close} />;
 }
@@ -2212,17 +2607,16 @@ export function AnkiTransferModal({
                           <span className="fc-import-deck-name" title={d.deckPath}>{d.suggestedSubject}</span>
                           <span className="fc-import-deck-cnt num">{d.count} {d.count === 1 ? 'card' : 'cards'}</span>
                         </div>
-                        <select
-                          className="field"
+                        <Select
                           value={val}
-                          onChange={(e) => setDeckMap((prev) => ({ ...prev, [d.deckPath]: e.target.value }))}
-                        >
-                          <option value={createVal}>Criar matéria “{d.suggestedSubject}”</option>
-                          <option value="">Sem matéria</option>
-                          {subjects.map((s) => (
-                            <option key={s.id} value={s.id}>{s.name}</option>
-                          ))}
-                        </select>
+                          onChange={(nextVal) => setDeckMap((prev) => ({ ...prev, [d.deckPath]: nextVal }))}
+                          ariaLabel={`Destino para ${d.suggestedSubject}`}
+                          options={[
+                            { value: createVal, label: `Criar matéria “${d.suggestedSubject}”` },
+                            { value: '', label: 'Sem matéria' },
+                            ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                          ]}
+                        />
                       </div>
                     );
                   })}
@@ -2232,17 +2626,32 @@ export function AnkiTransferModal({
               <div className="fc-meta-grid">
                 <div className="fc-field-wrap">
                   <div className="fc-field-head"><label>Salvar na matéria</label></div>
-                  <select className="field" value={subjectId} onChange={(e) => { setSubjectId(e.target.value); setTopicId(''); }}>
-                    <option value="">Sem matéria</option>
-                    {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </select>
+                  <Select
+                    value={subjectId}
+                    onChange={(val) => { setSubjectId(val); setTopicId(''); }}
+                    ariaLabel="Salvar na matéria"
+                    options={[
+                      { value: '', label: 'Sem matéria' },
+                      ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                    ]}
+                  />
                 </div>
                 <div className="fc-field-wrap">
                   <div className="fc-field-head"><label>Assunto</label></div>
-                  <select className="field" value={topicId} disabled={!selectedSubject} onChange={(e) => setTopicId(e.target.value)}>
-                    <option value="">Geral da matéria</option>
-                    {(selectedSubject?.topics || []).map((t) => <option key={t.id} value={t.id}>{t.title}</option>)}
-                  </select>
+                  <Select
+                    value={topicId}
+                    disabled={!selectedSubject}
+                    onChange={setTopicId}
+                    ariaLabel="Assunto"
+                    options={[
+                      { value: '', label: 'Geral da matéria' },
+                      ...(selectedSubject?.topics || []).map((t) => ({
+                        value: t.id,
+                        label: t.title,
+                        depth: t.level,
+                      })),
+                    ]}
+                  />
                 </div>
               </div>
             )}
@@ -2304,17 +2713,23 @@ export function AnkiTransferModal({
             </p>
             <div className="fc-field-wrap">
               <div className="fc-field-head"><label>Quais flashcards exportar</label></div>
-              <select className="field" value={exportScope} onChange={(e) => setExportScope(e.target.value)}>
-                <option value="all">Todos os flashcards ({cards.length})</option>
-                {subjects.map((s) => {
-                  const n = cards.filter((c) => c.subjectId === s.id).length;
-                  if (n === 0 && exportScope !== s.id) return null;
-                  return <option key={s.id} value={s.id}>{s.name} ({n})</option>;
-                })}
-                {(exportScope === '_none' || cards.some((c) => !c.subjectId)) && (
-                  <option value="_none">Sem matéria ({cards.filter((c) => !c.subjectId).length})</option>
-                )}
-              </select>
+              <Select
+                value={exportScope}
+                onChange={setExportScope}
+                ariaLabel="Quais flashcards exportar"
+                options={[
+                  { value: 'all', label: `Todos os flashcards (${cards.length})` },
+                  ...subjects
+                    .filter((s) => exportScope === s.id || cards.some((c) => c.subjectId === s.id))
+                    .map((s) => {
+                      const n = cards.filter((c) => c.subjectId === s.id).length;
+                      return { value: s.id, label: `${s.name} (${n})`, dotColor: inkHex(s.ink) };
+                    }),
+                  ...(exportScope === '_none' || cards.some((c) => !c.subjectId)
+                    ? [{ value: '_none', label: `Sem matéria (${cards.filter((c) => !c.subjectId).length})` }]
+                    : []),
+                ]}
+              />
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn primary" onClick={handleExportAnki} disabled={exportList.length === 0}>

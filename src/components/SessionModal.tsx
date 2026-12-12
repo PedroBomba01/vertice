@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
-import { dayKey, fmtMinutes, todayKey } from '../lib/util';
-import { Modal } from './ui';
+import { dayKey, fmtMinutes, inkHex, todayKey } from '../lib/util';
+import { Modal, Select } from './ui';
 import { ask } from '../lib/confirm';
 
 const PRESETS = [15, 25, 30, 45, 60, 90, 120];
@@ -85,18 +85,17 @@ export function SessionModal({
         <>
           <div>
             <label className="label" htmlFor="sess-subj">Matéria</label>
-            <select
+            <Select
               id="sess-subj"
-              className="field"
               value={subjectId}
-              onChange={(e) => setSubjectId(e.target.value)}
-            >
-              <option value="">Sem matéria</option>
-              <option value={ANKI_SUBJECT_ID}>Anki</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
+              onChange={setSubjectId}
+              ariaLabel="Matéria"
+              options={[
+                { value: '', label: 'Sem matéria' },
+                { value: ANKI_SUBJECT_ID, label: 'Anki' },
+                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+              ]}
+            />
           </div>
 
           <div className="sess-form-grid">

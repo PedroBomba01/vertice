@@ -11,11 +11,18 @@ import { useWeb } from '../lib/web';
 import { openAiWidget } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { startScreenSnip } from '../lib/snip';
-import { googleSearchUrl, uid } from '../lib/util';
+import { googleSearchUrl, inkHex, uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
-import { Empty, Modal, inkVar, useMenu } from '../components/ui';
+import { Empty, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { usePresence } from '../lib/motion';
 import { ask } from '../lib/confirm';
+import {
+  hasOpenBlockingOverlay,
+  hasOpenBlockingPopup,
+  hasOpenFlashcardDrawer,
+  isInsideFloatingPanel,
+  isTextInputTarget,
+} from '../lib/uiGuards';
 import Summaries from './Summaries';
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
@@ -220,34 +227,30 @@ function LinkPdfModal({ doc, onClose }: { doc: PdfDoc; onClose: () => void }) {
       </div>
       <div>
         <label className="label" htmlFor="pdf-link-subj">Matéria</label>
-        <select
+        <Select
           id="pdf-link-subj"
-          className="field"
           value={subjectId}
-          onChange={(e) => { setSubjectId(e.target.value); setTopicId(''); }}
-        >
-          <option value="">Sem matéria vinculada</option>
-          {subjects.map((s) => (
-            <option key={s.id} value={s.id}>{s.name}</option>
-          ))}
-        </select>
+          onChange={(val) => { setSubjectId(val); setTopicId(''); }}
+          ariaLabel="Matéria"
+          options={[
+            { value: '', label: 'Sem matéria vinculada' },
+            ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+          ]}
+        />
       </div>
       {subject && (
         <div>
           <label className="label" htmlFor="pdf-link-top">Assunto / tópico único (opcional)</label>
-          <select
+          <Select
             id="pdf-link-top"
-            className="field"
             value={topicId}
-            onChange={(e) => setTopicId(e.target.value)}
-          >
-            <option value="">Matéria inteira (geral)</option>
-            {subject.topics.map((t) => (
-              <option key={t.id} value={t.id}>
-                {'\u00A0\u00A0'.repeat(t.level * 2)}{t.title}
-              </option>
-            ))}
-          </select>
+            onChange={setTopicId}
+            ariaLabel="Assunto ou tópico único"
+            options={[
+              { value: '', label: 'Matéria inteira (geral)' },
+              ...subject.topics.map((t) => ({ value: t.id, label: t.title, depth: t.level })),
+            ]}
+          />
           <p className="hint">Se este PDF for grande e cobrir vários assuntos, deixe em “Matéria inteira” e use o painel Trechos no leitor para vincular intervalos de páginas a cada assunto.</p>
         </div>
       )}
@@ -1374,9 +1377,10 @@ export function PdfReader({
   useEffect(() => {
     if (!isFocused) return;
     const k = (e: KeyboardEvent) => {
-      if (document.querySelector('.overlay')) return;
+      if (e.defaultPrevented || hasOpenBlockingOverlay() || hasOpenBlockingPopup() || hasOpenFlashcardDrawer()) return;
       const target = e.target as HTMLElement | null;
-      const typing = !!(target && (/INPUT|TEXTAREA|SELECT/.test(target.tagName) || target.isContentEditable));
+      if (isInsideFloatingPanel(target)) return;
+      const typing = isTextInputTarget(target);
       const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
       if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
       if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo(); return; }
@@ -1715,31 +1719,28 @@ function ExcerptsPanel({
         <form className="excerpts-form" onSubmit={submit}>
           <div>
             <label className="label" htmlFor={`ex-subj-${doc.id}`}>Matéria</label>
-            <select
+            <Select
               id={`ex-subj-${doc.id}`}
-              className="field"
               value={subjectId}
-              onChange={(e) => { setSubjectId(e.target.value); setTopicId(''); }}
-            >
-              {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+              onChange={(val) => { setSubjectId(val); setTopicId(''); }}
+              ariaLabel="Matéria"
+              options={subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) }))}
+            />
           </div>
 
           <div>
             <label className="label" htmlFor={`ex-topic-${doc.id}`}>Assunto</label>
-            <select
+            <Select
               id={`ex-topic-${doc.id}`}
-              className="field"
               value={topicId}
-              onChange={(e) => setTopicId(e.target.value)}
-            >
-              <option value="">Escolha o assunto…</option>
-              {topics.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {'\u00A0\u00A0'.repeat(t.level * 2)}{t.title}
-                </option>
-              ))}
-            </select>
+              onChange={setTopicId}
+              ariaLabel="Assunto"
+              placeholder="Escolha o assunto…"
+              options={[
+                { value: '', label: 'Escolha o assunto…' },
+                ...topics.map((t) => ({ value: t.id, label: t.title, depth: t.level })),
+              ]}
+            />
             {topics.length === 0 && <p className="hint">Esta matéria ainda não tem assuntos cadastrados.</p>}
           </div>
 

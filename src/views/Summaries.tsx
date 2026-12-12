@@ -65,9 +65,10 @@ import {
   type TocHeading,
 } from '../lib/summary';
 import SummaryBlockEditor, { type SummaryTool } from '../components/SummaryBlocks';
-import { Collapse, Empty, Mark, Modal, inkVar, useMenu, type MenuItem } from '../components/ui';
+import { Collapse, Empty, Mark, Modal, Select, inkVar, useMenu, type MenuItem } from '../components/ui';
 import { ask } from '../lib/confirm';
-import { googleSearchUrl, uid } from '../lib/util';
+import { googleSearchUrl, inkHex, uid } from '../lib/util';
+import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
 const FONT_STORAGE_KEY = 'vertice-summary-font';
 const MIN_FONT = 13;
@@ -500,32 +501,30 @@ export default function Summaries({ tabsNode, embedded = false }: { tabsNode?: R
               )}
             </div>
 
-            <select
-              className="field sum-filter-select"
+            <Select
+              className="sum-filter-select"
               value={filterSubject}
-              onChange={(e) => setFilterSubject(e.target.value)}
-              aria-label="Filtrar por matéria"
-            >
-              <option value="all">Todas as matérias</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-              {summaries.some((s) => !s.subjectId || !subjectMap.has(s.subjectId)) && (
-                <option value="__none__">Sem matéria</option>
-              )}
-            </select>
+              onChange={setFilterSubject}
+              ariaLabel="Filtrar por matéria"
+              options={[
+                { value: 'all', label: 'Todas as matérias' },
+                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                ...(summaries.some((s) => !s.subjectId || !subjectMap.has(s.subjectId))
+                  ? [{ value: '__none__', label: 'Sem matéria' }]
+                  : []),
+              ]}
+            />
 
-            <select
-              className="field sum-filter-select"
+            <Select
+              className="sum-filter-select"
               value={filterSource}
-              onChange={(e) => setFilterSource(e.target.value as 'all' | SummarySource)}
-              aria-label="Filtrar por fonte"
-            >
-              <option value="all">Todas as fontes</option>
-              {SUMMARY_SOURCES.map((src) => (
-                <option key={src.id} value={src.id}>{src.label}</option>
-              ))}
-            </select>
+              onChange={(val) => setFilterSource(val as 'all' | SummarySource)}
+              ariaLabel="Filtrar por fonte"
+              options={[
+                { value: 'all', label: 'Todas as fontes' },
+                ...SUMMARY_SOURCES.map((src) => ({ value: src.id, label: src.label })),
+              ]}
+            />
 
             <div className="seg" role="group" aria-label="Filtrar por status">
               <button aria-pressed={filterStatus === 'all'} onClick={() => setFilterStatus('all')}>
@@ -1070,8 +1069,7 @@ export function SummaryReader({
   useEffect(() => {
     if (!isFocused || editing) return;
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+      if (e.defaultPrevented || shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) {
         return;
       }
       const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
@@ -1957,33 +1955,29 @@ function SummaryEditor({
           </div>
           <div>
             <label className="label" htmlFor="se-subj">Matéria</label>
-            <select
+            <Select
               id="se-subj"
-              className="field"
               value={subjectId}
-              onChange={(e) => {
-                setSubjectId(e.target.value);
+              onChange={(val) => {
+                setSubjectId(val);
                 setTopicIds([]);
               }}
-            >
-              <option value="">Sem matéria</option>
-              {subjects.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
+              ariaLabel="Matéria"
+              options={[
+                { value: '', label: 'Sem matéria' },
+                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+              ]}
+            />
           </div>
           <div>
             <label className="label" htmlFor="se-src">Fonte</label>
-            <select
+            <Select
               id="se-src"
-              className="field"
               value={source}
-              onChange={(e) => setSource(e.target.value as SummarySource)}
-            >
-              {SUMMARY_SOURCES.map((s) => (
-                <option key={s.id} value={s.id}>{s.label}</option>
-              ))}
-            </select>
+              onChange={(val) => setSource(val as SummarySource)}
+              ariaLabel="Fonte"
+              options={SUMMARY_SOURCES.map((s) => ({ value: s.id, label: s.label }))}
+            />
           </div>
           <div>
             <label className="label" htmlFor="se-srclbl">Detalhe da fonte (opcional)</label>
@@ -1997,15 +1991,16 @@ function SummaryEditor({
           </div>
           <div>
             <label className="label" htmlFor="se-status">Situação</label>
-            <select
+            <Select
               id="se-status"
-              className="field"
               value={status}
-              onChange={(e) => setStatus(e.target.value as SummaryStatus)}
-            >
-              <option value="a-conferir">A conferir</option>
-              <option value="conferido">Conferido</option>
-            </select>
+              onChange={(val) => setStatus(val as SummaryStatus)}
+              ariaLabel="Situação"
+              options={[
+                { value: 'a-conferir', label: 'A conferir' },
+                { value: 'conferido', label: 'Conferido' },
+              ]}
+            />
           </div>
           <div className="sum-span-2">
             <label className="label" htmlFor="se-notes">Pontos a conferir (opcional)</label>
@@ -2243,30 +2238,26 @@ function CreateSummaryModal({
         </div>
         <div>
           <label className="label" htmlFor="cm-subj">Matéria</label>
-          <select
+          <Select
             id="cm-subj"
-            className="field"
             value={subjectId}
-            onChange={(e) => handleSubjectChange(e.target.value)}
-          >
-            <option value="">Sem matéria</option>
-            {subjects.map((s) => (
-              <option key={s.id} value={s.id}>{s.name}</option>
-            ))}
-          </select>
+            onChange={handleSubjectChange}
+            ariaLabel="Matéria"
+            options={[
+              { value: '', label: 'Sem matéria' },
+              ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+            ]}
+          />
         </div>
         <div>
           <label className="label" htmlFor="cm-src">Fonte</label>
-          <select
+          <Select
             id="cm-src"
-            className="field"
             value={source}
-            onChange={(e) => setSource(e.target.value as SummarySource)}
-          >
-            {SUMMARY_SOURCES.map((s) => (
-              <option key={s.id} value={s.id}>{s.label}</option>
-            ))}
-          </select>
+            onChange={(val) => setSource(val as SummarySource)}
+            ariaLabel="Fonte"
+            options={SUMMARY_SOURCES.map((s) => ({ value: s.id, label: s.label }))}
+          />
         </div>
         <div>
           <label className="label" htmlFor="cm-srclbl">Detalhe da fonte (opcional)</label>
@@ -2558,17 +2549,16 @@ function BatchImportReportModal({
 
                   <div className="sum-batch-subj-row">
                     <label className="label" htmlFor={`bs-${entry.id}`} style={{ margin: 0 }}>Matéria</label>
-                    <select
+                    <Select
                       id={`bs-${entry.id}`}
-                      className="field"
                       value={entry.subjectId || ''}
-                      onChange={(e) => handleSubjectPick(entry, e.target.value)}
-                    >
-                      <option value="">Sem matéria</option>
-                      {subjects.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </select>
+                      onChange={(val) => handleSubjectPick(entry, val)}
+                      ariaLabel="Matéria"
+                      options={[
+                        { value: '', label: 'Sem matéria' },
+                        ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                      ]}
+                    />
                     {hasUnmatched && entry.subjectId && (
                       <button
                         type="button"

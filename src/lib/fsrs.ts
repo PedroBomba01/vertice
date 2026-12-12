@@ -771,12 +771,128 @@ export function countTodayLogs(logs: FlashcardReviewLog[], now = Date.now()): To
   return { newDoneToday, reviewDoneToday, startOfTodayMs, endOfTodayMs, todayStr };
 }
 
+export interface ReviewOrderMaps {
+  newRank: Map<string, number>;
+  reviewRank: Map<string, number>;
+  displayRank: Map<string, number>;
+  nextFallbackRank: number;
+  salt: number;
+}
+
+export interface BuildReviewQueueOptions {
+  orderMaps?: ReviewOrderMaps;
+}
+
+function shuffleInPlace<T>(arr: T[], rng: () => number): T[] {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+function hashUnit(salt: number, id: string): number {
+  let h = (salt ^ 0x811c9dc5) >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return (h >>> 0) / 4294967296;
+}
+
+function assignDeckBalancedRanks(cards: Flashcard[], rng: () => number): Map<string, number> {
+  const buckets = new Map<string, Flashcard[]>();
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    const key = c.subjectId || '_none';
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+    }
+    list.push(c);
+  }
+
+  for (const list of buckets.values()) {
+    shuffleInPlace(list, rng);
+  }
+
+  const ranks = new Map<string, number>();
+  let rank = 0;
+  let active = Array.from(buckets.keys());
+  const cursors = new Map<string, number>();
+  for (const k of active) cursors.set(k, 0);
+
+  while (active.length > 0) {
+    shuffleInPlace(active, rng);
+    const nextActive: string[] = [];
+    for (let i = 0; i < active.length; i++) {
+      const k = active[i];
+      const bucket = buckets.get(k)!;
+      const idx = cursors.get(k)!;
+      ranks.set(bucket[idx].id, rank++);
+      if (idx + 1 < bucket.length) {
+        cursors.set(k, idx + 1);
+        nextActive.push(k);
+      }
+    }
+    active = nextActive;
+  }
+
+  return ranks;
+}
+
+export function createReviewOrderMaps(
+  cards: Flashcard[],
+  rng: () => number = Math.random,
+): ReviewOrderMaps {
+  const newCards: Flashcard[] = [];
+  const reviewCards: Flashcard[] = [];
+  const byDeck = new Map<string, Flashcard[]>();
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    if (c.state === 'new') newCards.push(c);
+    else if (c.state === 'review') reviewCards.push(c);
+    const dk = c.subjectId || '_none';
+    let bucket = byDeck.get(dk);
+    if (!bucket) {
+      bucket = [];
+      byDeck.set(dk, bucket);
+    }
+    bucket.push(c);
+  }
+
+  const newRank = assignDeckBalancedRanks(newCards, rng);
+  const reviewRank = assignDeckBalancedRanks(reviewCards, rng);
+  const displayRank = new Map<string, number>();
+
+  for (const bucket of byDeck.values()) {
+    shuffleInPlace(bucket, rng);
+    const len = bucket.length;
+    for (let i = 0; i < len; i++) {
+      displayRank.set(bucket[i].id, (i + rng()) / len);
+    }
+  }
+
+  return {
+    newRank,
+    reviewRank,
+    displayRank,
+    nextFallbackRank: cards.length + 1000,
+    salt: Math.floor(rng() * 0xffffffff) >>> 0,
+  };
+}
+
 export function buildReviewQueue(
   cards: Flashcard[],
   logs: FlashcardReviewLog[],
   rawSettings?: Partial<FlashcardSettings>,
   now = Date.now(),
   precomputedToday?: TodayLogCounts,
+  options?: BuildReviewQueueOptions,
 ): DueBreakdown {
   const cfg = resolveFlashcardSettings(rawSettings);
   const counts = precomputedToday ?? countTodayLogs(logs, now);
@@ -807,6 +923,35 @@ export function buildReviewQueue(
     }
   }
 
+  const maps = options?.orderMaps;
+  if (maps) {
+    const getDisplay = (c: Flashcard) => maps.displayRank.get(c.id) ?? hashUnit(maps.salt, c.id);
+    const getReviewRank = (c: Flashcard) =>
+      maps.reviewRank.get(c.id) ?? maps.nextFallbackRank + hashUnit(maps.salt, c.id);
+    const getNewRank = (c: Flashcard) =>
+      maps.newRank.get(c.id) ?? maps.nextFallbackRank + hashUnit(maps.salt, c.id);
+
+    learning.sort((a, b) => a.dueAt - b.dueAt || getDisplay(a) - getDisplay(b));
+    learningAhead.sort((a, b) => a.dueAt - b.dueAt || getDisplay(a) - getDisplay(b));
+    reviews.sort((a, b) => getReviewRank(a) - getReviewRank(b));
+    news.sort((a, b) => getNewRank(a) - getNewRank(b));
+
+    const selectedReviews = reviews.slice(0, remainingReview);
+    const selectedNew = news.slice(0, remainingNew);
+    const mixedMain = [...selectedReviews, ...selectedNew].sort(
+      (a, b) => getDisplay(a) - getDisplay(b) || a.id.localeCompare(b.id),
+    );
+    const queue: Flashcard[] = [...learning, ...mixedMain, ...learningAhead];
+
+    return {
+      newCount: selectedNew.length,
+      learningCount: learning.length + learningAhead.length,
+      reviewCount: selectedReviews.length,
+      totalDue: queue.length,
+      queue,
+    };
+  }
+
   learning.sort((a, b) => a.dueAt - b.dueAt);
   learningAhead.sort((a, b) => a.dueAt - b.dueAt);
   reviews.sort((a, b) => a.dueAt - b.dueAt);
@@ -815,7 +960,7 @@ export function buildReviewQueue(
   const selectedReviews = reviews.slice(0, remainingReview);
   const selectedNew = news.slice(0, remainingNew);
 
-  // Ordem Anki: aprendizagem vencida primeiro, depois revisões + novos intercalados, depois aprendizagem próxima (learn-ahead)
+  // Ordem Anki: aprendizagem vencida primeiro, depois revisões + novos, depois aprendizagem próxima (learn-ahead)
   const queue: Flashcard[] = [...learning, ...selectedReviews, ...selectedNew, ...learningAhead];
 
   return {
