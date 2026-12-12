@@ -7,7 +7,7 @@ import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
 import { ANKI_SUBJECT_ID, durationOf, restoreTimer, sessionTimestampForDay, toSavedTimer, upsertFocusSession, type Timer } from './timer';
-import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, isSameClozeNote, removeClozeCardFromList, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey } from './fsrs';
+import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, isSameClozeNote, moveDeckInLayout, removeClozeCardFromList, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey, type DeckDropPosition } from './fsrs';
 
 export { ANKI_SUBJECT_ID };
 export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'flashcards' | 'marcacoes' | 'lixeira';
@@ -192,6 +192,8 @@ interface State {
   moveFlashcardsDeck(ids: string[], subjectId?: string): void;
   updateFlashcardSettings(patch: Partial<FlashcardSettings>): void;
   updateFlashcardDeckOverride(deckId: string, override: FlashcardDeckOverride | null): void;
+  moveFlashcardDeckHierarchy(orderedIds: string[], draggedId: string, targetId: string, position: DeckDropPosition): void;
+  toggleFlashcardDeckCollapsed(deckId: string): void;
 
   // lixeira
   restoreTrashItem(trashId: string): boolean;
@@ -1794,6 +1796,44 @@ export const useStore = create<State>((set, get) => {
             flashcards: resolveFlashcardSettings({
               ...cur,
               deckOverrides: nextOverrides,
+            }),
+          },
+        };
+      });
+    },
+    moveFlashcardDeckHierarchy(orderedIds, draggedId, targetId, position) {
+      mut((d) => {
+        const cur = resolveFlashcardSettings(d.settings.flashcards);
+        const nextLayout = moveDeckInLayout(orderedIds, cur.deckLayout, draggedId, targetId, position);
+        return {
+          ...d,
+          settings: {
+            ...d.settings,
+            flashcards: resolveFlashcardSettings({
+              ...cur,
+              deckLayout: nextLayout,
+            }),
+          },
+        };
+      });
+    },
+    toggleFlashcardDeckCollapsed(deckId) {
+      if (!deckId) return;
+      mut((d) => {
+        const cur = resolveFlashcardSettings(d.settings.flashcards);
+        const layout = { ...(cur.deckLayout || {}) };
+        const prev = layout[deckId] || { order: 0 };
+        layout[deckId] = {
+          ...prev,
+          collapsed: !prev.collapsed,
+        };
+        return {
+          ...d,
+          settings: {
+            ...d.settings,
+            flashcards: resolveFlashcardSettings({
+              ...cur,
+              deckLayout: layout,
             }),
           },
         };

@@ -91,6 +91,12 @@ export interface FlashcardDeckOverride {
   burySiblings?: boolean;
 }
 
+export interface FlashcardDeckLayoutNode {
+  parentId?: string;
+  order: number;
+  collapsed?: boolean;
+}
+
 export interface FlashcardSettings {
   dailyNewLimit: number;
   dailyReviewLimit: number;
@@ -105,6 +111,7 @@ export interface FlashcardSettings {
   fontScale?: number; // escala do texto no revisor (0.75 – 1.5, padrão 1)
   cardStyle?: FlashcardCardStyle; // 'paper' (papel + cabeçalho azul) ou 'theme' (segue tema do app)
   deckOverrides?: Record<string, FlashcardDeckOverride>;
+  deckLayout?: Record<string, FlashcardDeckLayoutNode>;
 }
 
 export interface Settings {

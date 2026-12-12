@@ -15,10 +15,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  CornerUpLeft,
   Download,
   ExternalLink,
   FileText,
   Globe,
+  GripVertical,
   Layers,
   ListChecks,
   MoreHorizontal,
@@ -52,7 +54,9 @@ import type {
 } from '../lib/types';
 import {
   buildDailyReviewSeries,
+  buildDeckHierarchy,
   buildReviewQueue,
+  canDropDeck,
   countTodayLogs,
   extractClozeTerms,
   flashcardColorVars,
@@ -66,6 +70,7 @@ import {
   resolveFlashcardSettings,
   sanitizeFlashcardHtml,
   type BrowseCardGroup,
+  type DeckDropPosition,
 } from '../lib/fsrs';
 import { dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
 import { Collapse, Empty, Mark, Modal, Toggle } from '../components/ui';
@@ -78,6 +83,7 @@ const LOAD_MORE_STEP = 60;
 
 interface ReviewScope {
   subjectId?: string;
+  subjectIds?: string[];
   topicId?: string;
   label: string;
 }
@@ -86,6 +92,12 @@ interface DeckSummary {
   id: string;
   name: string;
   ink?: Subject['ink'];
+  depth: number;
+  parentId?: string;
+  hasChildren: boolean;
+  collapsed: boolean;
+  directChildrenCount: number;
+  subtreeIds: string[];
   total: number;
   mastered: number;
   hasCustomSettings: boolean;
@@ -201,6 +213,8 @@ export default function Flashcards({
     restoreFlashcardSnapshot,
     updateFlashcardSettings,
     updateFlashcardDeckOverride,
+    moveFlashcardDeckHierarchy,
+    toggleFlashcardDeckCollapsed,
     notify,
   } = useStore.getState();
 
@@ -210,6 +224,12 @@ export default function Flashcards({
   const [openMenuDeckId, setOpenMenuDeckId] = useState<string | null>(null);
   const [renameDeck, setRenameDeck] = useState<{ id: string; name: string } | null>(null);
   const [settingsDeck, setSettingsDeck] = useState<{ id: string; name: string } | null>(null);
+  const [deckDrag, setDeckDrag] = useState<{
+    fromId: string;
+    fromDepth: number;
+    overId: string | null;
+    pos: DeckDropPosition;
+  } | null>(null);
 
   // Filtros de Explorar
   const [query, setQuery] = useState('');
@@ -316,56 +336,129 @@ export default function Flashcards({
     return map;
   }, [scopedCards]);
 
-  // Baralhos agrupados por matéria
-  const decks = useMemo<DeckSummary[]>(() => {
-    const list: DeckSummary[] = [];
+  // Baralhos agrupados por matéria e organizados na hierarquia escolhida pelo usuário
+  const deckTree = useMemo(() => {
+    type BaseDeck = {
+      id: string;
+      name: string;
+      ink?: Subject['ink'];
+      directDue: number;
+      directTotal: number;
+    };
 
+    const activeIds = new Set<string>();
     for (const s of subjects) {
       if (scopeSubjectId && s.id !== scopeSubjectId) continue;
       const cards = cardsByDeck.get(s.id) || [];
-      if (!cards.length && !scopeSubjectId) continue;
+      if (cards.length > 0 || scopeSubjectId) {
+        activeIds.add(s.id);
+      }
+    }
+    if (!scopeSubjectId) {
+      const unassigned = cardsByDeck.get(NO_SUBJECT);
+      if (unassigned && unassigned.length) activeIds.add(NO_SUBJECT);
+    }
+
+    // Mantém baralhos pais ativos caso tenham subbaralhos com cards
+    if (!scopeSubjectId && fcSettings.deckLayout) {
+      const subjectIdSet = new Set(subjects.map((s) => s.id));
+      const pending = Array.from(activeIds);
+      while (pending.length > 0) {
+        const cur = pending.pop()!;
+        const parentId = fcSettings.deckLayout[cur]?.parentId;
+        if (parentId && subjectIdSet.has(parentId) && !activeIds.has(parentId)) {
+          activeIds.add(parentId);
+          pending.push(parentId);
+        }
+      }
+    }
+
+    const baseList: BaseDeck[] = [];
+    for (const s of subjects) {
+      if (!activeIds.has(s.id)) continue;
+      const cards = cardsByDeck.get(s.id) || [];
       const deckCfg = resolveDeckFlashcardSettings(fcSettings, s.id);
       const due = buildReviewQueue(cards, allLogs, deckCfg, nowTick, todayCounts);
-      let mastered = 0;
-      for (let i = 0; i < cards.length; i++) {
-        const c = cards[i];
-        if (!c.suspended && c.state === 'review' && c.scheduledDays >= 7) mastered++;
-      }
-      list.push({
+      baseList.push({
         id: s.id,
         name: s.name,
         ink: s.ink,
-        total: cards.length,
-        mastered,
-        hasCustomSettings: Boolean(fcSettings.deckOverrides?.[s.id]),
-        due,
+        directDue: due.totalDue,
+        directTotal: cards.length,
       });
     }
 
-    if (!scopeSubjectId) {
-      const unassigned = cardsByDeck.get(NO_SUBJECT);
-      if (unassigned && unassigned.length) {
-        const deckCfg = resolveDeckFlashcardSettings(fcSettings, NO_SUBJECT);
-        const due = buildReviewQueue(unassigned, allLogs, deckCfg, nowTick, todayCounts);
-        let mastered = 0;
-        for (let i = 0; i < unassigned.length; i++) {
-          const c = unassigned[i];
-          if (!c.suspended && c.state === 'review' && c.scheduledDays >= 7) mastered++;
-        }
-        list.push({
-          id: NO_SUBJECT,
-          name: 'Sem matéria',
-          total: unassigned.length,
-          mastered,
-          hasCustomSettings: Boolean(fcSettings.deckOverrides?.[NO_SUBJECT]),
-          due,
-        });
-      }
+    if (activeIds.has(NO_SUBJECT)) {
+      const unassigned = cardsByDeck.get(NO_SUBJECT) || [];
+      const deckCfg = resolveDeckFlashcardSettings(fcSettings, NO_SUBJECT);
+      const due = buildReviewQueue(unassigned, allLogs, deckCfg, nowTick, todayCounts);
+      baseList.push({
+        id: NO_SUBJECT,
+        name: 'Sem matéria',
+        directDue: due.totalDue,
+        directTotal: unassigned.length,
+      });
     }
 
-    list.sort((a, b) => b.due.totalDue - a.due.totalDue || b.total - a.total);
-    return list;
+    baseList.sort(
+      (a, b) =>
+        b.directDue - a.directDue ||
+        b.directTotal - a.directTotal ||
+        a.name.localeCompare(b.name, 'pt-BR'),
+    );
+
+    const hierarchy = buildDeckHierarchy(baseList, scopeSubjectId ? undefined : fcSettings.deckLayout);
+
+    const summarize = (node: (typeof hierarchy.all)[number]): DeckSummary => {
+      const subtreeIds = [node.item.id, ...node.descendantIds];
+      const subtreeCards: Flashcard[] = [];
+      let mastered = 0;
+      for (const did of subtreeIds) {
+        const list = cardsByDeck.get(did);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          subtreeCards.push(c);
+          if (!c.suspended && c.state === 'review' && c.scheduledDays >= 7) mastered++;
+        }
+      }
+      const deckCfg = resolveDeckFlashcardSettings(fcSettings, node.item.id);
+      const due = buildReviewQueue(subtreeCards, allLogs, deckCfg, nowTick, todayCounts);
+      return {
+        id: node.item.id,
+        name: node.item.name,
+        ink: node.item.ink,
+        depth: node.depth,
+        parentId: node.parentId,
+        hasChildren: node.hasChildren,
+        collapsed: node.collapsed,
+        directChildrenCount: node.childIds.length,
+        subtreeIds,
+        total: subtreeCards.length,
+        mastered,
+        hasCustomSettings: Boolean(fcSettings.deckOverrides?.[node.item.id]),
+        due,
+      };
+    };
+
+    const visibleDecks = hierarchy.visible.map(summarize);
+    const allDecks = hierarchy.all.map(summarize);
+    const subtreeMap = new Map<string, Set<string>>();
+    for (const d of allDecks) {
+      subtreeMap.set(d.id, new Set(d.subtreeIds));
+    }
+
+    return {
+      visibleDecks,
+      allDecks,
+      orderedIds: hierarchy.orderedIds,
+      subtreeMap,
+    };
   }, [subjects, cardsByDeck, scopeSubjectId, allLogs, fcSettings, nowTick, todayCounts]);
+
+  const decks = deckTree.visibleDecks;
+  const hasAnyNestedDeck = useMemo(() => deckTree.allDecks.some((d) => d.depth > 0), [deckTree.allDecks]);
+  const canDragDecks = !scopeSubjectId && deckTree.allDecks.length > 1;
 
   // Agrupa notas Cloze irmãs (c1, c2, ...) em 1 único item no Explorar + pré-calcula busca
   const browseGroups = useMemo(() => groupFlashcardsForBrowse(scopedCards), [scopedCards]);
@@ -384,12 +477,19 @@ export default function Flashcards({
     const q = deferredQuery.trim().toLowerCase();
     const endMs = todayCounts.endOfTodayMs;
     const learnCutoff = nowTick + 20 * 60000;
+    const filterSubtree = !scopeSubjectId && filterSubj !== 'all' ? deckTree.subtreeMap.get(filterSubj) : undefined;
 
     return browseGroups.filter((g) => {
       const p = g.primary;
       if (!scopeSubjectId && filterSubj !== 'all') {
-        if (filterSubj === NO_SUBJECT && p.subjectId) return false;
-        if (filterSubj !== NO_SUBJECT && p.subjectId !== filterSubj) return false;
+        const cardDeck = p.subjectId || NO_SUBJECT;
+        if (filterSubtree) {
+          if (!filterSubtree.has(cardDeck)) return false;
+        } else if (filterSubj === NO_SUBJECT && p.subjectId) {
+          return false;
+        } else if (filterSubj !== NO_SUBJECT && p.subjectId !== filterSubj) {
+          return false;
+        }
       }
       if (filterTag !== 'all' && !g.tags.includes(filterTag)) return false;
 
@@ -414,7 +514,7 @@ export default function Flashcards({
       if (q && !g.searchText.includes(q)) return false;
       return true;
     });
-  }, [browseGroups, scopeSubjectId, filterSubj, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, nowTick]);
+  }, [browseGroups, scopeSubjectId, filterSubj, deckTree.subtreeMap, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, nowTick]);
 
   // Reinicia paginação ao mudar filtros ou aba
   useEffect(() => {
@@ -523,12 +623,21 @@ export default function Flashcards({
 
   const deleteDeckCards = async (d: DeckSummary) => {
     setOpenMenuDeckId(null);
-    const ids = (cardsByDeck.get(d.id) || []).map((c) => c.id);
+    const ids: string[] = [];
+    for (const did of d.subtreeIds) {
+      const list = cardsByDeck.get(did);
+      if (list) {
+        for (const c of list) ids.push(c.id);
+      }
+    }
     if (!ids.length) return;
+    const hasSubdecks = d.subtreeIds.length > 1;
     const ok = await ask(
-      `Apagar ${ids.length} ${ids.length === 1 ? 'card' : 'cards'} de "${d.name}"?`,
+      `Apagar ${ids.length} ${ids.length === 1 ? 'card' : 'cards'} de "${d.name}"${hasSubdecks ? ' e subbaralhos' : ''}?`,
       {
-        text: 'Os flashcards deste baralho serão removidos permanentemente (a matéria do edital não é afetada).',
+        text: hasSubdecks
+          ? 'Os flashcards deste baralho e de seus subbaralhos serão removidos permanentemente (as matérias do edital não são afetadas).'
+          : 'Os flashcards deste baralho serão removidos permanentemente (a matéria do edital não é afetada).',
         action: 'Apagar baralho',
         danger: true,
       },
@@ -549,9 +658,6 @@ export default function Flashcards({
           <div className="actions">
             <button type="button" className="btn" onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })} title="Importar do Anki ou exportar baralhos">
               <ArrowUpDown size={14} />Anki
-            </button>
-            <button type="button" className="icon-btn" onClick={openFcSettings} title="Abrir ajustes de Flashcards / Anki" aria-label="Ajustes de flashcards">
-              <Settings2 size={16} />
             </button>
             <button type="button" className="btn" onClick={openNew}>
               <Plus size={14} />Novo card
@@ -646,7 +752,7 @@ export default function Flashcards({
             <div className="fc-subtabs">
               <div className="seg" role="tablist" aria-label="Visualização dos flashcards">
                 <button type="button" role="tab" aria-pressed={tab === 'baralhos'} onClick={() => switchTab('baralhos')}>
-                  Baralhos ({decks.length})
+                  Baralhos ({deckTree.allDecks.length})
                 </button>
                 <button
                   type="button"
@@ -667,24 +773,117 @@ export default function Flashcards({
               {decks.map((d) => {
                 const progress = d.total > 0 ? d.mastered / d.total : 0;
                 const menuOpen = openMenuDeckId === d.id;
+                const isDragging = deckDrag?.fromId === d.id;
+                const dropPos = deckDrag && deckDrag.overId === d.id && deckDrag.fromId !== d.id ? deckDrag.pos : null;
+                const rowClass = [
+                  'fc-deck-row',
+                  d.depth > 0 ? 'nested' : '',
+                  menuOpen ? 'menu-open' : '',
+                  isDragging ? 'dragging' : '',
+                  dropPos === 'before' ? 'drop-before' : '',
+                  dropPos === 'after' ? 'drop-after' : '',
+                  dropPos === 'inside' ? 'drop-inside' : '',
+                ].filter(Boolean).join(' ');
+
                 return (
-                  <div key={d.id} className={`fc-deck-row${menuOpen ? ' menu-open' : ''}`}>
-                    <button
-                      type="button"
-                      className="fc-deck-main"
-                      onClick={() => openDeckInBrowse(d.id)}
-                    >
-                      <span className="fc-deck-title">
-                        {d.ink ? <Mark ink={d.ink} progress={progress}>{d.name}</Mark> : d.name}
-                        {d.hasCustomSettings && (
-                          <span className="fc-deck-custom-dot" title="Baralho com limites personalizados" />
-                        )}
-                      </span>
-                      <span className="fc-deck-sub num">
-                        {d.total} {d.total === 1 ? 'card' : 'cards'}
-                        {d.mastered > 0 ? ` · ${d.mastered} consolidado${d.mastered === 1 ? '' : 's'}` : ''}
-                      </span>
-                    </button>
+                  <div
+                    key={d.id}
+                    className={rowClass}
+                    style={{ '--fc-deck-depth': d.depth } as CSSProperties}
+                    draggable={canDragDecks && !menuOpen && !renameDeck && !settingsDeck}
+                    onDragStart={(e) => {
+                      if (!canDragDecks) return;
+                      setOpenMenuDeckId(null);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', d.id);
+                      setDeckDrag({ fromId: d.id, fromDepth: d.depth, overId: null, pos: 'after' });
+                    }}
+                    onDragOver={(e) => {
+                      if (!deckDrag) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = (e.clientY - rect.top) / Math.max(1, rect.height);
+                      const pos: DeckDropPosition = ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'inside';
+                      if (!canDropDeck(deckTree.orderedIds, fcSettings.deckLayout, deckDrag.fromId, d.id, pos)) {
+                        e.dataTransfer.dropEffect = 'none';
+                        if (deckDrag.overId !== null) {
+                          setDeckDrag((cur) => (cur ? { ...cur, overId: null } : cur));
+                        }
+                        return;
+                      }
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (deckDrag.overId !== d.id || deckDrag.pos !== pos) {
+                        setDeckDrag((cur) => (cur ? { ...cur, overId: d.id, pos } : cur));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (!deckDrag) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const ratio = (e.clientY - rect.top) / Math.max(1, rect.height);
+                      const pos: DeckDropPosition = ratio < 0.28 ? 'before' : ratio > 0.72 ? 'after' : 'inside';
+                      if (canDropDeck(deckTree.orderedIds, fcSettings.deckLayout, deckDrag.fromId, d.id, pos)) {
+                        moveFlashcardDeckHierarchy(deckTree.orderedIds, deckDrag.fromId, d.id, pos);
+                      }
+                      setDeckDrag(null);
+                    }}
+                    onDragEnd={() => setDeckDrag(null)}
+                  >
+                    <div className="fc-deck-lead">
+                      {canDragDecks && (
+                        <span
+                          className="fc-deck-grip"
+                          title="Arrastar para reordenar ou colocar dentro de outro baralho"
+                          aria-hidden="true"
+                        >
+                          <GripVertical size={14} />
+                        </span>
+                      )}
+                      {d.depth > 0 && <span className="fc-deck-indent" aria-hidden="true" />}
+                      {d.hasChildren ? (
+                        <button
+                          type="button"
+                          className="fc-deck-toggle"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFlashcardDeckCollapsed(d.id);
+                          }}
+                          title={d.collapsed ? 'Expandir subbaralhos' : 'Recolher subbaralhos'}
+                          aria-label={d.collapsed ? `Expandir ${d.name}` : `Recolher ${d.name}`}
+                          aria-expanded={!d.collapsed}
+                        >
+                          {d.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                        </button>
+                      ) : hasAnyNestedDeck ? (
+                        <span className="fc-deck-toggle-spacer" aria-hidden="true" />
+                      ) : null}
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        className="fc-deck-main"
+                        onClick={() => openDeckInBrowse(d.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openDeckInBrowse(d.id);
+                          }
+                        }}
+                      >
+                        <span className="fc-deck-title">
+                          {d.ink ? <Mark ink={d.ink} progress={progress}>{d.name}</Mark> : d.name}
+                          {d.hasCustomSettings && (
+                            <span className="fc-deck-custom-dot" title="Baralho com limites personalizados" />
+                          )}
+                        </span>
+                        <span className="fc-deck-sub num">
+                          {d.total} {d.total === 1 ? 'card' : 'cards'}
+                          {d.hasChildren
+                            ? ` · ${d.directChildrenCount} ${d.directChildrenCount === 1 ? 'subbaralho' : 'subbaralhos'}`
+                            : ''}
+                          {d.mastered > 0 ? ` · ${d.mastered} consolidado${d.mastered === 1 ? '' : 's'}` : ''}
+                        </span>
+                      </div>
+                    </div>
                     <div className="fc-deck-counts num" aria-label="Contadores de revisão">
                       <span className={`fc-cnt new${d.due.newCount === 0 ? ' zero' : ''}`} title="Novos">
                         <b>{d.due.newCount}</b> novos
@@ -704,6 +903,7 @@ export default function Flashcards({
                         onClick={() =>
                           startReview({
                             subjectId: d.id,
+                            subjectIds: d.subtreeIds.length > 1 ? d.subtreeIds : undefined,
                             label: d.name,
                           })
                         }
@@ -736,6 +936,19 @@ export default function Flashcards({
                             >
                               <Pencil size={14} />Renomear
                             </button>
+                            {d.depth > 0 && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="fc-deck-menu-item"
+                                onClick={() => {
+                                  setOpenMenuDeckId(null);
+                                  moveFlashcardDeckHierarchy(deckTree.orderedIds, d.id, '', 'root');
+                                }}
+                              >
+                                <CornerUpLeft size={14} />Mover para o nível principal
+                              </button>
+                            )}
                             <button
                               type="button"
                               role="menuitem"
@@ -774,6 +987,25 @@ export default function Flashcards({
                   </div>
                 );
               })}
+              {deckDrag && deckDrag.fromDepth > 0 && (
+                <div
+                  className={`fc-deck-root-drop${deckDrag.pos === 'root' && deckDrag.overId === '__root__' ? ' over' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (deckDrag.overId !== '__root__' || deckDrag.pos !== 'root') {
+                      setDeckDrag((cur) => (cur ? { ...cur, overId: '__root__', pos: 'root' } : cur));
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    moveFlashcardDeckHierarchy(deckTree.orderedIds, deckDrag.fromId, '', 'root');
+                    setDeckDrag(null);
+                  }}
+                >
+                  Soltar aqui para mover para o nível principal
+                </div>
+              )}
             </div>
             <ReviewsPerDayChart
               logs={allLogs}
@@ -804,10 +1036,20 @@ export default function Flashcards({
                     }}
                   >
                     <option value="all">Todas as matérias</option>
-                    {subjects.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                    {deckTree.allDecks.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.depth > 0 ? `${'\u00A0\u00A0'.repeat(d.depth)}↳ ` : ''}
+                        {d.name}
+                      </option>
                     ))}
-                    <option value={NO_SUBJECT}>Sem matéria</option>
+                    {subjects
+                      .filter((s) => !deckTree.subtreeMap.has(s.id))
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    {!deckTree.subtreeMap.has(NO_SUBJECT) && (
+                      <option value={NO_SUBJECT}>Sem matéria</option>
+                    )}
                   </select>
                 )}
                 <select
@@ -1730,6 +1972,15 @@ function ReviewSession({
   const initialTotalRef = useRef<number>(0);
 
   const scopeCards = useMemo(() => {
+    if (scope.subjectIds?.length) {
+      const allowed = new Set(scope.subjectIds);
+      return allCards.filter((c) => {
+        const deckKey = c.subjectId || NO_SUBJECT;
+        if (!allowed.has(deckKey)) return false;
+        if (scope.topicId && c.topicId !== scope.topicId) return false;
+        return true;
+      });
+    }
     if (!scope.subjectId && !scope.topicId) return allCards;
     return allCards.filter((c) => {
       if (scope.subjectId === NO_SUBJECT) {
@@ -1740,7 +1991,7 @@ function ReviewSession({
       if (scope.topicId && c.topicId !== scope.topicId) return false;
       return true;
     });
-  }, [allCards, scope.subjectId, scope.topicId]);
+  }, [allCards, scope.subjectId, scope.subjectIds, scope.topicId]);
 
   const breakdown = useMemo(
     () => buildReviewQueue(scopeCards, allLogs || [], fcSettings, now),

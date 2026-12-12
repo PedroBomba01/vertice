@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import type {
   Flashcard,
+  FlashcardDeckLayoutNode,
   FlashcardDeckOverride,
   FlashcardFormatColor,
   FlashcardRating,
@@ -57,8 +58,298 @@ function sanitizeDeckOverrides(
   return count > 0 ? out : undefined;
 }
 
+export function sanitizeDeckLayout(
+  raw?: Record<string, FlashcardDeckLayoutNode>,
+): Record<string, FlashcardDeckLayoutNode> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, FlashcardDeckLayoutNode> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    if (!k || !v || typeof v !== 'object') continue;
+    const order =
+      typeof v.order === 'number' && Number.isFinite(v.order)
+        ? Math.max(0, Math.round(v.order))
+        : 0;
+    const rawParent =
+      typeof v.parentId === 'string' && v.parentId.trim() && v.parentId.trim() !== k
+        ? v.parentId.trim()
+        : undefined;
+    const item: FlashcardDeckLayoutNode = { order };
+    if (rawParent) item.parentId = rawParent;
+    if (v.collapsed === true) item.collapsed = true;
+    out[k] = item;
+    count++;
+  }
+  if (count === 0) return undefined;
+
+  // Quebra ciclos caso existam em dados importados/editados
+  for (const id of Object.keys(out)) {
+    const seen = new Set<string>([id]);
+    let cur = out[id]?.parentId;
+    while (cur) {
+      if (seen.has(cur)) {
+        delete out[id].parentId;
+        break;
+      }
+      seen.add(cur);
+      cur = out[cur]?.parentId;
+    }
+  }
+  return out;
+}
+
+export type DeckDropPosition = 'before' | 'inside' | 'after' | 'root';
+
+export interface DeckHierarchyNode<T extends { id: string }> {
+  item: T;
+  depth: number;
+  parentId?: string;
+  childIds: string[];
+  descendantIds: string[];
+  hasChildren: boolean;
+  collapsed: boolean;
+}
+
+export interface DeckHierarchyResult<T extends { id: string }> {
+  visible: DeckHierarchyNode<T>[];
+  all: DeckHierarchyNode<T>[];
+  byId: Map<string, DeckHierarchyNode<T>>;
+  orderedIds: string[];
+}
+
+export function buildDeckHierarchy<T extends { id: string }>(
+  items: T[],
+  layout?: Record<string, FlashcardDeckLayoutNode>,
+): DeckHierarchyResult<T> {
+  const itemMap = new Map<string, T>();
+  const fallbackIndex = new Map<string, number>();
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (itemMap.has(it.id)) continue;
+    itemMap.set(it.id, it);
+    fallbackIndex.set(it.id, i);
+  }
+
+  // Determina parentId válido dentro dos baralhos ativos e sem ciclos
+  const parentOf = new Map<string, string | undefined>();
+  for (const id of itemMap.keys()) {
+    const rawParent = layout?.[id]?.parentId;
+    parentOf.set(id, rawParent && rawParent !== id && itemMap.has(rawParent) ? rawParent : undefined);
+  }
+  for (const id of itemMap.keys()) {
+    const seen = new Set<string>([id]);
+    let cur = parentOf.get(id);
+    while (cur) {
+      if (seen.has(cur)) {
+        parentOf.set(id, undefined);
+        break;
+      }
+      seen.add(cur);
+      cur = parentOf.get(cur);
+    }
+  }
+
+  const childrenByParent = new Map<string, string[]>();
+  for (const id of itemMap.keys()) {
+    const pKey = parentOf.get(id) ?? '';
+    let list = childrenByParent.get(pKey);
+    if (!list) {
+      list = [];
+      childrenByParent.set(pKey, list);
+    }
+    list.push(id);
+  }
+
+  const sortSiblings = (ids: string[]) => {
+    ids.sort((a, b) => {
+      const la = layout?.[a];
+      const lb = layout?.[b];
+      if (la && lb) {
+        if (la.order !== lb.order) return la.order - lb.order;
+      } else if (la && !lb) {
+        return -1;
+      } else if (!la && lb) {
+        return 1;
+      }
+      return (fallbackIndex.get(a) ?? 0) - (fallbackIndex.get(b) ?? 0);
+    });
+  };
+
+  for (const list of childrenByParent.values()) {
+    sortSiblings(list);
+  }
+
+  const descendantsCache = new Map<string, string[]>();
+  const getDescendants = (id: string): string[] => {
+    const cached = descendantsCache.get(id);
+    if (cached) return cached;
+    const direct = childrenByParent.get(id) || [];
+    const out: string[] = [];
+    for (const cid of direct) {
+      out.push(cid, ...getDescendants(cid));
+    }
+    descendantsCache.set(id, out);
+    return out;
+  };
+
+  const all: DeckHierarchyNode<T>[] = [];
+  const visible: DeckHierarchyNode<T>[] = [];
+  const byId = new Map<string, DeckHierarchyNode<T>>();
+  const orderedIds: string[] = [];
+
+  const visit = (id: string, depth: number, ancestorCollapsed: boolean) => {
+    const item = itemMap.get(id);
+    if (!item) return;
+    const childIds = childrenByParent.get(id) || [];
+    const descendantIds = getDescendants(id);
+    const hasChildren = childIds.length > 0;
+    const collapsed = Boolean(layout?.[id]?.collapsed) && hasChildren;
+    const node: DeckHierarchyNode<T> = {
+      item,
+      depth,
+      parentId: parentOf.get(id),
+      childIds,
+      descendantIds,
+      hasChildren,
+      collapsed,
+    };
+    all.push(node);
+    byId.set(id, node);
+    orderedIds.push(id);
+    if (!ancestorCollapsed) {
+      visible.push(node);
+    }
+    for (const cid of childIds) {
+      visit(cid, depth + 1, ancestorCollapsed || collapsed);
+    }
+  };
+
+  const roots = childrenByParent.get('') || [];
+  for (const rid of roots) {
+    visit(rid, 0, false);
+  }
+
+  return { visible, all, byId, orderedIds };
+}
+
+export function canDropDeck(
+  orderedIds: string[],
+  layout: Record<string, FlashcardDeckLayoutNode> | undefined,
+  draggedId: string,
+  targetId: string,
+  position: DeckDropPosition,
+): boolean {
+  if (!draggedId || !orderedIds.includes(draggedId)) return false;
+  if (position === 'root') {
+    return Boolean(layout?.[draggedId]?.parentId);
+  }
+  if (!targetId || draggedId === targetId || !orderedIds.includes(targetId)) return false;
+
+  const activeSet = new Set(orderedIds);
+  // Impede soltar um baralho pai dentro ou ao lado de um descendente seu (evita ciclo)
+  const seen = new Set<string>();
+  let cur: string | undefined = targetId;
+  while (cur) {
+    if (cur === draggedId) return false;
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const nextParent: string | undefined = layout?.[cur]?.parentId;
+    cur = nextParent && activeSet.has(nextParent) ? nextParent : undefined;
+  }
+  return true;
+}
+
+export function moveDeckInLayout(
+  orderedIds: string[],
+  layout: Record<string, FlashcardDeckLayoutNode> | undefined,
+  draggedId: string,
+  targetId: string,
+  position: DeckDropPosition,
+): Record<string, FlashcardDeckLayoutNode> {
+  const baseItems = orderedIds.map((id) => ({ id }));
+  const tree = buildDeckHierarchy(baseItems, layout);
+  if (!canDropDeck(tree.orderedIds, layout, draggedId, targetId, position)) {
+    return sanitizeDeckLayout(layout) || {};
+  }
+
+  const childrenByParent = new Map<string, string[]>();
+  const currentParent = new Map<string, string>();
+
+  for (const node of tree.all) {
+    const pKey = node.parentId ?? '';
+    currentParent.set(node.item.id, pKey);
+    let list = childrenByParent.get(pKey);
+    if (!list) {
+      list = [];
+      childrenByParent.set(pKey, list);
+    }
+    list.push(node.item.id);
+  }
+
+  const oldParentKey = currentParent.get(draggedId) ?? '';
+  const oldSiblings = childrenByParent.get(oldParentKey);
+  if (oldSiblings) {
+    const idx = oldSiblings.indexOf(draggedId);
+    if (idx !== -1) oldSiblings.splice(idx, 1);
+  }
+
+  let newParentKey = '';
+  if (position === 'root') {
+    newParentKey = '';
+  } else if (position === 'inside') {
+    newParentKey = targetId;
+  } else {
+    newParentKey = currentParent.get(targetId) ?? '';
+  }
+
+  let targetList = childrenByParent.get(newParentKey);
+  if (!targetList) {
+    targetList = [];
+    childrenByParent.set(newParentKey, targetList);
+  }
+
+  if (position === 'root' || position === 'inside') {
+    targetList.push(draggedId);
+  } else {
+    const targetIdx = targetList.indexOf(targetId);
+    if (targetIdx === -1) {
+      targetList.push(draggedId);
+    } else {
+      const insertAt = position === 'after' ? targetIdx + 1 : targetIdx;
+      targetList.splice(insertAt, 0, draggedId);
+    }
+  }
+
+  const next: Record<string, FlashcardDeckLayoutNode> = {};
+
+  // Preserva eventuais entradas de baralhos ocultos no momento (ex.: sem cards ativos)
+  if (layout) {
+    const activeSet = new Set(tree.orderedIds);
+    for (const [k, v] of Object.entries(layout)) {
+      if (!activeSet.has(k)) {
+        next[k] = { ...v };
+      }
+    }
+  }
+
+  for (const [pKey, list] of childrenByParent.entries()) {
+    for (let i = 0; i < list.length; i++) {
+      const id = list[i];
+      const wasCollapsed = Boolean(layout?.[id]?.collapsed);
+      const shouldKeepCollapsed = wasCollapsed && !(position === 'inside' && id === targetId);
+      const entry: FlashcardDeckLayoutNode = { order: i };
+      if (pKey) entry.parentId = pKey;
+      if (shouldKeepCollapsed) entry.collapsed = true;
+      next[id] = entry;
+    }
+  }
+
+  return sanitizeDeckLayout(next) || {};
+}
+
 export function resolveFlashcardSettings(raw?: Partial<FlashcardSettings>): FlashcardSettings {
   const deckOverrides = sanitizeDeckOverrides(raw?.deckOverrides);
+  const deckLayout = sanitizeDeckLayout(raw?.deckLayout);
   return {
     dailyNewLimit: clampInt(raw?.dailyNewLimit ?? DEFAULT_FLASHCARD_SETTINGS.dailyNewLimit, 0, 500),
     dailyReviewLimit: clampInt(raw?.dailyReviewLimit ?? DEFAULT_FLASHCARD_SETTINGS.dailyReviewLimit, 10, 2000),
@@ -77,6 +368,7 @@ export function resolveFlashcardSettings(raw?: Partial<FlashcardSettings>): Flas
     fontScale: Number(clampFloat(raw?.fontScale ?? 1, 0.75, 1.5).toFixed(2)),
     cardStyle: raw?.cardStyle === 'theme' ? 'theme' : 'paper',
     ...(deckOverrides ? { deckOverrides } : {}),
+    ...(deckLayout ? { deckLayout } : {}),
   };
 }
 

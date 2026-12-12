@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_FLASHCARD_SETTINGS,
   buildDailyReviewSeries,
+  buildDeckHierarchy,
   buildReviewQueue,
+  canDropDeck,
   createInitialFlashcardFields,
   extractClozeIndices,
   extractClozeTerms,
@@ -14,6 +16,7 @@ import {
   hasFlashcardContent,
   isSafeFlashcardImageDataUrl,
   markdownToFlashcardHtml,
+  moveDeckInLayout,
   nextIntervalDays,
   previewRatings,
   removeClozeCardFromList,
@@ -23,6 +26,7 @@ import {
   resolveDeckFlashcardSettings,
   resolveFlashcardSettings,
   retrievability,
+  sanitizeDeckLayout,
   sanitizeFlashcardHtml,
   scheduleCard,
   tomorrowKey,
@@ -596,5 +600,72 @@ describe('cloze, sanitização semântica e transferência Anki', () => {
     const all30 = buildDailyReviewSeries(logs, 30, NOW);
     assert.equal(all30.length, 30);
     assert.equal(all30.reduce((s, p) => s + p.total, 0), 6);
+  });
+
+  it('organiza hierarquia de baralhos, permite aninhar, reordenar e impede ciclos', () => {
+    const items = [
+      { id: 'd1', name: 'Direito' },
+      { id: 'd2', name: 'Constitucional' },
+      { id: 'd3', name: 'Português' },
+      { id: 'd4', name: 'Crase' },
+    ];
+
+    // 1) Reordena d3 antes de d1
+    const afterReorder = moveDeckInLayout(['d1', 'd2', 'd3', 'd4'], undefined, 'd3', 'd1', 'before');
+    let tree = buildDeckHierarchy(items, afterReorder);
+    assert.deepEqual(tree.visible.map((n) => n.item.id), ['d3', 'd1', 'd2', 'd4']);
+
+    // 2) Coloca d2 dentro de d1 e d4 dentro de d3
+    const nested1 = moveDeckInLayout(tree.orderedIds, afterReorder, 'd2', 'd1', 'inside');
+    const nested2 = moveDeckInLayout(tree.orderedIds, nested1, 'd4', 'd3', 'inside');
+    tree = buildDeckHierarchy(items, nested2);
+    assert.deepEqual(
+      tree.visible.map((n) => `${n.item.id}:${n.depth}`),
+      ['d3:0', 'd4:1', 'd1:0', 'd2:1'],
+    );
+    assert.deepEqual(tree.byId.get('d1')?.descendantIds, ['d2']);
+    assert.deepEqual(tree.byId.get('d3')?.descendantIds, ['d4']);
+
+    // 3) Aninhamento multinível: d4 dentro de d2 (d1 -> d2 -> d4)
+    const nested3 = moveDeckInLayout(tree.orderedIds, nested2, 'd4', 'd2', 'inside');
+    tree = buildDeckHierarchy(items, nested3);
+    assert.deepEqual(
+      tree.visible.map((n) => `${n.item.id}:${n.depth}`),
+      ['d3:0', 'd1:0', 'd2:1', 'd4:2'],
+    );
+    assert.deepEqual(tree.byId.get('d1')?.descendantIds, ['d2', 'd4']);
+
+    // 4) Bloqueia soltar pai (d1) dentro ou ao lado de seu próprio descendente (d4)
+    assert.equal(canDropDeck(tree.orderedIds, nested3, 'd1', 'd4', 'inside'), false);
+    assert.equal(canDropDeck(tree.orderedIds, nested3, 'd1', 'd2', 'after'), false);
+    assert.equal(canDropDeck(tree.orderedIds, nested3, 'd2', 'd4', 'inside'), false);
+
+    // 5) Recolher d1 oculta d2 e d4 de visible, mantendo em all e descendantIds
+    const withCollapse = { ...nested3, d1: { ...nested3.d1, collapsed: true } };
+    const collapsedTree = buildDeckHierarchy(items, withCollapse);
+    assert.deepEqual(collapsedTree.visible.map((n) => n.item.id), ['d3', 'd1']);
+    assert.deepEqual(collapsedTree.all.map((n) => n.item.id), ['d3', 'd1', 'd2', 'd4']);
+    assert.deepEqual(collapsedTree.byId.get('d1')?.descendantIds, ['d2', 'd4']);
+
+    // 6) Ao soltar um baralho dentro de d1 recolhido, d1 expande automaticamente
+    const droppedIntoCollapsed = moveDeckInLayout(collapsedTree.orderedIds, withCollapse, 'd3', 'd1', 'inside');
+    assert.equal(droppedIntoCollapsed.d1.collapsed, undefined);
+    const expandedTree = buildDeckHierarchy(items, droppedIntoCollapsed);
+    assert.equal(expandedTree.visible.some((n) => n.item.id === 'd3' && n.depth === 1), true);
+
+    // 7) Move d4 de volta para o nível principal ('root')
+    const backToRoot = moveDeckInLayout(expandedTree.orderedIds, droppedIntoCollapsed, 'd4', '', 'root');
+    assert.equal(backToRoot.d4.parentId, undefined);
+
+    // 8) Sanitização quebra ciclos e resolveFlashcardSettings preserva deckLayout
+    const cyclic = sanitizeDeckLayout({
+      a: { parentId: 'b', order: 0 },
+      b: { parentId: 'a', order: 0 },
+      self: { parentId: 'self', order: 1 },
+    });
+    assert.ok(cyclic);
+    assert.equal(cyclic.self.parentId, undefined);
+    const resolved = resolveFlashcardSettings({ deckLayout: backToRoot });
+    assert.deepEqual(resolved.deckLayout, backToRoot);
   });
 });
