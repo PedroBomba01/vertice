@@ -335,6 +335,15 @@ function attachContextMenu(contents) {
           }),
         }
       : null;
+    const searchCardsSpec = isWebview
+      ? {
+          spec: { label: 'Procurar em cards', icon: 'searchCards', tone: 'amber' },
+          click: () => host && !host.isDestroyed() && host.send('web:searchCards', {
+            text: selected.slice(0, 4000),
+            ...pageMeta(),
+          }),
+        }
+      : null;
     const snipFlashcardSpec = isWebview
       ? {
           spec: { label: 'Recortar print para flashcard', icon: 'snip', tone: 'water' },
@@ -385,9 +394,10 @@ function attachContextMenu(contents) {
       pushItem({ label: 'Colar', icon: 'paste', shortcut: `${modKey}V`, enabled: p.editFlags.canPaste }, () => {
         if (!contents.isDestroyed()) contents.paste();
       });
-      if (askAiSpec || createFlashcardSpec || snipFlashcardSpec) {
+      if (askAiSpec || searchCardsSpec || createFlashcardSpec || snipFlashcardSpec) {
         pushSep();
         if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+        if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
         if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
         if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
       }
@@ -399,8 +409,9 @@ function attachContextMenu(contents) {
       pushItem({ label: 'Copiar', icon: 'copy', shortcut: `${modKey}C` }, () => {
         clipboard.writeText(p.selectionText);
       });
-      if (askAiSpec || createFlashcardSpec || snipFlashcardSpec) pushSep();
+      if (askAiSpec || searchCardsSpec || createFlashcardSpec || snipFlashcardSpec) pushSep();
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
       if (isWebview) {
@@ -412,27 +423,14 @@ function attachContextMenu(contents) {
       }
     } else if (imageFlashcardSpec) {
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       pushItem(imageFlashcardSpec.spec, imageFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
     } else if (isWebview) {
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
-      if (!p.linkURL) {
-        pushSep();
-        pushItem(
-          { label: 'Voltar', icon: 'back', enabled: contents.navigationHistory.canGoBack() },
-          () => !contents.isDestroyed() && contents.navigationHistory.goBack(),
-        );
-        pushItem(
-          { label: 'Avançar', icon: 'forward', enabled: contents.navigationHistory.canGoForward() },
-          () => !contents.isDestroyed() && contents.navigationHistory.goForward(),
-        );
-        pushItem(
-          { label: 'Recarregar', icon: 'reload', shortcut: `${modKey}R` },
-          () => !contents.isDestroyed() && contents.reload(),
-        );
-      }
     }
 
     while (entries.length && entries[entries.length - 1] === 'sep') entries.pop();

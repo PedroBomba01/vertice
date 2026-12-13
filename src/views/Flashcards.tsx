@@ -15,6 +15,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerUpLeft,
   Download,
   ExternalLink,
@@ -31,14 +32,17 @@ import {
   PlayCircle,
   Plus,
   RotateCcw,
+  ScanSearch,
   Search,
   Settings2,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useStore, type FlashcardUndoSnapshot } from '../lib/store';
-import { openFlashcardModal } from '../lib/flashcardDraft';
+import { closeFlashcardModal, openFlashcardModal, useFlashcardDraft } from '../lib/flashcardDraft';
+import { openAiWidget } from '../lib/aiWidget';
 import { bridge } from '../lib/bridge';
 import { useWeb } from '../lib/web';
 import type {
@@ -77,8 +81,8 @@ import {
   type DeckDropPosition,
   type ReviewOrderMaps,
 } from '../lib/fsrs';
-import { dayKey, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
-import { Collapse, Empty, Mark, Modal, Toggle } from '../components/ui';
+import { dayKey, googleSearchUrl, relDay, shortDate, todayKey, weekdayShort } from '../lib/util';
+import { Collapse, Empty, Mark, Modal, Toggle, useMenu, type MenuItem } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
 import { FlashcardImageResizer } from '../components/FlashcardImageResizer';
@@ -99,6 +103,15 @@ import {
 const NO_SUBJECT = '_none';
 const INITIAL_VISIBLE_ROWS = 40;
 const LOAD_MORE_STEP = 60;
+
+function foldSearchText(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
 
 interface ReviewScope {
   subjectId?: string;
@@ -253,6 +266,9 @@ export default function Flashcards({
     pos: DeckDropPosition;
   } | null>(null);
 
+  const flashcardExploreQuery = useStore((s) => s.flashcardExploreQuery);
+  const clearFlashcardExploreQuery = useStore((s) => s.clearFlashcardExploreQuery);
+
   // Filtros de Explorar
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -263,6 +279,23 @@ export default function Flashcards({
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ROWS);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const loadMoreRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Recebe buscas abertas explicitamente em "Abrir em Explorar" na barra lateral de busca
+  useEffect(() => {
+    if (embedded || !flashcardExploreQuery) return;
+    setReviewScope(null);
+    setTab('explorar');
+    setFilterSubj('all');
+    setFilterState('all');
+    setFilterTag('all');
+    setQuery(flashcardExploreQuery.query);
+    clearFlashcardExploreQuery();
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      if (flashcardExploreQuery.query) searchInputRef.current?.select();
+    });
+  }, [embedded, flashcardExploreQuery, clearFlashcardExploreQuery]);
 
   const toggleExpanded = (key: string) => {
     setExpandedKeys((prev) => {
@@ -546,7 +579,7 @@ export default function Flashcards({
   );
 
   const filteredBrowse = useMemo(() => {
-    const q = deferredQuery.trim().toLowerCase();
+    const q = foldSearchText(deferredQuery);
     const endMs = todayCounts.endOfTodayMs;
     const learnCutoff = nowTick + 20 * 60000;
     const filterSubtree = !scopeSubjectId && filterSubj !== 'all' ? deckTree.subtreeMap.get(filterSubj) : undefined;
@@ -583,7 +616,7 @@ export default function Flashcards({
         if (!hasDue) return false;
       }
 
-      if (q && !g.searchText.includes(q)) return false;
+      if (q && !foldSearchText(g.searchText).includes(q)) return false;
       return true;
     });
   }, [browseGroups, scopeSubjectId, filterSubj, deckTree.subtreeMap, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, nowTick]);
@@ -1140,6 +1173,7 @@ export default function Flashcards({
                 <div className="fc-search-wrap">
                   <Search size={14} />
                   <input
+                    ref={searchInputRef}
                     className="field"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
@@ -1810,7 +1844,10 @@ const BrowseRow = memo(function BrowseRow({
         <button
           type="button"
           className="icon-btn sm"
-          onClick={() => openFlashcardModal({ editCard: c })}
+          onClick={() => {
+            if (useFlashcardDraft.getState().draft?.editCard?.id === c.id) closeFlashcardModal();
+            else openFlashcardModal({ editCard: c });
+          }}
           title="Editar flashcard"
           aria-label="Editar flashcard"
         >
@@ -2109,9 +2146,75 @@ function ReviewSession({
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [undoStack, setUndoStack] = useState<SessionUndoItem[]>([]);
   const [now, setNow] = useState(() => Date.now());
+  const [cardPhase, setCardPhase] = useState<'idle' | 'leaving-next' | 'leaving-prev'>('idle');
+  const [enterDir, setEnterDir] = useState<'initial' | 'next' | 'prev'>('initial');
+  const [transitionSeq, setTransitionSeq] = useState(0);
   const cardStageRef = useRef<HTMLElement>(null);
   const cardShownAtRef = useRef<number>(Date.now());
   const initialTotalRef = useRef<number>(0);
+  const transitionTimerRef = useRef<number | null>(null);
+  const pendingCommitRef = useRef<(() => void) | null>(null);
+  const cardCtxMenu = useMenu();
+
+  const flushPendingTransition = () => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    const pending = pendingCommitRef.current;
+    if (pending) {
+      pendingCommitRef.current = null;
+      pending();
+    }
+  };
+
+  useEffect(() => () => {
+    if (transitionTimerRef.current !== null) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    const pending = pendingCommitRef.current;
+    if (pending) {
+      pendingCommitRef.current = null;
+      pending();
+    }
+  }, []);
+
+  const runCardTransition = (dir: 'next' | 'prev', commit: () => void) => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      commit();
+      setEnterDir(dir);
+      setTransitionSeq((s) => s + 1);
+      setCardPhase('idle');
+      return;
+    }
+    // Se o usuário já disparou outra ação enquanto o card anterior estava saindo, conclui logo sem atraso
+    if (pendingCommitRef.current) {
+      flushPendingTransition();
+      commit();
+      setEnterDir(dir);
+      setTransitionSeq((s) => s + 1);
+      setCardPhase('idle');
+      return;
+    }
+    setCardPhase(dir === 'next' ? 'leaving-next' : 'leaving-prev');
+    pendingCommitRef.current = () => {
+      commit();
+      setEnterDir(dir);
+      setTransitionSeq((s) => s + 1);
+      setCardPhase('idle');
+    };
+    transitionTimerRef.current = window.setTimeout(() => {
+      transitionTimerRef.current = null;
+      const fn = pendingCommitRef.current;
+      pendingCommitRef.current = null;
+      fn?.();
+    }, 85);
+  };
 
   const scopeCards = useMemo(() => {
     if (scope.subjectIds?.length) {
@@ -2198,39 +2301,55 @@ function ReviewSession({
 
   const handleRate = (rating: FlashcardRating) => {
     if (!currentCard) return;
-    const elapsed = Date.now() - cardShownAtRef.current;
-    const snap = onReview(currentCard.id, rating, elapsed);
-    if (snap) {
-      setUndoStack((prev) => [...prev.slice(-19), { kind: 'review', snap }]);
-      setSessionDone((n) => n + 1);
-      if (rating >= 2) setSessionRight((n) => n + 1);
-      setRevealed(false);
-      setNow(Date.now());
+    if (pendingCommitRef.current) {
+      flushPendingTransition();
+      return;
     }
+    const cardId = currentCard.id;
+    const elapsed = Date.now() - cardShownAtRef.current;
+    runCardTransition('next', () => {
+      const snap = onReview(cardId, rating, elapsed);
+      if (snap) {
+        setUndoStack((prev) => [...prev.slice(-19), { kind: 'review', snap }]);
+        setSessionDone((n) => n + 1);
+        if (rating >= 2) setSessionRight((n) => n + 1);
+        setRevealed(false);
+        setNow(Date.now());
+      }
+    });
   };
 
   const handleSkip = () => {
     if (!currentCard) return;
+    if (pendingCommitRef.current) {
+      flushPendingTransition();
+      return;
+    }
     const id = currentCard.id;
-    setSkippedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setUndoStack((prev) => [...prev.slice(-19), { kind: 'skip', cardId: id }]);
-    setRevealed(false);
+    runCardTransition('next', () => {
+      setSkippedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      setUndoStack((prev) => [...prev.slice(-19), { kind: 'skip', cardId: id }]);
+      setRevealed(false);
+    });
   };
 
   const handleUndo = () => {
+    if (pendingCommitRef.current) flushPendingTransition();
     const last = undoStack[undoStack.length - 1];
     if (!last) return;
-    if (last.kind === 'skip') {
-      setSkippedIds((prev) => prev.filter((id) => id !== last.cardId));
+    runCardTransition('prev', () => {
+      if (last.kind === 'skip') {
+        setSkippedIds((prev) => prev.filter((id) => id !== last.cardId));
+        setUndoStack((prev) => prev.slice(0, -1));
+        setRevealed(false);
+        return;
+      }
+      onUndo(last.snap);
       setUndoStack((prev) => prev.slice(0, -1));
+      setSessionDone((n) => Math.max(0, n - 1));
       setRevealed(false);
-      return;
-    }
-    onUndo(last.snap);
-    setUndoStack((prev) => prev.slice(0, -1));
-    setSessionDone((n) => Math.max(0, n - 1));
-    setRevealed(false);
-    setNow(Date.now());
+      setNow(Date.now());
+    });
   };
 
   const fontScale = fcSettings.fontScale ?? 1;
@@ -2307,6 +2426,10 @@ function ReviewSession({
         if (isSpace || isEnter) {
           e.preventDefault();
           if (e.repeat) return;
+          if (pendingCommitRef.current) {
+            flushPendingTransition();
+            return;
+          }
           t?.blur?.();
           setRevealed(true);
         }
@@ -2492,8 +2615,11 @@ function ReviewSession({
               <button
                 type="button"
                 className="icon-btn sm"
-                onClick={() => openFlashcardModal({ editCard: currentCard })}
-                title="Editar card (E)"
+                onClick={() => {
+                  if (useFlashcardDraft.getState().draft?.editCard?.id === currentCard.id) closeFlashcardModal();
+                  else openFlashcardModal({ editCard: currentCard });
+                }}
+                title="Abrir ou fechar edição do card (E)"
                 aria-label="Editar card"
               >
                 <Pencil size={14} />
@@ -2588,13 +2714,107 @@ function ReviewSession({
           onUpdateCard(currentCard.id, { [field]: nextHtml });
         };
 
+        const handleCardContextMenu = (e: React.MouseEvent) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, input, textarea, select')) return;
+          const sel = window.getSelection();
+          const selectedText =
+            sel && !sel.isCollapsed && cardStageRef.current?.contains(sel.anchorNode)
+              ? sel.toString().replace(/\s+/g, ' ').trim()
+              : '';
+          e.preventDefault();
+          e.stopPropagation();
+          const ctxParts = [deckLabel, topic?.title || headerLabel].filter(Boolean);
+          const ctxLabel = ctxParts.length ? `Flashcard · ${ctxParts.join(' · ')}` : 'Flashcard';
+          const ctxTitle = deckLabel || scope.label || 'Flashcard';
+          const items: MenuItem[] = [];
+
+          if (selectedText) {
+            const short = selectedText.length > 36 ? `${selectedText.slice(0, 36)}…` : selectedText;
+            items.push(
+              {
+                label: 'Copiar',
+                icon: <Copy />,
+                shortcut: 'Ctrl+C',
+                onClick: () => {
+                  navigator.clipboard?.writeText(selectedText).catch(() => {});
+                  useStore.getState().notify('Trecho copiado.');
+                },
+              },
+              'sep',
+              {
+                label: 'Perguntar à IA',
+                icon: <Sparkles />,
+                tone: 'fire',
+                onClick: () => {
+                  openAiWidget({
+                    text: selectedText,
+                    title: ctxTitle,
+                    sourceLabel: ctxLabel,
+                  });
+                },
+              },
+              {
+                label: 'Procurar em cards',
+                icon: <ScanSearch />,
+                tone: 'amber',
+                onClick: () => useStore.getState().searchFlashcards(selectedText),
+              },
+              'sep',
+              {
+                label: 'Pesquisar no Google',
+                icon: <Search />,
+                onClick: () => {
+                  useWeb.getState().open(googleSearchUrl(selectedText), { title: `Google · ${short}` });
+                  useStore.getState().go('web');
+                },
+              },
+            );
+          } else {
+            items.push(
+              {
+                label: 'Perguntar à IA',
+                icon: <Sparkles />,
+                tone: 'fire',
+                onClick: () => {
+                  openAiWidget({
+                    text: '',
+                    title: ctxTitle,
+                    sourceLabel: ctxLabel,
+                  });
+                },
+              },
+              {
+                label: 'Procurar em cards',
+                icon: <ScanSearch />,
+                tone: 'amber',
+                onClick: () => useStore.getState().searchFlashcards(''),
+              },
+            );
+          }
+
+          cardCtxMenu.open(e, items);
+        };
+
+        const transitionCls =
+          cardPhase === 'leaving-next'
+            ? ' leaving-next'
+            : cardPhase === 'leaving-prev'
+              ? ' leaving-prev'
+              : enterDir === 'next'
+                ? ' enter-next'
+                : enterDir === 'prev'
+                  ? ' enter-prev'
+                  : '';
+
         return (
           <>
             <article
               ref={cardStageRef}
-              key={currentCard.id}
-              className={`fc-card-stage${isPaper ? ' paper' : ''}${revealed ? ' revealed' : ''}${hasPocketAnswer ? ' has-pocket' : ''}`}
+              key={`${currentCard.id}-${transitionSeq}`}
+              className={`fc-card-stage${isPaper ? ' paper' : ''}${revealed ? ' revealed' : ''}${hasPocketAnswer ? ' has-pocket' : ''}${transitionCls}`}
               style={paperCardVars}
+              onContextMenu={handleCardContextMenu}
             >
               <div className="fc-card-kicker">
                 <div className="fc-card-kicker-left">
@@ -2690,7 +2910,7 @@ function ReviewSession({
               />
             </article>
 
-            <Collapse key={`rate-${currentCard.id}`} open={Boolean(revealed && previews)} className="fc-answer-collapse">
+            <Collapse open={Boolean(revealed && previews && cardPhase === 'idle')} className="fc-answer-collapse">
               {previews && (
                 <div className="fc-answer-bar">
                   <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
@@ -2717,6 +2937,7 @@ function ReviewSession({
           </>
         );
       })()}
+      {cardCtxMenu.node}
     </div>
   );
 }

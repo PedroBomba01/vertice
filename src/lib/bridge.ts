@@ -14,6 +14,7 @@ export interface SummaryImportResult { markdown: string; fileName: string; asset
 export interface SummaryBatchImportItem extends SummaryImportResult { folderName?: string }
 export interface SummaryBatchImportResult { sourceName: string; items: SummaryBatchImportItem[] }
 export interface WebAskAiPayload { text: string; url?: string; title?: string }
+export interface WebSearchCardsPayload { text: string; url?: string; title?: string }
 export interface WebFlashcardPayload { text?: string; imageDataUrl?: string; url?: string; title?: string }
 export interface WebSnipPayload { url?: string; title?: string }
 export type NativeContextMenuIcon =
@@ -22,6 +23,7 @@ export type NativeContextMenuIcon =
   | 'paste'
   | 'selectAll'
   | 'ai'
+  | 'searchCards'
   | 'flashcard'
   | 'snip'
   | 'image'
@@ -127,6 +129,7 @@ export interface Bridge {
   onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
   onWebKey(fn: (k: string) => void): (() => void) | void;
   onWebAskAi(fn: (p: WebAskAiPayload) => void): (() => void) | void;
+  onWebSearchCards(fn: (p: WebSearchCardsPayload) => void): (() => void) | void;
   onWebFlashcard(fn: (p: WebFlashcardPayload) => void): (() => void) | void;
   onWebSnip(fn: (p: WebSnipPayload) => void): (() => void) | void;
   onContextMenu(fn: (p: NativeContextMenuPayload) => void): (() => void) | void;
@@ -669,6 +672,7 @@ const web: Bridge = {
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
   onWebAskAi() { return () => {}; },
+  onWebSearchCards() { return () => {}; },
   onWebFlashcard() { return () => {}; },
   onWebSnip() { return () => {}; },
   onContextMenu() { return () => {}; },
@@ -881,6 +885,7 @@ export const bridge: Bridge = w.vertice
       videoReveal: (p: string) => (typeof w.vertice.videoReveal === 'function' ? w.vertice.videoReveal(p) : Promise.resolve(false)),
       youtubePlaylist: (listId: string) => (typeof w.vertice.youtubePlaylist === 'function' ? w.vertice.youtubePlaylist(listId) : Promise.resolve([])),
       onWebAskAi: (fn: (p: WebAskAiPayload) => void) => (w.vertice.onWebAskAi ? w.vertice.onWebAskAi(fn) : () => {}),
+      onWebSearchCards: (fn: (p: WebSearchCardsPayload) => void) => (w.vertice.onWebSearchCards ? w.vertice.onWebSearchCards(fn) : () => {}),
       onWebFlashcard: (fn: (p: WebFlashcardPayload) => void) => (w.vertice.onWebFlashcard ? w.vertice.onWebFlashcard(fn) : () => {}),
       onWebSnip: (fn: (p: WebSnipPayload) => void) => (w.vertice.onWebSnip ? w.vertice.onWebSnip(fn) : () => {}),
       onContextMenu: (fn: (p: NativeContextMenuPayload) => void) => (w.vertice.onContextMenu ? w.vertice.onContextMenu(fn) : () => {}),

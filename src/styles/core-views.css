@@ -442,7 +442,21 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .amb-wrap .ambients { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 /* ---------- navegador ---------- */
-.main-wrap { position: relative; min-width: 0; height: 100vh; overflow: hidden; }
+.main-wrap {
+  position: relative;
+  min-width: 0;
+  height: 100vh;
+  overflow: hidden;
+  margin-right: var(--fc-drawer-offset, 0px);
+  transition: margin-right 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+:root.fc-drawer-dragging .main-wrap {
+  transition: none;
+}
+:root.fc-drawer-open .page {
+  padding-left: clamp(18px, 3vw, 36px);
+  padding-right: clamp(18px, 3vw, 36px);
+}
 .main-wrap > .main { height: 100%; }
 .browser { position: absolute; inset: 0; display: grid; grid-template-rows: var(--titlebar) 48px minmax(0, 1fr); background: var(--bg); opacity: 1; transform: translateY(0); transition: opacity 0.22s var(--ease), transform 0.22s var(--ease); }
 .browser.hidden { opacity: 0; transform: translateY(6px); visibility: hidden; pointer-events: none; z-index: -1; }

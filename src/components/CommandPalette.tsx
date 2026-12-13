@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpenCheck, CheckSquare, Clock, FileText, Globe, Highlighter, Home, Layers, ListChecks,
-  Moon, Newspaper, NotebookText, PenTool, PlayCircle, Plus, Search, Settings2, Sun, Zap,
+  Moon, Newspaper, NotebookText, PenTool, Plus, Search, Settings2, Sun, Zap,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { usePresence } from '../lib/motion';
@@ -30,7 +30,6 @@ export default function CommandPalette() {
   const open = useStore((s) => s.commandOpen);
   const { mounted, closing } = usePresence(open, 160);
   const subjects = useStore((s) => s.data.subjects);
-  const videos = useStore((s) => s.data.videos) || [];
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
@@ -105,9 +104,9 @@ export default function CommandPalette() {
         id: 'nav:edital',
         group: 'Seções',
         title: 'Matérias',
-        subtitle: 'Matérias, assuntos, videoaulas e materiais',
+        subtitle: 'Matérias, assuntos e materiais',
         icon: <BookOpenCheck size={15} />,
-        keywords: 'edital materias assuntos topicos aulas progresso',
+        keywords: 'edital materias assuntos topicos progresso',
         run: () => { st.setCourseTab('materias'); st.go('edital'); close(); },
       },
       {
@@ -235,25 +234,6 @@ export default function CommandPalette() {
       }
     }
 
-    // Videoaulas
-    for (const v of videos) {
-      const s = subjects.find((x) => x.id === v.subjectId);
-      const t = v.topicId ? s?.topics.find((x) => x.id === v.topicId) : undefined;
-      items.push({
-        id: `vid:${v.id}`,
-        group: 'Videoaulas',
-        title: v.title,
-        subtitle: [s?.name, t?.title, v.watched ? 'Assistida' : v.kind === 'youtube' ? 'YouTube' : 'Vídeo local'].filter(Boolean).join(' · '),
-        icon: <PlayCircle size={15} />,
-        keywords: `${v.title} ${s?.name || ''} ${t?.title || ''} video aula youtube`,
-        run: () => {
-          if (v.topicId) st.openTopic(v.subjectId, v.topicId, { tab: 'aulas', videoId: v.id });
-          else { st.setCourseTab('materias'); st.selectSubject(v.subjectId); st.go('edital'); }
-          close();
-        },
-      });
-    }
-
     // PDFs
     for (const p of pdfs) {
       const sName = p.subjectId ? subjectNameById.get(p.subjectId) : undefined;
@@ -364,7 +344,7 @@ export default function CommandPalette() {
     }
 
     return items;
-  }, [mounted, subjects, videos, pdfs, summaries, questions, flashcards, essays, tasks, shortcuts, theme]);
+  }, [mounted, subjects, pdfs, summaries, questions, flashcards, essays, tasks, shortcuts, theme]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());
@@ -381,7 +361,7 @@ export default function CommandPalette() {
       let score = 1;
       if (titleN.startsWith(q)) score += 6;
       else if (titleN.includes(q)) score += 3;
-      if (item.group === 'Matérias' || item.group === 'Videoaulas' || item.group === 'PDFs' || item.group === 'Resumos') score += 1;
+      if (item.group === 'Matérias' || item.group === 'PDFs' || item.group === 'Resumos') score += 1;
       scored.push({ item, score });
     }
     scored.sort((a, b) => b.score - a.score);
@@ -435,7 +415,7 @@ export default function CommandPalette() {
                 className="cmd-input"
                 value={query}
                 onChange={(e) => { setQuery(e.target.value); setIdx(0); }}
-                placeholder="Buscar matérias, assuntos, videoaulas, PDFs, resumos, questões…"
+                placeholder="Buscar matérias, assuntos, PDFs, resumos, questões…"
                 aria-label="Buscar em todo o Vértice"
                 spellCheck={false}
               />

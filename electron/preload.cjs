@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('vertice', {
   onWebOpen: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:open', h); return () => ipcRenderer.removeListener('web:open', h); },
   onWebKey: (fn) => { const h = (_e, k) => fn(k); ipcRenderer.on('web:key', h); return () => ipcRenderer.removeListener('web:key', h); },
   onWebAskAi: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:askAi', h); return () => ipcRenderer.removeListener('web:askAi', h); },
+  onWebSearchCards: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:searchCards', h); return () => ipcRenderer.removeListener('web:searchCards', h); },
   onWebFlashcard: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:flashcard', h); return () => ipcRenderer.removeListener('web:flashcard', h); },
   onWebSnip: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('web:snip', h); return () => ipcRenderer.removeListener('web:snip', h); },
   onContextMenu: (fn) => { const h = (_e, p) => fn(p); ipcRenderer.on('ui:contextMenu', h); return () => ipcRenderer.removeListener('ui:contextMenu', h); },

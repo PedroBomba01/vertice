@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowRight, BookOpenCheck, FileText, Flame, Layers, NotebookText, Pencil, PlayCircle, Plus, RotateCcw } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, FileText, Flame, Layers, NotebookText, Pencil, Plus, RotateCcw } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
@@ -29,7 +29,6 @@ export default function Dashboard() {
   const questions = useStore((s) => s.data.questions) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
   const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
-  const videos = useStore((s) => s.data.videos) || [];
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const lastStudied = useStore((s) => s.data.lastStudied);
@@ -246,20 +245,6 @@ export default function Dashboard() {
 
   const continueCard = useMemo(() => {
     if (!lastStudied) return null;
-    if (lastStudied.kind === 'video' && lastStudied.itemId) {
-      const v = videos.find((x) => x.id === lastStudied.itemId);
-      const s = v ? subjects.find((x) => x.id === v.subjectId) : undefined;
-      const t = s && v?.topicId ? s.topics.find((x) => x.id === v.topicId) : undefined;
-      if (!v || !s || !t) return null;
-      return {
-        kindLabel: 'Videoaula',
-        title: v.title,
-        sub: `${s.name} · ${t.title}`,
-        ink: s.ink,
-        icon: <PlayCircle size={17} />,
-        run: () => openTopic(s.id, t.id, { tab: 'aulas', videoId: v.id }),
-      };
-    }
     if (lastStudied.kind === 'topic' && lastStudied.subjectId && lastStudied.topicId) {
       const s = subjects.find((x) => x.id === lastStudied.subjectId);
       const t = s?.topics.find((x) => x.id === lastStudied.topicId);
@@ -300,7 +285,7 @@ export default function Dashboard() {
       };
     }
     return null;
-  }, [lastStudied, videos, subjects, pdfs, summaries, openTopic, openPdf, openSummary]);
+  }, [lastStudied, subjects, pdfs, summaries, openTopic, openPdf, openSummary]);
 
   const toggleDay = (d: string) => setSelectedDay((cur) => (cur === d ? null : d));
   const toggleSubjectFilter = (id: string) => setFilterSubject((cur) => (cur === id ? null : id));

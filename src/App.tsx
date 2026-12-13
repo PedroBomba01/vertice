@@ -21,6 +21,7 @@ import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
 import CommandPalette from './components/CommandPalette';
 import { FlashcardDraftHost } from './components/FlashcardModal';
+import { FlashcardSearchDrawerHost } from './components/FlashcardSearchDrawer';
 import { NativeContextMenuHost } from './components/NativeContextMenuHost';
 import { SnipOverlayHost } from './components/SnipOverlay';
 import { shouldBlockFocusSpace } from './lib/uiGuards';
@@ -242,6 +243,7 @@ export default function App() {
       <CommandPalette />
       <BrowserAiWidget />
       <FlashcardDraftHost />
+      <FlashcardSearchDrawerHost />
       <NativeContextMenuHost />
       <SnipOverlayHost />
       <ToastHost />

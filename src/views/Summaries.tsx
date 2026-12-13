@@ -31,6 +31,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  ScanSearch,
   Search,
   Sparkles,
   Trash2,
@@ -1284,6 +1285,12 @@ export function SummaryReader({
           },
         },
         {
+          label: 'Procurar em cards',
+          icon: <ScanSearch />,
+          tone: 'amber',
+          onClick: () => useStore.getState().searchFlashcards(selectedText),
+        },
+        {
           label: 'Criar flashcard',
           icon: <Layers />,
           tone: 'amber',
@@ -1344,6 +1351,12 @@ export function SummaryReader({
             },
           },
           {
+            label: 'Procurar em cards',
+            icon: <ScanSearch />,
+            tone: 'amber',
+            onClick: () => useStore.getState().searchFlashcards(hl.text),
+          },
+          {
             label: 'Criar flashcard',
             icon: <Layers />,
             tone: 'amber',
@@ -1387,18 +1400,26 @@ export function SummaryReader({
         onClick: () => handleEraseHighlight(markId),
       });
     } else {
-      items.push({
-        label: 'Perguntar à IA',
-        icon: <Sparkles />,
-        tone: 'fire',
-        onClick: () => {
-          openAiWidget({
-            text: '',
-            title: summary.title,
-            sourceLabel: summary.title,
-          });
+      items.push(
+        {
+          label: 'Perguntar à IA',
+          icon: <Sparkles />,
+          tone: 'fire',
+          onClick: () => {
+            openAiWidget({
+              text: '',
+              title: summary.title,
+              sourceLabel: summary.title,
+            });
+          },
         },
-      });
+        {
+          label: 'Procurar em cards',
+          icon: <ScanSearch />,
+          tone: 'amber',
+          onClick: () => useStore.getState().searchFlashcards(''),
+        },
+      );
       if (imgEl) {
         items.push({
           label: 'Criar flashcard com esta imagem',

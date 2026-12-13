@@ -512,7 +512,7 @@ export default function BrowserAiWidget() {
             <div className="web-ai-body" ref={scrollRef}>
               {!excerpt && turns.length === 0 && !loading && !error && (
                 <div className="web-ai-empty">
-                  <p>Selecione qualquer trecho no navegador, em um PDF ou em um resumo, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida abaixo.</p>
+                  <p>Selecione qualquer trecho no navegador, em um PDF, em um resumo ou em um flashcard, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida abaixo.</p>
                 </div>
               )}
 

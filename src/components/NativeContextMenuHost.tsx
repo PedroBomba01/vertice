@@ -11,6 +11,7 @@ import {
   Layers,
   Link2,
   RotateCw,
+  ScanSearch,
   Scissors,
   Search,
   Sparkles,
@@ -26,6 +27,7 @@ function renderNativeIcon(icon?: NativeContextMenuIcon) {
     case 'paste': return <ClipboardPaste />;
     case 'selectAll': return <CheckSquare />;
     case 'ai': return <Sparkles />;
+    case 'searchCards': return <ScanSearch />;
     case 'flashcard': return <Layers />;
     case 'snip': return <Crop />;
     case 'image': return <ImagePlus />;

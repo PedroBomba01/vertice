@@ -11,7 +11,7 @@ import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent,
 
 export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed };
 export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'flashcards' | 'marcacoes' | 'lixeira';
-export type TopicTab = 'aulas' | 'pdfs' | 'resumos' | 'questoes' | 'flashcards' | 'notas';
+export type TopicTab = 'pdfs' | 'resumos' | 'questoes' | 'flashcards' | 'notas';
 
 export interface FlashcardInput {
   kind: FlashcardKind;
@@ -67,7 +67,7 @@ interface State {
   openLibrary(tab?: LibraryTab): void;
   setCourseTab(t: 'materias' | 'biblioteca'): void;
   setLibraryTab(t: LibraryTab): void;
-  openTopic(subjectId: string, topicId: string, opts?: { tab?: TopicTab; videoId?: string }): void;
+  openTopic(subjectId: string, topicId: string, opts?: { tab?: TopicTab }): void;
   closeTopic(): void;
   setTopicTab(tab: TopicTab): void;
   setActiveVideo(id: string | null): void;
@@ -177,6 +177,12 @@ interface State {
   sortSummariesAlphabetically(subjectId?: string): void;
 
   // flashcards (FSRS-5)
+  flashcardSearch: { query: string; seq: number } | null;
+  searchFlashcards(query: string): void;
+  clearFlashcardSearch(): void;
+  flashcardExploreQuery: { query: string; seq: number } | null;
+  openFlashcardsExplore(query: string): void;
+  clearFlashcardExploreQuery(): void;
   addFlashcard(input: FlashcardInput): string[];
   addFlashcardsBatch(items: FlashcardInput[]): string[];
   updateFlashcard(id: string, patch: Partial<FlashcardInput & { suspended?: boolean; buriedUntil?: string }>): void;
@@ -241,6 +247,8 @@ interface State {
 let pdfJumpSeq = 0;
 let summaryJumpSeq = 0;
 let questionJumpSeq = 0;
+let flashcardSearchSeq = 0;
+let flashcardExploreSeq = 0;
 
 let saveTimer: any = null;
 let lastSaveErrorAt = 0;
@@ -372,7 +380,7 @@ export const useStore = create<State>((set, get) => {
     view: 'inicio',
     subjectId: null,
     topicId: null,
-    topicTab: 'aulas',
+    topicTab: 'pdfs',
     activeVideoId: null,
     courseTab: 'materias',
     libraryTab: 'arquivos',
@@ -381,6 +389,8 @@ export const useStore = create<State>((set, get) => {
     sound: loadSound(),
     toast: null,
     now: Date.now(),
+    flashcardSearch: null,
+    flashcardExploreQuery: null,
 
     async init() {
       let data: Data | null = await bridge.load();
@@ -470,22 +480,21 @@ export const useStore = create<State>((set, get) => {
       const st = get();
       const subj = st.data.subjects.find((s) => s.id === subjectId);
       const topic = subj?.topics.find((t) => t.id === topicId);
-      const tab = opts?.tab || (opts?.videoId ? 'aulas' : 'aulas');
+      const tab = opts?.tab || 'pdfs';
       set({
         view: 'edital',
         courseTab: 'materias',
         subjectId,
         topicId,
         topicTab: tab,
-        activeVideoId: opts?.videoId ?? null,
+        activeVideoId: null,
         returnTopic: null,
       });
       if (subj && topic) {
         get().recordLastStudied({
           subjectId,
           topicId,
-          kind: opts?.videoId ? 'video' : 'topic',
-          itemId: opts?.videoId,
+          kind: 'topic',
           title: topic.title,
         });
       }
@@ -1482,6 +1491,26 @@ export const useStore = create<State>((set, get) => {
           bridge.summaryDeleteAssets(item.summary.id).catch(() => {});
         }
       }
+    },
+
+    searchFlashcards(rawQuery) {
+      const query = (rawQuery || '').replace(/\s+/g, ' ').trim();
+      set({
+        flashcardSearch: { query, seq: ++flashcardSearchSeq },
+      });
+    },
+    clearFlashcardSearch() {
+      set({ flashcardSearch: null });
+    },
+    openFlashcardsExplore(rawQuery) {
+      const query = (rawQuery || '').replace(/\s+/g, ' ').trim();
+      set({
+        view: 'flashcards',
+        flashcardExploreQuery: { query, seq: ++flashcardExploreSeq },
+      });
+    },
+    clearFlashcardExploreQuery() {
+      set({ flashcardExploreQuery: null });
     },
 
     addFlashcard(input) {

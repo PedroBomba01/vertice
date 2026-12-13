@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Crop, Eraser, FileText, FolderOpen, Globe, Highlighter, Layers, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
-  NotebookText, PenLine, PenTool, Pencil, Plus, Redo2, RotateCcw, Save, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
+  NotebookText, PenLine, PenTool, Pencil, Plus, Redo2, RotateCcw, Save, ScanSearch, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
 import { useStore } from '../lib/store';
@@ -1295,6 +1295,12 @@ export function PdfReader({
           },
         },
         {
+          label: 'Procurar em cards',
+          icon: <ScanSearch />,
+          tone: 'amber',
+          onClick: () => useStore.getState().searchFlashcards(''),
+        },
+        {
           label: 'Criar flashcard',
           icon: <Layers />,
           tone: 'amber',
@@ -1333,6 +1339,12 @@ export function PdfReader({
             sourceLabel: `${doc.name} · p. ${page}`,
           });
         },
+      },
+      {
+        label: 'Procurar em cards',
+        icon: <ScanSearch />,
+        tone: 'amber',
+        onClick: () => useStore.getState().searchFlashcards(text),
       },
       {
         label: 'Criar flashcard',

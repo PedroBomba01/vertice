@@ -1,34 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, ArrowLeft, ArrowUp, Bookmark, Check as CheckIcon, Columns2, ExternalLink, FileText,
-  Film, FolderOpen, Globe, Highlighter, Layers, Link2, ListChecks, MoreHorizontal, NotebookText,
-  Pause, Pencil, Play, Plus, RotateCcw, RotateCw, StickyNote, Trash2, Upload, Video, X,
+  ArrowLeft, Bookmark, Copy, ExternalLink, FileText, Globe, Highlighter, Layers,
+  Link2, ListChecks, NotebookText, Pause, Pencil, Play, Plus, ScanSearch, Sparkles, StickyNote,
+  Trash2, Upload, X,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { normalizeUrl, useWeb } from '../lib/web';
+import { openAiWidget } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
-import type { PdfDoc, PdfExcerpt, Subject, Summary, Topic, VideoLesson } from '../lib/types';
-import { fmtSeconds, parseYoutubePlaylistId, parseYoutubeVideoId, pct } from '../lib/util';
-import { Check, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
-import { useDelayedUnmount } from '../lib/motion';
+import type { PdfDoc, PdfExcerpt, Subject, Summary, Topic } from '../lib/types';
+import { Check, Empty, Mark, Modal, Select, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 import Questions from './Questions';
 import Flashcards from './Flashcards';
-import { PdfReader } from './Pdfs';
-import { SummaryReader } from './Summaries';
 
 const fmtRange = (start: number, end?: number) => (end && end > start ? `p. ${start}–${end}` : `p. ${start}`);
-const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
-const VIDEO_RATE_KEY = 'vertice-video-rate';
-
-function loadSavedRate(): number {
-  try {
-    const v = Number(localStorage.getItem(VIDEO_RATE_KEY));
-    if (SPEEDS.includes(v)) return v;
-  } catch {}
-  return 1;
-}
 
 export default function TopicClassroom({
   subject,
@@ -37,36 +24,29 @@ export default function TopicClassroom({
   subject: Subject;
   topic: Topic;
 }) {
-  const subjects = useStore((s) => s.data.subjects);
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
-  const videos = useStore((s) => s.data.videos) || [];
   const topicTab = useStore((s) => s.topicTab);
-  const activeVideoId = useStore((s) => s.activeVideoId);
   const timer = useStore((s) => s.timer);
 
   const {
-    closeTopic, setTopicTab, setActiveVideo, setReturnTopic, recordLastStudied,
-    updateTopic, addVideos, updateVideo, removeVideo, moveVideo,
+    closeTopic, setTopicTab, setReturnTopic, recordLastStudied,
+    updateTopic,
     addPdfs, updatePdf, addPdfExcerpt, removePdfExcerpt, openPdf,
     openSummary, startNewSummary, updateSummary,
     setTimerSubject, start, pause, go, notify,
   } = useStore.getState();
+  const hlMenu = useMenu();
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(topic.title);
   const [notesDraft, setNotesDraft] = useState(topic.notes || '');
   const [notesSavedAt, setNotesSavedAt] = useState<number | null>(null);
-  const [ytModal, setYtModal] = useState(false);
   const [tecModal, setTecModal] = useState(false);
   const [excerptModal, setExcerptModal] = useState(false);
   const [linkSumModal, setLinkSumModal] = useState(false);
-  const [renameVideo, setRenameVideo] = useState<VideoLesson | null>(null);
-  const [companion, setCompanion] = useState<null | { kind: 'pdf'; id: string } | { kind: 'summary'; id: string }>(null);
-  const companionMenu = useMenu();
-  const videoMenu = useMenu();
 
   const notesDraftRef = useRef(notesDraft);
   notesDraftRef.current = notesDraft;
@@ -90,7 +70,6 @@ export default function TopicClassroom({
     setEditingTitle(false);
     setNotesDraft(topic.notes || '');
     setNotesSavedAt(null);
-    setCompanion(null);
   }, [topic.id]);
 
   // Auto-save das anotações do assunto (e flush imediato ao sair para nunca perder digitação rápida)
@@ -110,19 +89,7 @@ export default function TopicClassroom({
     }
   }, []);
 
-  const topicVideos = useMemo(
-    () =>
-      videos
-        .filter((v) => v.subjectId === subject.id && v.topicId === topic.id)
-        .sort((a, b) => (a.order ?? a.addedAt) - (b.order ?? b.addedAt)),
-    [videos, subject.id, topic.id],
-  );
-  const watchedVideos = useMemo(() => topicVideos.filter((v) => v.watched).length, [topicVideos]);
 
-  const activeVideo = useMemo(
-    () => topicVideos.find((v) => v.id === activeVideoId) || topicVideos[0] || null,
-    [topicVideos, activeVideoId],
-  );
 
   const topicPdfs = useMemo(
     () => pdfs.filter((p) => p.subjectId === subject.id && p.topicId === topic.id),
@@ -171,9 +138,7 @@ export default function TopicClassroom({
     return out;
   }, [topicSummaries]);
 
-  const { rendered: activeCompanion, closing: companionClosing } = useDelayedUnmount(companion, 175);
-  const companionPdf = activeCompanion?.kind === 'pdf' ? pdfs.find((p) => p.id === activeCompanion.id) || null : null;
-  const companionSummary = activeCompanion?.kind === 'summary' ? summaries.find((s) => s.id === activeCompanion.id) || null : null;
+
 
   const openPdfFromTopic = (doc: PdfDoc, page?: number) => {
     setReturnTopic({ subjectId: subject.id, topicId: topic.id });
@@ -199,48 +164,7 @@ export default function TopicClassroom({
     openSummary(sum.id, highlightId);
   };
 
-  const handlePickVideos = async () => {
-    const list = await bridge.videoPick();
-    if (!list.length) return;
-    const ids = addVideos(
-      list.map((f) => ({
-        subjectId: subject.id,
-        topicId: topic.id,
-        kind: 'local' as const,
-        title: f.name,
-        source: f.path,
-      })),
-    );
-    if (ids.length) {
-      setActiveVideo(ids[0]);
-      notify(`${ids.length} ${ids.length === 1 ? 'videoaula adicionada' : 'videoaulas adicionadas'}.`);
-    } else {
-      notify('Esses vídeos já estavam neste assunto.');
-    }
-  };
 
-  const handlePickVideoFolder = async () => {
-    const list = await bridge.videoPickFolder();
-    if (!list.length) {
-      notify('Nenhum arquivo de vídeo encontrado na pasta escolhida.');
-      return;
-    }
-    const ids = addVideos(
-      list.map((f) => ({
-        subjectId: subject.id,
-        topicId: topic.id,
-        kind: 'local' as const,
-        title: f.name,
-        source: f.path,
-      })),
-    );
-    if (ids.length) {
-      setActiveVideo(ids[0]);
-      notify(`${ids.length} ${ids.length === 1 ? 'videoaula importada' : 'videoaulas importadas'} da pasta.`);
-    } else {
-      notify('Todos os vídeos dessa pasta já estavam cadastrados aqui.');
-    }
-  };
 
   const handlePickPdfForTopic = async () => {
     const list = await bridge.pdfPick();
@@ -261,45 +185,7 @@ export default function TopicClassroom({
     go('web');
   };
 
-  const openCompanionMenu = (e: React.MouseEvent) => {
-    const availablePdfs = [
-      ...topicPdfs,
-      ...topicExcerpts.map((x) => x.pdf).filter((p) => !topicPdfs.some((tp) => tp.id === p.id)),
-      ...subjectGeneralPdfs,
-    ];
-    const items: any[] = [];
-    if (companion) {
-      items.push({ label: 'Fechar material ao lado', icon: <X />, danger: true, onClick: () => setCompanion(null) });
-      items.push('sep');
-    }
-    if (topicSummaries.length) {
-      for (const sum of topicSummaries) {
-        items.push({
-          label: `${companion?.kind === 'summary' && companion.id === sum.id ? '✓ ' : ''}Resumo: ${sum.title}`,
-          icon: <NotebookText />,
-          onClick: () => setCompanion({ kind: 'summary', id: sum.id }),
-        });
-      }
-      if (availablePdfs.length) items.push('sep');
-    }
-    if (availablePdfs.length) {
-      for (const p of availablePdfs.slice(0, 12)) {
-        items.push({
-          label: `${companion?.kind === 'pdf' && companion.id === p.id ? '✓ ' : ''}PDF: ${p.name}`,
-          icon: <FileText />,
-          onClick: () => setCompanion({ kind: 'pdf', id: p.id }),
-        });
-      }
-    }
-    if (!items.length) {
-      items.push({
-        label: 'Adicione um PDF ou Resumo neste assunto primeiro',
-        icon: <FileText />,
-        onClick: () => setTopicTab('pdfs'),
-      });
-    }
-    companionMenu.open(e, items);
-  };
+
 
   const isFocusingThisSubject = timer.running && timer.subjectId === subject.id;
   const toggleFocusSubject = () => {
@@ -349,17 +235,6 @@ export default function TopicClassroom({
             >
               {isFocusingThisSubject ? <><Pause size={13} />Pausar foco</> : <><Play size={13} />Focar matéria</>}
             </button>
-            {topicTab === 'aulas' && activeVideo && (
-              <button
-                type="button"
-                className={`btn sm${companion ? ' primary' : ''}`}
-                onClick={openCompanionMenu}
-                title="Abrir PDF ou Resumo ao lado da videoaula"
-              >
-                <Columns2 size={13} />
-                {companion ? 'Material ao lado' : 'PDF/Resumo ao lado'}
-              </button>
-            )}
           </div>
         </div>
 
@@ -388,7 +263,7 @@ export default function TopicClassroom({
               onDoubleClick={() => setEditingTitle(true)}
               title="Duplo clique para renomear o assunto"
             >
-              <Mark ink={subject.ink} progress={topic.done ? 1 : (topicVideos.length ? watchedVideos / topicVideos.length : 0)}>
+              <Mark ink={subject.ink} progress={topic.done ? 1 : 0}>
                 {topic.title}
               </Mark>
             </h2>
@@ -408,11 +283,6 @@ export default function TopicClassroom({
 
         {/* Sub-abas do Assunto */}
         <nav className="class-tabs" role="tablist" aria-label="Conteúdo do assunto">
-          <button role="tab" aria-selected={topicTab === 'aulas'} onClick={() => setTopicTab('aulas')}>
-            <Video size={14} />
-            <span>Videoaulas</span>
-            <em className="num">{topicVideos.length ? `${watchedVideos}/${topicVideos.length}` : '0'}</em>
-          </button>
           <button role="tab" aria-selected={topicTab === 'pdfs'} onClick={() => setTopicTab('pdfs')}>
             <FileText size={14} />
             <span>PDFs</span>
@@ -440,171 +310,6 @@ export default function TopicClassroom({
           </button>
         </nav>
       </header>
-
-      {/* ==================== ABA: VIDEOAULAS ==================== */}
-      {topicTab === 'aulas' && (
-        <div className="class-body">
-          <div className={`class-stage-grid${activeCompanion ? ' split' : ''}`}>
-            <div className="class-video-col">
-              {activeVideo ? (
-                <VideoPlayer
-                  key={activeVideo.id}
-                  video={activeVideo}
-                  onUpdate={(patch) => updateVideo(activeVideo.id, patch)}
-                  onOpenExternal={() => {
-                    if (activeVideo.kind === 'local') bridge.videoOpenExternal(activeVideo.source);
-                    else bridge.external(activeVideo.url || `https://www.youtube.com/watch?v=${activeVideo.source}`);
-                  }}
-                  onOpenInBrowser={() => {
-                    if (activeVideo.kind !== 'youtube') return;
-                    const url = activeVideo.url || `https://www.youtube.com/watch?v=${activeVideo.source}`;
-                    const w = useWeb.getState();
-                    w.open(url, { title: activeVideo.title });
-                    go('web');
-                  }}
-                />
-              ) : (
-                <div className="class-empty-player">
-                  <Film size={24} />
-                  <h3>Nenhuma videoaula neste assunto ainda</h3>
-                  <p>Adicione arquivos de vídeo baixados no seu computador (MP4, MKV, WebM…) ou cole links/playlists do YouTube.</p>
-                  <div className="class-add-row">
-                    <button type="button" className="btn primary" onClick={handlePickVideos}><Upload size={14} />Vídeo do PC</button>
-                    <button type="button" className="btn" onClick={handlePickVideoFolder}><FolderOpen size={14} />Pasta de vídeos</button>
-                    <button type="button" className="btn" onClick={() => setYtModal(true)}><Link2 size={14} />YouTube</button>
-                  </div>
-                </div>
-              )}
-
-              {/* Lista de aulas do assunto */}
-              <div className="class-playlist">
-                <div className="sec-row" style={{ marginBottom: 10 }}>
-                  <span className="class-sec-label">
-                    Aulas deste assunto
-                    {topicVideos.length > 0 && (
-                      <small className="num"> · {watchedVideos} de {topicVideos.length} assistidas ({pct(watchedVideos, topicVideos.length)}%)</small>
-                    )}
-                  </span>
-                  <div className="class-add-row">
-                    <button type="button" className="btn sm" onClick={handlePickVideos} title="Escolher um ou mais vídeos no PC">
-                      <Plus size={13} />Vídeo do PC
-                    </button>
-                    <button type="button" className="btn sm" onClick={handlePickVideoFolder} title="Importar todos os vídeos de uma pasta">
-                      <FolderOpen size={13} />Pasta
-                    </button>
-                    <button type="button" className="btn sm" onClick={() => setYtModal(true)} title="Adicionar vídeo ou playlist do YouTube">
-                      <Link2 size={13} />YouTube
-                    </button>
-                  </div>
-                </div>
-
-                {topicVideos.length > 0 && (
-                  <div className="video-list">
-                    {topicVideos.map((v, idx) => {
-                      const isCurrent = activeVideo?.id === v.id;
-                      const progressPct =
-                        v.durationSec && v.positionSec
-                          ? Math.min(100, Math.round((v.positionSec / v.durationSec) * 100))
-                          : v.watched ? 100 : 0;
-                      return (
-                        <div key={v.id} className={`video-row${isCurrent ? ' on' : ''}${v.watched ? ' watched' : ''}`}>
-                          <Check
-                            on={v.watched}
-                            onChange={(val) => updateVideo(v.id, { watched: val })}
-                            ink={subject.ink}
-                            round
-                            label={`Marcar ${v.title} como assistida`}
-                          />
-                          <button
-                            type="button"
-                            className="video-row-main"
-                            onClick={() => setActiveVideo(v.id)}
-                          >
-                            <span className="video-num num">{String(idx + 1).padStart(2, '0')}</span>
-                            <span className="video-info">
-                              <span className="video-title">{v.title}</span>
-                              <span className="video-sub num">
-                                <span>{v.kind === 'youtube' ? 'YouTube' : 'Vídeo local'}</span>
-                                {v.positionSec && v.positionSec > 5 && !v.watched && (
-                                  <span> · parou em {fmtSeconds(v.positionSec)}{v.durationSec ? ` / ${fmtSeconds(v.durationSec)}` : ''}</span>
-                                )}
-                                {v.watched && v.durationSec && <span> · {fmtSeconds(v.durationSec)}</span>}
-                              </span>
-                              {progressPct > 0 && progressPct < 100 && (
-                                <span className="video-prog"><i style={{ width: `${progressPct}%` }} /></span>
-                              )}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-btn sm"
-                            aria-label="Opções da videoaula"
-                            onClick={(e) => {
-                              videoMenu.open(e, [
-                                { label: v.watched ? 'Desmarcar assistida' : 'Marcar como assistida', icon: <CheckIcon />, onClick: () => updateVideo(v.id, { watched: !v.watched }) },
-                                { label: 'Renomear aula', icon: <Pencil />, onClick: () => setRenameVideo(v) },
-                                ...(idx > 0 ? [{ label: 'Subir na lista', icon: <ArrowUp />, onClick: () => moveVideo(v.id, -1) }] : []),
-                                ...(idx < topicVideos.length - 1 ? [{ label: 'Descer na lista', icon: <ArrowDown />, onClick: () => moveVideo(v.id, 1) }] : []),
-                                'sep',
-                                ...(v.kind === 'local' && bridge.native
-                                  ? [
-                                      { label: 'Abrir no player do Windows', icon: <ExternalLink />, onClick: () => bridge.videoOpenExternal(v.source) },
-                                      { label: 'Mostrar na pasta', icon: <FolderOpen />, onClick: () => bridge.videoReveal(v.source) },
-                                    ]
-                                  : v.kind === 'youtube'
-                                    ? [{ label: 'Abrir no YouTube', icon: <ExternalLink />, onClick: () => bridge.external(v.url || `https://www.youtube.com/watch?v=${v.source}`) }]
-                                    : []),
-                                'sep',
-                                {
-                                  label: 'Remover da lista',
-                                  icon: <Trash2 />,
-                                  danger: true,
-                                  onClick: async () => {
-                                    if (await ask(`Remover "${v.title}" deste assunto?`, { text: 'O arquivo original no seu computador não será apagado.', action: 'Remover aula', danger: true })) {
-                                      removeVideo(v.id);
-                                      notify('Videoaula removida.');
-                                    }
-                                  },
-                                },
-                              ]);
-                            }}
-                          >
-                            <MoreHorizontal size={14} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Painel lateral opcional (PDF ou Resumo ao lado da videoaula) */}
-            {activeCompanion && (
-              <aside className={`class-companion${companionClosing ? ' closing' : ''}`}>
-                {companionPdf && (
-                  <PdfReader
-                    key={companionPdf.id}
-                    doc={companionPdf}
-                    inBrowser
-                    onCloseSplit={() => setCompanion(null)}
-                  />
-                )}
-                {companionSummary && (
-                  <SummaryReader
-                    key={companionSummary.id}
-                    summary={companionSummary}
-                    subject={subjects.find((s) => s.id === companionSummary.subjectId)}
-                    subjects={subjects}
-                    inBrowser
-                    onCloseSplit={() => setCompanion(null)}
-                  />
-                )}
-              </aside>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* ==================== ABA: PDFs E TRECHOS ==================== */}
       {topicTab === 'pdfs' && (
@@ -877,6 +582,49 @@ export default function TopicClassroom({
                     type="button"
                     className="class-hl-item"
                     onClick={() => openSummaryFromTopic(hl.summary, hl.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      hlMenu.open(e, [
+                        {
+                          label: 'Copiar',
+                          icon: <Copy />,
+                          shortcut: 'Ctrl+C',
+                          onClick: () => {
+                            navigator.clipboard?.writeText(hl.text).catch(() => {});
+                            notify('Marcação copiada.');
+                          },
+                        },
+                        'sep',
+                        {
+                          label: 'Perguntar à IA',
+                          icon: <Sparkles />,
+                          tone: 'fire',
+                          onClick: () => openAiWidget({
+                            text: hl.text,
+                            title: hl.summary.title,
+                            sourceLabel: hl.summary.title,
+                          }),
+                        },
+                        {
+                          label: 'Procurar em cards',
+                          icon: <ScanSearch />,
+                          tone: 'amber',
+                          onClick: () => useStore.getState().searchFlashcards(hl.text),
+                        },
+                        {
+                          label: 'Criar flashcard',
+                          icon: <Layers />,
+                          tone: 'amber',
+                          onClick: () => openFlashcardModal({
+                            front: hl.text,
+                            aiSourceText: hl.text,
+                            subjectId: subject.id,
+                            topicId: topic.id,
+                            source: { kind: 'summary', id: hl.summary.id, title: hl.summary.title },
+                          }),
+                        },
+                      ]);
+                    }}
                   >
                     <span className="class-hl-swatch" style={{ background: hl.color }} />
                     <span className="class-hl-body">
@@ -893,16 +641,9 @@ export default function TopicClassroom({
           )}
         </div>
       )}
+      {hlMenu.node}
 
       {/* Modais */}
-      {ytModal && (
-        <AddYoutubeModal
-          subjectId={subject.id}
-          topicId={topic.id}
-          onAdded={(firstId) => { if (firstId) setActiveVideo(firstId); setYtModal(false); }}
-          onClose={() => setYtModal(false)}
-        />
-      )}
 
       {tecModal && (
         <TecLinkModal
@@ -942,371 +683,11 @@ export default function TopicClassroom({
         />
       )}
 
-      {renameVideo && (
-        <RenameVideoModal
-          video={renameVideo}
-          onSave={(title) => { updateVideo(renameVideo.id, { title }); setRenameVideo(null); }}
-          onClose={() => setRenameVideo(null)}
-        />
-      )}
-
-      {companionMenu.node}
-      {videoMenu.node}
     </section>
   );
 }
 
-/* ==================== Player de Vídeo (Local & YouTube) ==================== */
-
-function VideoPlayer({
-  video,
-  onUpdate,
-  onOpenExternal,
-  onOpenInBrowser,
-}: {
-  video: VideoLesson;
-  onUpdate: (patch: Partial<VideoLesson>) => void;
-  onOpenExternal: () => void;
-  onOpenInBrowser: () => void;
-}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const lastSavedRef = useRef<number>(video.positionSec || 0);
-  const livePosRef = useRef<number>(video.positionSec || 0);
-  const liveDurRef = useRef<number>(video.durationSec || 0);
-  const endedRef = useRef<boolean>(false);
-  const watchedRef = useRef<boolean>(video.watched);
-  watchedRef.current = video.watched;
-
-  const [rate, setRate] = useState<number>(loadSavedRate);
-  const [missing, setMissing] = useState(false);
-  const [playErr, setPlayErr] = useState(false);
-
-  const streamUrl = video.kind === 'local' ? bridge.videoStreamUrl(video.source) : null;
-
-  useEffect(() => {
-    setMissing(false);
-    setPlayErr(false);
-    endedRef.current = false;
-    livePosRef.current = video.positionSec || 0;
-    liveDurRef.current = video.durationSec || 0;
-    if (video.kind !== 'local') return;
-    let alive = true;
-    bridge.videoExists(video.source).then((ok) => {
-      if (alive && !ok) setMissing(true);
-    });
-    return () => { alive = false; };
-  }, [video.id, video.kind, video.source]);
-
-  // Salva posição ao sair/trocar de aula sem sobrescrever reset de conclusão
-  useEffect(() => {
-    const id = video.id;
-    const kind = video.kind;
-    return () => {
-      if (kind !== 'local' || endedRef.current) return;
-      const pos = livePosRef.current;
-      const dur = liveDurRef.current;
-      if (pos > 2) {
-        useStore.getState().updateVideo(id, {
-          positionSec: Math.floor(pos),
-          ...(dur > 0 ? { durationSec: Math.floor(dur) } : {}),
-        });
-      }
-    };
-  }, [video.id, video.kind]);
-
-  const applyRate = (next: number) => {
-    setRate(next);
-    try { localStorage.setItem(VIDEO_RATE_KEY, String(next)); } catch {}
-    if (videoRef.current) videoRef.current.playbackRate = next;
-  };
-
-  const seekBy = (delta: number) => {
-    const el = videoRef.current;
-    if (!el) return;
-    el.currentTime = Math.max(0, Math.min(el.duration || Infinity, el.currentTime + delta));
-  };
-
-  if (video.kind === 'youtube') {
-    const ytWatchUrl = video.url || `https://www.youtube.com/watch?v=${video.source}`;
-    const ytEmbedUrl = `https://www.youtube-nocookie.com/embed/${video.source}?rel=0`;
-    return (
-      <div className="vp-wrap">
-        <div className="vp-frame">
-          {bridge.native ? (
-            <webview
-              key={video.source}
-              className="vp-embed"
-              src={ytWatchUrl}
-              partition="persist:vertice-web"
-              allowpopups
-            />
-          ) : (
-            <iframe
-              key={video.source}
-              className="vp-embed"
-              src={ytEmbedUrl}
-              title={video.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-              allowFullScreen
-            />
-          )}
-        </div>
-        <div className="vp-bar">
-          <div className="vp-title-meta">
-            <b>{video.title}</b>
-            <span>YouTube</span>
-          </div>
-          <div className="vp-ctrls">
-            <button
-              type="button"
-              className={`btn sm${video.watched ? ' primary' : ''}`}
-              onClick={() => onUpdate({ watched: !video.watched })}
-            >
-              <CheckIcon size={13} />{video.watched ? 'Assistida' : 'Marcar assistida'}
-            </button>
-            <button type="button" className="btn sm" onClick={onOpenInBrowser} title="Abrir numa aba do Navegador">
-              <Globe size={13} />Navegador
-            </button>
-            <button type="button" className="icon-btn sm" onClick={onOpenExternal} title="Abrir no navegador externo" aria-label="Abrir no navegador externo">
-              <ExternalLink size={13} />
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="vp-wrap">
-      <div className="vp-frame">
-        {missing || !streamUrl ? (
-          <div className="vp-fallback">
-            <Film size={24} />
-            <b>Arquivo de vídeo não encontrado</b>
-            <p>
-              {bridge.native
-                ? 'O arquivo pode ter sido movido ou renomeado no computador.'
-                : 'Na prévia do navegador, selecione o vídeo novamente para assistir.'}
-            </p>
-            <span className="vp-path">{video.source}</span>
-          </div>
-        ) : playErr ? (
-          <div className="vp-fallback">
-            <Film size={24} />
-            <b>Codec não suportado no player interno</b>
-            <p>Alguns arquivos .mkv/.avi usam áudio ou vídeo fora do padrão do navegador. Você pode abrir direto no player do Windows.</p>
-            {bridge.native && (
-              <button type="button" className="btn primary" onClick={onOpenExternal}>
-                <ExternalLink size={14} />Abrir no player do Windows
-              </button>
-            )}
-          </div>
-        ) : (
-          <video
-            ref={videoRef}
-            className="vp-video"
-            src={streamUrl}
-            controls
-            playsInline
-            onLoadedMetadata={(e) => {
-              const el = e.currentTarget;
-              el.playbackRate = rate;
-              const dur = Number.isFinite(el.duration) && el.duration > 0 ? Math.floor(el.duration) : undefined;
-              if (dur && dur !== video.durationSec) onUpdate({ durationSec: dur });
-              if (video.positionSec && video.positionSec > 5 && (!dur || video.positionSec < dur - 8)) {
-                el.currentTime = video.positionSec;
-              }
-            }}
-            onTimeUpdate={(e) => {
-              const el = e.currentTarget;
-              const cur = Math.floor(el.currentTime);
-              const dur = Number.isFinite(el.duration) && el.duration > 0 ? Math.floor(el.duration) : 0;
-              livePosRef.current = cur;
-              if (dur) liveDurRef.current = dur;
-              if (cur > 0 && cur < (dur || Infinity) - 2) endedRef.current = false;
-              if (Math.abs(cur - lastSavedRef.current) >= 4) {
-                lastSavedRef.current = cur;
-                const autoWatched = !watchedRef.current && dur > 30 && cur / dur >= 0.92;
-                onUpdate({
-                  positionSec: cur,
-                  ...(dur ? { durationSec: dur } : {}),
-                  ...(autoWatched ? { watched: true } : {}),
-                });
-              }
-            }}
-            onPause={(e) => {
-              const el = e.currentTarget;
-              const cur = Math.floor(el.currentTime);
-              livePosRef.current = cur;
-              if (cur > 2 && !endedRef.current) {
-                lastSavedRef.current = cur;
-                onUpdate({ positionSec: cur });
-              }
-            }}
-            onEnded={() => {
-              endedRef.current = true;
-              livePosRef.current = 0;
-              lastSavedRef.current = 0;
-              onUpdate({ watched: true, positionSec: 0 });
-            }}
-            onError={() => setPlayErr(true)}
-          />
-        )}
-      </div>
-      <div className="vp-bar">
-        <div className="vp-title-meta">
-          <b>{video.title}</b>
-          <span className="num">
-            {video.durationSec ? fmtSeconds(video.durationSec) : 'Vídeo local'}
-          </span>
-        </div>
-        <div className="vp-ctrls">
-          {!missing && !playErr && streamUrl && (
-            <>
-              <button type="button" className="icon-btn sm" onClick={() => seekBy(-10)} title="Voltar 10s" aria-label="Voltar 10 segundos">
-                <RotateCcw size={13} />
-              </button>
-              <button type="button" className="icon-btn sm" onClick={() => seekBy(10)} title="Avançar 10s" aria-label="Avançar 10 segundos">
-                <RotateCw size={13} />
-              </button>
-              <div className="vp-speeds" role="group" aria-label="Velocidade de reprodução">
-                {SPEEDS.map((sp) => (
-                  <button
-                    key={sp}
-                    type="button"
-                    className={`num${rate === sp ? ' on' : ''}`}
-                    onClick={() => applyRate(sp)}
-                  >
-                    {sp}×
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          <button
-            type="button"
-            className={`btn sm${video.watched ? ' primary' : ''}`}
-            onClick={() => onUpdate({ watched: !video.watched })}
-          >
-            <CheckIcon size={13} />{video.watched ? 'Assistida' : 'Concluir aula'}
-          </button>
-          {bridge.native && (
-            <button type="button" className="icon-btn sm" onClick={onOpenExternal} title="Abrir no player do Windows" aria-label="Abrir no player do Windows">
-              <ExternalLink size={13} />
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /* ==================== Modais auxiliares ==================== */
-
-function AddYoutubeModal({
-  subjectId,
-  topicId,
-  onAdded,
-  onClose,
-}: {
-  subjectId: string;
-  topicId: string;
-  onAdded: (firstId?: string) => void;
-  onClose: () => void;
-}) {
-  const { addVideos, notify } = useStore.getState();
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (close: () => void) => {
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (!lines.length || busy) return;
-    setBusy(true);
-    try {
-      const toAdd: { subjectId: string; topicId: string; kind: 'youtube'; title: string; source: string; url: string }[] = [];
-      const seen = new Set<string>();
-
-      for (const line of lines) {
-        const listId = parseYoutubePlaylistId(line);
-        const videoId = parseYoutubeVideoId(line);
-        if (listId && (!videoId || /\/playlist\b/i.test(line))) {
-          const playlistItems = await bridge.youtubePlaylist(listId);
-          if (playlistItems.length) {
-            for (const it of playlistItems) {
-              if (seen.has(it.videoId)) continue;
-              seen.add(it.videoId);
-              toAdd.push({
-                subjectId,
-                topicId,
-                kind: 'youtube',
-                title: it.title,
-                source: it.videoId,
-                url: `https://www.youtube.com/watch?v=${it.videoId}`,
-              });
-            }
-            continue;
-          }
-        }
-        if (videoId && !seen.has(videoId)) {
-          seen.add(videoId);
-          const metaTitle = await bridge.youtubeMeta(videoId);
-          toAdd.push({
-            subjectId,
-            topicId,
-            kind: 'youtube',
-            title: metaTitle || `Aula YouTube (${videoId})`,
-            source: videoId,
-            url: `https://www.youtube.com/watch?v=${videoId}`,
-          });
-        }
-      }
-
-      if (!toAdd.length) {
-        notify('Cole pelo menos um link válido de vídeo ou playlist do YouTube.');
-        return;
-      }
-      const ids = addVideos(toAdd);
-      if (ids.length) {
-        notify(`${ids.length} ${ids.length === 1 ? 'aula do YouTube adicionada' : 'aulas do YouTube adicionadas'}.`);
-        onAdded(ids[0]);
-      } else {
-        notify('Esses vídeos já estavam neste assunto.');
-        close();
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      title="Adicionar videoaulas do YouTube"
-      onClose={onClose}
-      footer={(close) => (
-        <>
-          <button className="btn ghost" onClick={close}>Cancelar</button>
-          <button className="btn primary" disabled={!text.trim() || busy} onClick={() => submit(close)}>
-            {busy ? 'Buscando títulos…' : 'Adicionar aulas'}
-          </button>
-        </>
-      )}
-    >
-      <div>
-        <label className="label" htmlFor="yt-links">Links do YouTube (vídeo ou playlist)</label>
-        <textarea
-          id="yt-links"
-          className="field"
-          rows={5}
-          autoFocus
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={'Cole um ou mais links (um por linha):\nhttps://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=...'}
-        />
-        <p className="hint">Os títulos são preenchidos automaticamente. Playlists públicas são importadas inteiras na ordem.</p>
-      </div>
-    </Modal>
-  );
-}
 
 function TecLinkModal({ subjectId, topic, onClose }: { subjectId: string; topic: Topic; onClose: () => void }) {
   const { updateTopic, notify } = useStore.getState();
@@ -1482,34 +863,4 @@ function LinkSummaryModal({
   );
 }
 
-function RenameVideoModal({
-  video,
-  onSave,
-  onClose,
-}: {
-  video: VideoLesson;
-  onSave: (title: string) => void;
-  onClose: () => void;
-}) {
-  const [title, setTitle] = useState(video.title);
-  return (
-    <Modal
-      title="Renomear videoaula"
-      onClose={onClose}
-      footer={(close) => (
-        <>
-          <button className="btn ghost" onClick={close}>Cancelar</button>
-          <button className="btn primary" disabled={!title.trim()} onClick={() => onSave(title.trim())}>Salvar nome</button>
-        </>
-      )}
-    >
-      <input
-        className="field"
-        autoFocus
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && title.trim() && onSave(title.trim())}
-      />
-    </Modal>
-  );
-}
+

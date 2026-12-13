@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, NotebookText, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, Layers, NotebookText, RefreshCw, ScanSearch, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, extractHighlightText, loadPdf, type Note } from '../lib/pdf';
 import { useWeb, normalizeUrl } from '../lib/web';
+import { openAiWidget } from '../lib/aiWidget';
+import { openFlashcardModal } from '../lib/flashcardDraft';
 import { ask } from '../lib/confirm';
 import { googleSearchUrl, inkHex } from '../lib/util';
 import type { PdfDoc, Subject, Summary, SummaryHighlight, Topic } from '../lib/types';
-import { Empty, Mark, Select, inkVar } from '../components/ui';
+import { Empty, Mark, Select, inkVar, useMenu } from '../components/ui';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
 type HlNote = Extract<Note, { type: 'hl' }>;
@@ -48,7 +50,8 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
   const subjects = useStore((s) => s.data.subjects);
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
-  const { openPdf, openWebPdf, updatePdf, openSummary, openWebSummary, updateSummary, go, openSummaries, notify } = useStore.getState();
+  const { openPdf, openWebPdf, updatePdf, openSummary, openWebSummary, updateSummary, go, openSummaries, searchFlashcards, notify } = useStore.getState();
+  const hlCtxMenu = useMenu();
 
   const [notesByPdf, setNotesByPdf] = useState<Record<string, Note[]>>({});
   const [loading, setLoading] = useState(true);
@@ -353,6 +356,73 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
     go('web');
   };
 
+  const openHighlightContextMenu = (e: React.MouseEvent, entry: HighlightEntry) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, textarea, select')) return;
+    const sel = window.getSelection();
+    const cardEl = e.currentTarget as HTMLElement;
+    const selectedText = sel && !sel.isCollapsed && cardEl.contains(sel.anchorNode)
+      ? sel.toString().replace(/\s+/g, ' ').trim()
+      : '';
+    const activeText = selectedText || entry.text;
+    if (!activeText) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sourceLabel = entry.kind === 'pdf'
+      ? `${entry.pdf.name} · p. ${entry.note.page}`
+      : entry.summary.title;
+    const cardSource = entry.kind === 'pdf'
+      ? { kind: 'pdf' as const, id: entry.pdf.id, title: entry.pdf.name, page: entry.note.page }
+      : { kind: 'summary' as const, id: entry.summary.id, title: entry.summary.title };
+
+    hlCtxMenu.open(e, [
+      {
+        label: 'Copiar',
+        icon: <Copy />,
+        shortcut: 'Ctrl+C',
+        onClick: () => {
+          navigator.clipboard?.writeText(activeText).catch(() => {});
+          notify('Trecho copiado.');
+        },
+      },
+      'sep',
+      {
+        label: 'Perguntar à IA',
+        icon: <Sparkles />,
+        tone: 'fire',
+        onClick: () => openAiWidget({
+          text: activeText,
+          title: entry.docTitle,
+          sourceLabel,
+        }),
+      },
+      {
+        label: 'Procurar em cards',
+        icon: <ScanSearch />,
+        tone: 'amber',
+        onClick: () => searchFlashcards(activeText),
+      },
+      {
+        label: 'Criar flashcard',
+        icon: <Layers />,
+        tone: 'amber',
+        onClick: () => openFlashcardModal({
+          front: activeText,
+          aiSourceText: activeText,
+          subjectId: entry.subjectId || undefined,
+          topicId: entry.topicId || undefined,
+          source: cardSource,
+        }),
+      },
+      'sep',
+      {
+        label: 'Pesquisar no Google',
+        icon: <Search />,
+        onClick: () => searchInGoogle(activeText),
+      },
+    ]);
+  };
+
   const openTec = (topic: Topic) => {
     if (!topic.tecUrl) return;
     const url = normalizeUrl(topic.tecUrl);
@@ -557,7 +627,12 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
                         {tg.items.map((entry) => {
                           const text = entry.text;
                           return (
-                            <article key={entry.key} className="hl-card" style={{ '--hl': entry.color } as any}>
+                            <article
+                              key={entry.key}
+                              className="hl-card"
+                              style={{ '--hl': entry.color } as any}
+                              onContextMenu={(e) => openHighlightContextMenu(e, entry)}
+                            >
                               <div className="hl-bar" />
                               <div className="hl-body">
                                 <p className={text ? 'hl-text' : 'hl-text empty-txt'}>
@@ -589,6 +664,14 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
                                   <div className="hl-actions">
                                     {text && (
                                       <>
+                                        <button
+                                          className="icon-btn sm"
+                                          onClick={() => searchFlashcards(text)}
+                                          aria-label="Procurar em cards"
+                                          title="Procurar em cards"
+                                        >
+                                          <ScanSearch />
+                                        </button>
                                         <button
                                           className="icon-btn sm"
                                           onClick={() => { navigator.clipboard?.writeText(text).catch(() => {}); notify('Trecho copiado.'); }}
@@ -645,6 +728,7 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
           )}
         </>
       )}
+      {hlCtxMenu.node}
     </div>
   );
 }

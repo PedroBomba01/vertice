@@ -18,7 +18,6 @@ import {
   Palette,
   Paperclip,
   Pencil,
-  PlayCircle,
   Plus,
   Search,
   Trash2,
@@ -44,7 +43,6 @@ export default function Edital() {
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
-  const videos = useStore((s) => s.data.videos) || [];
   const trash = useStore((s) => s.data.trash) || [];
   const editalPdfId = useStore((s) => s.data.editalPdfId);
   const selectedId = useStore((s) => s.subjectId);
@@ -138,11 +136,10 @@ export default function Edital() {
   const subtitle = courseTab === 'biblioteca'
     ? 'Todos os seus PDFs, resumos, questões e marcações reunidos em um só lugar.'
     : subjects.length === 0
-      ? 'Organize suas matérias, videoaulas, PDFs, resumos e questões por assunto.'
+      ? 'Organize suas matérias, PDFs, resumos, flashcards e questões por assunto.'
       : [
           `${subjects.length} ${subjects.length === 1 ? 'matéria' : 'matérias'}`,
           `${totals.all} ${totals.all === 1 ? 'assunto' : 'assuntos'}`,
-          videos.length > 0 ? `${videos.length} ${videos.length === 1 ? 'aula' : 'aulas'}` : '',
         ].filter(Boolean).join(' · ');
 
   return (
@@ -215,7 +212,7 @@ export default function Edital() {
         <Empty
           icon={<BookOpenCheck size={20} />}
           title="Monte suas matérias"
-          text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro. Dentro de cada assunto você guarda videoaulas, PDFs, resumos e questões."
+          text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro. Dentro de cada assunto você guarda PDFs, resumos, flashcards e questões."
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button className="btn primary" onClick={() => setModal('import')}><Upload />Colar edital</button>
@@ -286,7 +283,6 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
-  const videos = useStore((s) => s.data.videos) || [];
   const {
     updateSubject,
     addTopics,
@@ -315,33 +311,18 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     [pdfs, subject.id],
   );
 
-  const subjectVideos = useMemo(
-    () => videos.filter((v) => v.subjectId === subject.id),
-    [videos, subject.id],
-  );
-  const watchedSubjectVideos = useMemo(
-    () => subjectVideos.filter((v) => v.watched).length,
-    [subjectVideos],
-  );
-
-  // Contagens consolidadas por assunto para deixar a lista limpa (estilo cursinho)
+  // Contagens consolidadas por assunto para deixar a lista limpa
   const countsByTopic = useMemo(() => {
-    const map = new Map<string, { videos: number; videosWatched: number; pdfs: number; summaries: number; questions: number }>();
+    const map = new Map<string, { pdfs: number; summaries: number; questions: number }>();
     const get = (id: string) => {
       let c = map.get(id);
       if (!c) {
-        c = { videos: 0, videosWatched: 0, pdfs: 0, summaries: 0, questions: 0 };
+        c = { pdfs: 0, summaries: 0, questions: 0 };
         map.set(id, c);
       }
       return c;
     };
 
-    for (const v of subjectVideos) {
-      if (!v.topicId) continue;
-      const c = get(v.topicId);
-      c.videos++;
-      if (v.watched) c.videosWatched++;
-    }
     for (const p of pdfs) {
       if (p.subjectId === subject.id && p.topicId) {
         get(p.topicId).pdfs++;
@@ -360,7 +341,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
       }
     }
     return map;
-  }, [subject.id, subjectVideos, pdfs, summaries, questions]);
+  }, [subject.id, pdfs, summaries, questions]);
 
   const pickPdfFor = async (topicId?: string) => {
     const list = await bridge.pdfPick();
@@ -416,8 +397,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   ]);
 
   const topicMenu = (e: React.MouseEvent, t: Topic) => menu.open(e, [
-    { label: 'Abrir assunto', icon: <PlayCircle />, onClick: () => openTopic(subject.id, t.id) },
-    { label: 'Ir para videoaulas', icon: <PlayCircle />, onClick: () => openTopic(subject.id, t.id, { tab: 'aulas' }) },
+    { label: 'Abrir assunto', icon: <BookOpenCheck />, onClick: () => openTopic(subject.id, t.id) },
     { label: 'Ir para PDFs', icon: <FileText />, onClick: () => openTopic(subject.id, t.id, { tab: 'pdfs' }) },
     { label: 'Ir para resumos', icon: <NotebookText />, onClick: () => openTopic(subject.id, t.id, { tab: 'resumos' }) },
     { label: 'Ir para questões', icon: <ListChecks />, onClick: () => openTopic(subject.id, t.id, { tab: 'questoes' }) },
@@ -432,7 +412,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
       danger: true,
       onClick: async () => {
         if (await ask(`Excluir “${t.title}”?`, {
-          text: 'As videoaulas vinculadas a este assunto também serão removidas da lista.',
+          text: 'As anotações deste assunto serão removidas. PDFs e resumos continuam na biblioteca.',
           action: 'Excluir assunto',
           danger: true,
         })) removeTopic(subject.id, t.id);
@@ -456,9 +436,6 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         </div>
         <div className="subj-stats">
           <div><b className="num">{st.done}/{st.total}</b><span>assuntos concluídos</span></div>
-          {subjectVideos.length > 0 && (
-            <div><b className="num">{watchedSubjectVideos}/{subjectVideos.length}</b><span>aulas assistidas</span></div>
-          )}
           <div><b className="num">{minutes ? fmtMinutes(minutes) : '–'}</b><span>de foco</span></div>
           <div><b className="num">{subject.weight}</b><span>peso</span></div>
         </div>
@@ -505,7 +482,6 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         {visible.map(({ t, i }) => {
           const c = countsByTopic.get(t.id);
           const metaParts: string[] = [];
-          if (c?.videos) metaParts.push(`${c.videosWatched}/${c.videos} ${c.videos === 1 ? 'aula' : 'aulas'}`);
           if (c?.pdfs) metaParts.push(`${c.pdfs} ${c.pdfs === 1 ? 'PDF' : 'PDFs'}`);
           if (c?.summaries) metaParts.push(`${c.summaries} ${c.summaries === 1 ? 'resumo' : 'resumos'}`);
           if (c?.questions) metaParts.push(`${c.questions} ${c.questions === 1 ? 'questão' : 'questões'}`);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
@@ -206,6 +206,9 @@ export default function Browser({ visible }: { visible: boolean }) {
         title: payload?.title,
       });
     });
+    const offSearchCards = bridge.onWebSearchCards((payload) => {
+      useStore.getState().searchFlashcards(payload?.text?.trim() || '');
+    });
     const offFlashcard = bridge.onWebFlashcard((payload) => {
       const text = payload?.text?.trim() || '';
       const imgHtml = payload?.imageDataUrl ? flashcardImageHtml(payload.imageDataUrl, 'Imagem') : '';
@@ -224,7 +227,7 @@ export default function Browser({ visible }: { visible: boolean }) {
         source: src,
       });
     });
-    return () => { offOpen?.(); offKey?.(); offAskAi?.(); offFlashcard?.(); offSnip?.(); };
+    return () => { offOpen?.(); offKey?.(); offAskAi?.(); offSearchCards?.(); offFlashcard?.(); offSnip?.(); };
   }, []);
 
   useEffect(() => {
@@ -428,6 +431,12 @@ export default function Browser({ visible }: { visible: boolean }) {
           url: tab && tab.current !== NEW ? tab.current : undefined,
           title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
         }),
+      },
+      {
+        label: 'Procurar em cards',
+        icon: <ScanSearch />,
+        tone: 'amber' as const,
+        onClick: () => useStore.getState().searchFlashcards(selected),
       },
       {
         label: 'Criar flashcard',
