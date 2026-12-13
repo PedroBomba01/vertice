@@ -1,5 +1,5 @@
-import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Layers, Moon, Music, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
+import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { BookOpenCheck, CheckSquare, Layers, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
 import Pdfs from './views/Pdfs';
 import Highlights from './views/Highlights';
 import Questions from './views/Questions';
@@ -29,7 +29,9 @@ import { FlashcardDraftHost } from './components/FlashcardModal';
 import { FlashcardSearchDrawerHost } from './components/FlashcardSearchDrawer';
 import { NativeContextMenuHost } from './components/NativeContextMenuHost';
 import { SnipOverlayHost } from './components/SnipOverlay';
-import { shouldBlockFocusSpace } from './lib/uiGuards';
+import { setFcSidebarCollapsed } from './lib/fcDrawerLayout';
+import { detectSidebarAutoMode, resolveEffectiveSidebarCollapsed } from './lib/sidebarAuto';
+import { isTextInputTarget, shouldBlockFocusSpace } from './lib/uiGuards';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -60,9 +62,14 @@ export default function App() {
   const subjectId = useStore((s) => s.subjectId);
   const topicId = useStore((s) => s.topicId);
   const courseTab = useStore((s) => s.courseTab);
+  const libraryTab = useStore((s) => s.libraryTab);
+  const topicTab = useStore((s) => s.topicTab);
   const materialsTab = useStore((s) => s.materialsTab);
   const pdfOpen = useStore((s) => s.pdfOpen);
   const summaryOpen = useStore((s) => s.summaryOpen);
+  const webPdfId = useStore((s) => s.webPdfId);
+  const webSummaryId = useStore((s) => s.webSummaryId);
+  const flashcardReviewActive = useStore((s) => s.flashcardReviewActive);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const timer = useStore((s) => s.timer);
   const now = useStore((s) => s.now);
@@ -70,8 +77,62 @@ export default function App() {
   const subjects = useStore((s) => s.data.subjects);
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
+  const questions = useStore((s) => s.data.questions) || [];
+  const activeWebTab = useWeb((s) => s.tabs.find((t) => t.id === s.active && !t.closing) ?? null);
   const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
+  const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
+  const sidebarAutoOverride = useStore((s) => s.sidebarAutoOverride);
   const lastTimerSyncRef = useRef('');
+
+  const autoSidebarMode = useMemo(
+    () =>
+      detectSidebarAutoMode({
+        view,
+        materialsTab,
+        pdfOpen,
+        summaryOpen,
+        pdfs,
+        summaries,
+        courseTab,
+        libraryTab,
+        subjectId,
+        topicId,
+        topicTab,
+        questions,
+        flashcardReviewActive,
+        webPdfId,
+        webSummaryId,
+        activeWebTab,
+      }),
+    [
+      view,
+      materialsTab,
+      pdfOpen,
+      summaryOpen,
+      pdfs,
+      summaries,
+      courseTab,
+      libraryTab,
+      subjectId,
+      topicId,
+      topicTab,
+      questions,
+      flashcardReviewActive,
+      webPdfId,
+      webSummaryId,
+      activeWebTab,
+    ],
+  );
+
+  const effectiveSidebarCollapsed = resolveEffectiveSidebarCollapsed({
+    sidebarCollapsed,
+    sidebarAutoMode: autoSidebarMode,
+    sidebarAutoOverride,
+  });
+
+  useLayoutEffect(() => {
+    useStore.getState().setSidebarAutoMode(autoSidebarMode);
+  }, [autoSidebarMode]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -80,6 +141,15 @@ export default function App() {
     }
     bridge.setTheme?.(theme);
   }, [theme]);
+
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle('side-collapsed', effectiveSidebarCollapsed);
+    setFcSidebarCollapsed(effectiveSidebarCollapsed);
+    return () => {
+      document.documentElement.classList.remove('side-collapsed');
+      setFcSidebarCollapsed(false);
+    };
+  }, [effectiveSidebarCollapsed]);
 
   useEffect(() => {
     useStore.getState().init();
@@ -180,6 +250,20 @@ export default function App() {
         useStore.getState().toggleCommand();
         return;
       }
+      const isBackslashKey =
+        e.key === '\\' ||
+        e.code === 'IntlBackslash' ||
+        (e.code === 'Backslash' && e.key !== ']' && e.key !== '}');
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (isBackslashKey || (e.key.toLowerCase() === 'b' && !isTextInputTarget(target)))
+      ) {
+        e.preventDefault();
+        useStore.getState().toggleSidebar();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-7,]$/.test(e.key)) {
         e.preventDefault();
         const st = useStore.getState();
@@ -211,10 +295,24 @@ export default function App() {
   if (!loaded) return <div className="app" />;
   if (isNew) return <div className={bridge.native ? '' : 'web'}><div className="drag" /><Welcome /></div>;
 
+  const modHint = navigator.platform.toLowerCase().includes('mac') ? '⌘\\' : 'Ctrl+\\';
+
   return (
-    <div className={`app${bridge.native ? '' : ' web'}`}>
+    <div className={`app${bridge.native ? '' : ' web'}${effectiveSidebarCollapsed ? ' side-collapsed' : ''}`}>
       <div className="drag" />
-      <Sidebar />
+      <div className="side-shell" aria-hidden={effectiveSidebarCollapsed || undefined}>
+        <Sidebar />
+      </div>
+      <button
+        type="button"
+        className={`side-reopen${effectiveSidebarCollapsed ? ' show' : ''}`}
+        onClick={() => useStore.getState().toggleSidebar(false)}
+        aria-label="Abrir barra lateral"
+        title={`Abrir barra lateral (${modHint})`}
+        tabIndex={effectiveSidebarCollapsed ? 0 : -1}
+      >
+        <PanelLeftOpen size={15} />
+      </button>
       <div className="main-wrap">
         <Guard key={view}>
         {view === 'pdf' && <Pdfs />}
@@ -356,14 +454,24 @@ function Sidebar() {
       <div className="brand">
         <Logo />
         <b>Vértice</b>
-        <button
-          className="icon-btn sm theme-toggle"
-          onClick={() => updateSettings({ theme: isLight ? 'dark' : 'light' })}
-          aria-label={isLight ? 'Ativar modo escuro' : 'Ativar modo claro'}
-          title={isLight ? 'Mudar para modo escuro' : 'Mudar para modo claro'}
-        >
-          {isLight ? <Moon /> : <Sun />}
-        </button>
+        <div className="brand-acts">
+          <button
+            className="icon-btn sm theme-toggle"
+            onClick={() => updateSettings({ theme: isLight ? 'dark' : 'light' })}
+            aria-label={isLight ? 'Ativar modo escuro' : 'Ativar modo claro'}
+            title={isLight ? 'Mudar para modo escuro' : 'Mudar para modo claro'}
+          >
+            {isLight ? <Moon /> : <Sun />}
+          </button>
+          <button
+            className="icon-btn sm side-collapse-btn"
+            onClick={() => useStore.getState().toggleSidebar(true)}
+            aria-label="Recolher barra lateral"
+            title={`Recolher barra lateral (${mod.trim()}+\\)`}
+          >
+            <PanelLeftClose />
+          </button>
+        </div>
       </div>
       <button
         type="button"

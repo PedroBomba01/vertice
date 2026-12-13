@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   BookOpenCheck, CheckSquare, Clock, FileText, Globe, Highlighter, Home, Layers, ListChecks,
-  Moon, Newspaper, NotebookText, PenTool, Plus, Search, Settings2, Sun, Zap,
+  Moon, Newspaper, NotebookText, PanelLeftClose, PanelLeftOpen, PenTool, Plus, Search, Settings2, Sun, Zap,
 } from 'lucide-react';
-import { useStore } from '../lib/store';
+import { resolveEffectiveSidebarCollapsed, useStore } from '../lib/store';
 import { usePresence } from '../lib/motion';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { stripHtmlToText } from '../lib/fsrs';
@@ -38,6 +38,7 @@ export default function CommandPalette() {
   const tasks = useStore((s) => s.data.tasks);
   const shortcuts = useStore((s) => s.data.shortcuts);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
+  const sidebarCollapsed = useStore(resolveEffectiveSidebarCollapsed);
 
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
@@ -81,6 +82,15 @@ export default function CommandPalette() {
         icon: <Clock size={15} />,
         keywords: 'registrar estudo manual sessao tempo horas minutos foco',
         run: () => { close(); setLogOpen(true); },
+      },
+      {
+        id: 'act:sidebar',
+        group: 'Ações rápidas',
+        title: sidebarCollapsed ? 'Abrir barra lateral esquerda' : 'Recolher barra lateral esquerda',
+        subtitle: 'Atalho: Ctrl+\\',
+        icon: sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />,
+        keywords: 'barra lateral esquerda menu sidebar esconder recolher abrir mostrar atalho',
+        run: () => { st.toggleSidebar(); close(); },
       },
       {
         id: 'act:theme',
@@ -344,7 +354,7 @@ export default function CommandPalette() {
     }
 
     return items;
-  }, [mounted, subjects, pdfs, summaries, questions, flashcards, essays, tasks, shortcuts, theme]);
+  }, [mounted, subjects, pdfs, summaries, questions, flashcards, essays, tasks, shortcuts, theme, sidebarCollapsed]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());

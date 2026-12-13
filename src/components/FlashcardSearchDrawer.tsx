@@ -21,8 +21,8 @@ import {
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { useWeb } from '../lib/web';
-import { openFlashcardModal, useFlashcardDraft } from '../lib/flashcardDraft';
-import { clearFcDrawerLayout, setFcDrawerLayout } from '../lib/fcDrawerLayout';
+import { openFlashcardModal } from '../lib/flashcardDraft';
+import { clearFcDrawerLayout, setFcDrawerLayout, useFcDrawerLayout } from '../lib/fcDrawerLayout';
 import { useDelayedUnmount } from '../lib/motion';
 import { hasOpenBlockingOverlay, hasOpenBlockingPopup } from '../lib/uiGuards';
 import {
@@ -140,12 +140,16 @@ function FlashcardSearchDrawer({
   const [widthAnim, setWidthAnim] = useState(false);
   const [resizing, setResizing] = useState(false);
 
+  const layout = useFcDrawerLayout();
   const inputRef = useRef<HTMLInputElement>(null);
   const widthRef = useRef(drawerWidth);
+  const renderedWidthRef = useRef(drawerWidth);
   const prevWidthRef = useRef<number | null>(null);
   const widthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSeqRef = useRef(req.seq);
   widthRef.current = drawerWidth;
+  const effectiveWidth = layout.searchActive ? layout.searchWidth : renderedWidthRef.current;
+  if (layout.searchActive) renderedWidthRef.current = layout.searchWidth;
 
   // Atualiza a busca quando o usuário dispara "Procurar em cards" com o painel já aberto
   useEffect(() => {
@@ -194,6 +198,7 @@ function FlashcardSearchDrawer({
 
   // Fecha com Esc quando não houver overlay ou popup por cima
   useEffect(() => {
+    if (closing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
@@ -203,7 +208,7 @@ function FlashcardSearchDrawer({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, [closing, onClose]);
 
   const subjectMap = useMemo(() => {
     const map = new Map<string, Subject>();
@@ -290,7 +295,7 @@ function FlashcardSearchDrawer({
     e.preventDefault();
     e.stopPropagation();
     const startX = e.clientX;
-    const startW = widthRef.current;
+    const startW = renderedWidthRef.current || widthRef.current;
     setResizing(true);
     setWidthAnim(false);
     setExpanded(false);
@@ -302,11 +307,13 @@ function FlashcardSearchDrawer({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
       setResizing(false);
-      saveSearchDrawerWidth(widthRef.current);
+      saveSearchDrawerWidth(renderedWidthRef.current || widthRef.current);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const toggleExpandedCard = (key: string) => {
@@ -333,7 +340,7 @@ function FlashcardSearchDrawer({
       <aside
         tabIndex={-1}
         className={`fc-drawer fc-search-drawer${resizing ? ' dragging' : ''}${widthAnim && !resizing ? ' width-anim' : ''}${closing ? ' closing' : ''}`}
-        style={{ width: drawerWidth }}
+        style={{ width: effectiveWidth, right: layout.searchRight }}
         role="dialog"
         aria-modal="false"
         aria-label="Procurar em cards"
@@ -582,11 +589,8 @@ function FlashcardSearchDrawer({
                         <button
                           type="button"
                           className="icon-btn sm"
-                          onClick={() => {
-                            onClose();
-                            openFlashcardModal({ editCard: card });
-                          }}
-                          title="Editar flashcard"
+                          onClick={() => openFlashcardModal({ editCard: card })}
+                          title="Editar flashcard ao lado"
                           aria-label="Editar flashcard"
                         >
                           <Pencil size={14} />
@@ -646,14 +650,6 @@ function FlashcardSearchDrawer({
 export function FlashcardSearchDrawerHost() {
   const req = useStore((s) => s.flashcardSearch);
   const close = useStore((s) => s.clearFlashcardSearch);
-  const editDraft = useFlashcardDraft((s) => s.draft);
-
-  // Se o editor/criador de flashcard abrir enquanto a busca estiver aberta, fecha a busca para não sobrepor
-  useEffect(() => {
-    if (editDraft && req) {
-      close();
-    }
-  }, [editDraft, req, close]);
 
   const { rendered, closing } = useDelayedUnmount(req, 210);
   if (!rendered) return null;

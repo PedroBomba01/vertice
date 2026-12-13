@@ -24,7 +24,9 @@ import {
   Maximize2,
   Minimize2,
   Quote,
+  ScanSearch,
   Sigma,
+  Sparkles,
   Table2,
   Trash2,
   Upload,
@@ -43,7 +45,8 @@ import {
   syncTagTextWithStudyTarget,
 } from '../lib/studyDetect';
 import { useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
-import { clearFcDrawerLayout, setFcDrawerLayout } from '../lib/fcDrawerLayout';
+import { openAiWidget } from '../lib/aiWidget';
+import { clearFcDrawerLayout, setFcDrawerLayout, useFcDrawerLayout } from '../lib/fcDrawerLayout';
 import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
 import type { Flashcard, FlashcardKind } from '../lib/types';
@@ -74,7 +77,7 @@ import {
 import { isZipBuffer, parseApkgFile } from '../lib/apkg';
 import { inkHex } from '../lib/util';
 import { hasOpenBlockingOverlay, hasOpenBlockingPopup, isTextInputTarget } from '../lib/uiGuards';
-import { Check as CheckBox, Modal, Select } from './ui';
+import { Check as CheckBox, Modal, Select, useMenu } from './ui';
 
 // =============================================================================
 // Editor Rico contentEditable controlado pela barra geral (Ctrl+B/I/U, Cloze, LaTeX)
@@ -877,7 +880,7 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
       <FlashcardImageResizer
         containerRef={ref}
         clipRef={ref}
-        zIndex={48}
+        zIndex={47}
         onCommitSize={(img, widthPct) => {
           if (widthPct === null) {
             img.removeAttribute('style');
@@ -1121,13 +1124,18 @@ export function FlashcardEditorModal({
   const [widthAnim, setWidthAnim] = useState(false);
   const [resizing, setResizing] = useState(false);
 
+  const layout = useFcDrawerLayout();
   const widgetRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const widthRef = useRef<number>(drawerWidth);
+  const renderedWidthRef = useRef<number>(drawerWidth);
   const prevWidthRef = useRef<number | null>(null);
   const widthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDraftIdRef = useRef<number>(draftId);
+  const editorCtxMenu = useMenu();
   widthRef.current = drawerWidth;
+  const effectiveWidth = layout.editorActive ? layout.editorWidth : renderedWidthRef.current;
+  if (layout.editorActive) renderedWidthRef.current = layout.editorWidth;
 
   // Quando um novo rascunho/edição chega com o painel já aberto, atualiza os campos
   useEffect(() => {
@@ -1482,6 +1490,7 @@ export function FlashcardEditorModal({
     if (closing || snipHidden) return;
     const onWinKey = (e: globalThis.KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (useStore.getState().flashcardSearch) return;
       if (e.key === 'Escape') {
         if (tablePicker || latexEditor) return;
         if (tagsFocused && tagSuggestions.length > 0) return;
@@ -1512,7 +1521,7 @@ export function FlashcardEditorModal({
     e.stopPropagation();
 
     const startX = e.clientX;
-    const initW = widthRef.current;
+    const initW = renderedWidthRef.current || widthRef.current;
     let latestW = initW;
     setExpanded(false);
     setResizing(true);
@@ -1525,7 +1534,7 @@ export function FlashcardEditorModal({
 
     const onUp = () => {
       setResizing(false);
-      saveFcDrawerWidth(latestW);
+      saveFcDrawerWidth(renderedWidthRef.current || latestW);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       window.removeEventListener('blur', onUp);
@@ -1700,7 +1709,66 @@ export function FlashcardEditorModal({
     return renderFlashcardHtml(latexMode === 'block' ? `\\[${clean}\\]` : `\\(${clean}\\)`);
   }, [latexTex, latexMode]);
 
-  const narrow = drawerWidth < 430;
+  const handleEditorContextMenu = (e: ReactMouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    e.preventDefault();
+    e.stopPropagation();
+    if (target?.closest('.fc-drawer-resizer, .fc-rich-resizer')) return;
+
+    let rawSelected = '';
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      const start = target.selectionStart ?? 0;
+      const end = target.selectionEnd ?? 0;
+      if (end > start) {
+        rawSelected = target.value.slice(start, end);
+      }
+    }
+    if (!rawSelected) {
+      const sel = window.getSelection();
+      const inEditor =
+        sel &&
+        !sel.isCollapsed &&
+        ((widgetRef.current && (widgetRef.current.contains(sel.anchorNode) || widgetRef.current.contains(sel.focusNode))) ||
+          (latexPopRef.current && (latexPopRef.current.contains(sel.anchorNode) || latexPopRef.current.contains(sel.focusNode))));
+      if (inEditor) {
+        rawSelected = sel.toString();
+      }
+    }
+
+    const selectedText = rawSelected
+      .replace(/\{\{c\d+::([\s\S]*?)(?:::[\s\S]*?)?\}\}/gi, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const selectedTopic = selectedSubject?.topics.find((t) => t.id === topicId);
+    const ctxParts = [selectedSubject?.name, selectedTopic?.title].filter(Boolean);
+    const fallbackTitle = editing ? 'Editar flashcard' : 'Novo flashcard';
+    const ctxLabel = ctxParts.length ? `Flashcard · ${ctxParts.join(' · ')}` : fallbackTitle;
+    const ctxTitle = selectedSubject?.name || fallbackTitle;
+
+    editorCtxMenu.open(e, [
+      {
+        label: 'Perguntar à IA',
+        icon: <Sparkles />,
+        tone: 'fire',
+        onClick: () => {
+          openAiWidget({
+            text: selectedText,
+            title: ctxTitle,
+            sourceLabel: ctxLabel,
+          });
+        },
+      },
+      {
+        label: 'Procurar em cards',
+        icon: <ScanSearch />,
+        tone: 'amber',
+        onClick: () => useStore.getState().searchFlashcards(selectedText),
+      },
+    ]);
+  };
+
+  const narrow = effectiveWidth < 430;
 
   return (
     <>
@@ -1714,12 +1782,13 @@ export function FlashcardEditorModal({
       <aside
         ref={widgetRef}
         tabIndex={-1}
-        className={`fc-drawer${resizing ? ' dragging' : ''}${widthAnim && !resizing ? ' width-anim' : ''}${closing ? ' closing' : ''}`}
-        style={{ width: drawerWidth }}
+        className={`fc-drawer fc-editor-drawer${resizing ? ' dragging' : ''}${widthAnim && !resizing ? ' width-anim' : ''}${closing ? ' closing' : ''}`}
+        style={{ width: effectiveWidth }}
         role="dialog"
         aria-modal="false"
         aria-label={editing ? 'Editar flashcard' : 'Novo flashcard'}
         onMouseDown={(e) => e.stopPropagation()}
+        onContextMenu={handleEditorContextMenu}
       >
         <div
           className="fc-drawer-resizer"
@@ -2193,6 +2262,7 @@ export function FlashcardEditorModal({
           role="dialog"
           aria-label="Editor de fórmula LaTeX"
           onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={handleEditorContextMenu}
         >
           <div className="fc-latex-pop-head">
             <div className="fc-latex-pop-title">
@@ -2320,6 +2390,7 @@ export function FlashcardEditorModal({
         </div>,
         document.body,
       )}
+      {editorCtxMenu.node}
     </>
   );
 }
@@ -2329,14 +2400,6 @@ export function FlashcardDraftHost() {
   const draft = useFlashcardDraft((s) => s.draft);
   const focusSeq = useFlashcardDraft((s) => s.focusSeq);
   const close = useFlashcardDraft((s) => s.close);
-  const searchOpen = useStore((s) => Boolean(s.flashcardSearch));
-
-  // Se o usuário abrir a barra lateral "Procurar em cards", fecha o editor para evitar sobreposição
-  useEffect(() => {
-    if (searchOpen && draft) {
-      close();
-    }
-  }, [searchOpen, draft, close]);
 
   const { rendered: activeDraft, closing } = useDelayedUnmount(draft, 210);
   if (!activeDraft) return null;

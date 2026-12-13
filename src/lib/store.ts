@@ -22,8 +22,10 @@ import {
   type Timer,
 } from './timer';
 import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, isSameClozeNote, moveDeckInLayout, removeClozeCardFromList, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey, type DeckDropPosition } from './fsrs';
+import { resolveEffectiveSidebarCollapsed, type SidebarAutoMode, type SidebarAutoOverride } from './sidebarAuto';
 
-export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed };
+export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed, resolveEffectiveSidebarCollapsed };
+export type { SidebarAutoMode, SidebarAutoOverride };
 export type LibraryTab = 'arquivos' | 'resumos' | 'questoes' | 'flashcards' | 'marcacoes' | 'lixeira';
 export type TopicTab = 'pdfs' | 'resumos' | 'questoes' | 'flashcards' | 'notas';
 
@@ -90,6 +92,13 @@ interface State {
   recordLastStudied(item: Omit<LastStudied, 'at'>): void;
   commandOpen: boolean;
   toggleCommand(open?: boolean): void;
+  sidebarCollapsed: boolean;
+  sidebarAutoMode: SidebarAutoMode | null;
+  sidebarAutoOverride: SidebarAutoOverride;
+  toggleSidebar(collapsed?: boolean): void;
+  setSidebarAutoMode(mode: SidebarAutoMode | null): void;
+  flashcardReviewActive: boolean;
+  setFlashcardReviewActive(active: boolean): void;
   settingsTab: 'geral' | 'flashcards' | 'atalhos';
   setSettingsTab(t: 'geral' | 'flashcards' | 'atalhos'): void;
   materialsTab: 'arquivos' | 'resumos' | 'lixeira';
@@ -263,6 +272,14 @@ let summaryJumpSeq = 0;
 let questionJumpSeq = 0;
 let flashcardSearchSeq = 0;
 let flashcardExploreSeq = 0;
+const SIDEBAR_COLLAPSED_KEY = 'vertice-sidebar-collapsed-v1';
+function loadSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 let saveTimer: any = null;
 let lastSaveErrorAt = 0;
@@ -405,6 +422,10 @@ export const useStore = create<State>((set, get) => {
     now: Date.now(),
     flashcardSearch: null,
     flashcardExploreQuery: null,
+    sidebarCollapsed: loadSidebarCollapsed(),
+    sidebarAutoMode: null,
+    sidebarAutoOverride: null,
+    flashcardReviewActive: false,
 
     async init() {
       let data: Data | null = await bridge.load();
@@ -553,6 +574,32 @@ export const useStore = create<State>((set, get) => {
     },
     commandOpen: false,
     toggleCommand(open) { set((s) => ({ commandOpen: open ?? !s.commandOpen })); },
+    toggleSidebar(collapsed) {
+      const st = get();
+      const currentEffective = resolveEffectiveSidebarCollapsed(st);
+      const next = typeof collapsed === 'boolean' ? collapsed : !currentEffective;
+      if (st.sidebarAutoMode !== null) {
+        set({ sidebarAutoOverride: { mode: st.sidebarAutoMode, collapsed: next } });
+        return;
+      }
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {}
+      set({ sidebarCollapsed: next });
+    },
+    setSidebarAutoMode(mode) {
+      const st = get();
+      if (st.sidebarAutoMode === mode) return;
+      set({
+        sidebarAutoMode: mode,
+        sidebarAutoOverride:
+          mode !== null && st.sidebarAutoOverride?.mode === mode ? st.sidebarAutoOverride : null,
+      });
+    },
+    setFlashcardReviewActive(active) {
+      if (get().flashcardReviewActive === active) return;
+      set({ flashcardReviewActive: active });
+    },
     tasksOpen: false,
     toggleTasks(open) { set((s) => ({ tasksOpen: open ?? !s.tasksOpen })); },
     settingsTab: 'geral',

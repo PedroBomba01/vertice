@@ -2753,7 +2753,7 @@
   bottom: 0;
   height: calc(100vh - var(--titlebar));
   z-index: 47;
-  min-width: 320px;
+  min-width: 240px;
   max-width: calc(100vw - 24px);
   -webkit-app-region: no-drag;
   app-region: no-drag;
@@ -2766,8 +2766,13 @@
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.36);
   color: var(--text);
   overflow: visible;
-  will-change: transform, opacity;
-  animation: fcDrawerIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity, right, width;
+  transition:
+    width 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    right 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    border-radius 0.22s var(--ease),
+    box-shadow 0.22s var(--ease);
+  animation: fcDrawerIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .fc-drawer:focus,
@@ -2776,18 +2781,35 @@
 }
 
 .fc-drawer.width-anim {
-  transition: width 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  transition:
+    width 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    right 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    border-radius 0.22s var(--ease),
+    box-shadow 0.22s var(--ease);
 }
 
 .fc-drawer.closing {
-  animation: fcDrawerOut 0.2s var(--ease) forwards;
+  animation: fcDrawerOut 0.21s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   pointer-events: none;
+}
+
+.fc-drawer.dragging,
+:root.fc-drawer-dragging .fc-drawer {
+  transition: none !important;
 }
 
 .fc-drawer.dragging {
   user-select: none;
-  transition: none;
   border-left-color: var(--fire);
+}
+
+:root.fc-drawers-dual .fc-editor-drawer {
+  border-top-left-radius: 0;
+  box-shadow: none;
+}
+
+:root.fc-drawers-dual .fc-editor-drawer .fc-drawer-head {
+  border-top-left-radius: 0;
 }
 
 .fc-drawer-resizer {
@@ -2990,6 +3012,10 @@
 }
 
 /* ---------- Barra Lateral "Procurar em cards" ---------- */
+
+.fc-search-drawer {
+  z-index: 46;
+}
 
 .fc-sr-count {
   font-size: 12px;

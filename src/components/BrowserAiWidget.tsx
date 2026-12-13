@@ -150,7 +150,11 @@ export default function BrowserAiWidget() {
       if (cur) return clampRect(cur);
       const saved = loadSavedSize();
       const vw = window.innerWidth;
-      return clampRect({ x: vw - saved.w - 20, y: 56, w: saved.w, h: saved.h });
+      const drawerOffset = parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue('--fc-drawer-offset') || '0',
+      ) || 0;
+      const preferredX = drawerOffset > 0 ? vw - drawerOffset - saved.w - 16 : vw - saved.w - 20;
+      return clampRect({ x: preferredX, y: 56, w: saved.w, h: saved.h });
     });
   }, [request]);
 
@@ -432,7 +436,7 @@ export default function BrowserAiWidget() {
         role="dialog"
         aria-label="Explicação da IA (Gemini)"
         onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } }}
       >
         <div className="ai-resizer n" onMouseDown={(e) => startResize('n', e)} />
         <div className="ai-resizer s" onMouseDown={(e) => startResize('s', e)} />

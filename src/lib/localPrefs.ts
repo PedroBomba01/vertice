@@ -10,6 +10,8 @@ export const BACKUP_PREF_KEYS = [
   'vertice-tasks-pad-v1',
   'vertice-web-ai-size-v1',
   'vertice-fc-drawer-width-v1',
+  'vertice-fc-search-drawer-width-v1',
+  'vertice-sidebar-collapsed-v1',
   'vertice-web-side-v2',
   'vertice-web-pdf-ratio',
   'vertice-pdf-zoom',

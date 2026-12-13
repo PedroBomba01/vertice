@@ -34,6 +34,13 @@ import {
   openFlashcardModal,
   useFlashcardDraft,
 } from '../src/lib/flashcardDraft';
+import { computeDualDrawerWidths } from '../src/lib/fcDrawerLayout';
+import {
+  detectSidebarAutoMode,
+  isQuestionSiteUrl,
+  resolveEffectiveSidebarCollapsed,
+  type SidebarAutoInput,
+} from '../src/lib/sidebarAuto';
 
 function makeTarget(
   tagName: string,
@@ -278,4 +285,219 @@ describe('flashcardDraft (ciclo de vida da gaveta de flashcard)', () => {
     closeFlashcardModal();
     assert.equal(useFlashcardDraft.getState().draft, null);
   });
+
+  it('posiciona Editor e Procurar em cards lado a lado sem sobreposição e aproveita espaço extra ao recolher a barra lateral', () => {
+    const soloEditor = computeDualDrawerWidths({
+      viewportWidth: 1440,
+      sidebarCollapsed: false,
+      editor: { width: 500, dragging: false },
+      search: null,
+    });
+    assert.equal(soloEditor.dual, false);
+    assert.equal(soloEditor.editorWidth, 500);
+    assert.equal(soloEditor.searchRight, 500);
+    assert.equal(soloEditor.totalOffset, 500);
+
+    const dualOpenSide = computeDualDrawerWidths({
+      viewportWidth: 1280,
+      sidebarCollapsed: false,
+      editor: { width: 500, dragging: false },
+      search: { width: 480, dragging: false },
+    });
+    assert.equal(dualOpenSide.dual, true);
+    assert.equal(dualOpenSide.searchRight, dualOpenSide.editorWidth);
+    assert.equal(dualOpenSide.totalOffset, dualOpenSide.editorWidth + dualOpenSide.searchWidth);
+    assert.ok(dualOpenSide.totalOffset <= 1280 - 232, 'Não invade a barra lateral esquerda');
+
+    const dualCollapsedSide = computeDualDrawerWidths({
+      viewportWidth: 1280,
+      sidebarCollapsed: true,
+      editor: { width: 500, dragging: false },
+      search: { width: 480, dragging: false },
+    });
+    assert.equal(dualCollapsedSide.dual, true);
+    assert.equal(dualCollapsedSide.editorWidth, 500);
+    assert.equal(dualCollapsedSide.searchWidth, 480);
+    assert.equal(dualCollapsedSide.searchRight, 500);
+    assert.equal(dualCollapsedSide.totalOffset, 980);
+  });
 });
+
+describe('sidebarAuto (recolhimento automático em foco de estudo)', () => {
+  const baseInput = (): SidebarAutoInput => ({
+    view: 'inicio',
+    materialsTab: 'arquivos',
+    pdfOpen: null,
+    summaryOpen: null,
+    pdfs: [{ id: 'pdf-1' }],
+    summaries: [{ id: 'sum-1' }],
+    courseTab: 'materias',
+    libraryTab: 'arquivos',
+    subjectId: 'sub-1',
+    topicId: null,
+    topicTab: 'pdfs',
+    questions: [{ subjectId: 'sub-1', topicId: 'top-1' }],
+    flashcardReviewActive: false,
+    webPdfId: null,
+    webSummaryId: null,
+    activeWebTab: null,
+  });
+
+  it('reconhece plataformas e URLs de questões no navegador sem falsos positivos em buscas ou vídeos', () => {
+    assert.equal(isQuestionSiteUrl('https://www.tecconcursos.com.br/questoes/123456'), true);
+    assert.equal(isQuestionSiteUrl('https://www.qconcursos.com/questoes-de-concursos/questoes'), true);
+    assert.equal(isQuestionSiteUrl('https://questoes.grancursosonline.com.br/'), true);
+    assert.equal(isQuestionSiteUrl('https://questoes.estrategiaconcursos.com.br/'), true);
+    assert.equal(isQuestionSiteUrl('https://www.aprovaconcursos.com.br/questoes-de-concurso/questoes'), true);
+
+    assert.equal(isQuestionSiteUrl('vertice:new', 'Nova aba'), false);
+    assert.equal(isQuestionSiteUrl('https://www.google.com/search?q=questoes+cbmerj', 'questoes - Pesquisa Google'), false);
+    assert.equal(isQuestionSiteUrl('https://www.youtube.com/watch?v=123', 'Resolvendo questões ao vivo'), false);
+    assert.equal(isQuestionSiteUrl('https://www.planalto.gov.br/ccivil_03/constituicao/constituicao.htm'), false);
+  });
+
+  it('ativa recolhimento automático em revisões, resumos, PDFs e questões (no app e navegador)', () => {
+    assert.equal(detectSidebarAutoMode(baseInput()), null);
+
+    // Revisão de flashcards (standalone ou em Matérias/Assunto)
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'flashcards', flashcardReviewActive: true }),
+      'review',
+    );
+    assert.equal(
+      detectSidebarAutoMode({
+        ...baseInput(),
+        view: 'edital',
+        courseTab: 'materias',
+        topicId: 'top-1',
+        topicTab: 'flashcards',
+        flashcardReviewActive: true,
+      }),
+      'review',
+    );
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'flashcards', flashcardReviewActive: false }),
+      null,
+    );
+
+    // PDF aberto (leitor dedicado e lado a lado no navegador)
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'pdf', materialsTab: 'arquivos', pdfOpen: 'pdf-1' }),
+      'pdf',
+    );
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'pdf', materialsTab: 'arquivos', pdfOpen: null }),
+      null,
+    );
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'web', webPdfId: 'pdf-1' }),
+      'pdf',
+    );
+
+    // Resumo aberto (leitor dedicado e lado a lado no navegador)
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'pdf', materialsTab: 'resumos', summaryOpen: 'sum-1' }),
+      'summary',
+    );
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'web', webSummaryId: 'sum-1' }),
+      'summary',
+    );
+
+    // Questões no app (tela dedicada, biblioteca geral e aba do assunto)
+    assert.equal(detectSidebarAutoMode({ ...baseInput(), view: 'questoes' }), 'questions');
+    assert.equal(
+      detectSidebarAutoMode({ ...baseInput(), view: 'edital', courseTab: 'biblioteca', libraryTab: 'questoes' }),
+      'questions',
+    );
+    assert.equal(
+      detectSidebarAutoMode({
+        ...baseInput(),
+        view: 'edital',
+        courseTab: 'materias',
+        topicId: 'top-1',
+        topicTab: 'questoes',
+      }),
+      'questions',
+    );
+    assert.equal(
+      detectSidebarAutoMode({
+        ...baseInput(),
+        view: 'edital',
+        courseTab: 'materias',
+        topicId: 'top-sem-questoes',
+        topicTab: 'questoes',
+      }),
+      null,
+    );
+
+    // Questões no navegador do app
+    assert.equal(
+      detectSidebarAutoMode({
+        ...baseInput(),
+        view: 'web',
+        activeWebTab: { current: 'https://www.tecconcursos.com.br/questoes/cadernos/1', title: 'Tec Concursos' },
+      }),
+      'web-questions',
+    );
+    assert.equal(
+      detectSidebarAutoMode({
+        ...baseInput(),
+        view: 'web',
+        activeWebTab: { current: 'https://www.google.com/search?q=edital', title: 'Google' },
+      }),
+      null,
+    );
+  });
+
+  it('preserva preferência do usuário, permite reabrir manualmente no modo foco e restaura ao sair', () => {
+    // Usuário prefere barra aberta normalmente
+    assert.equal(
+      resolveEffectiveSidebarCollapsed({
+        sidebarCollapsed: false,
+        sidebarAutoMode: null,
+        sidebarAutoOverride: null,
+      }),
+      false,
+    );
+
+    // Entra em PDF -> fecha automaticamente
+    assert.equal(
+      resolveEffectiveSidebarCollapsed({
+        sidebarCollapsed: false,
+        sidebarAutoMode: 'pdf',
+        sidebarAutoOverride: null,
+      }),
+      true,
+    );
+
+    // Usuário reabre manualmente enquanto está no PDF -> fica aberta só nesse modo
+    assert.equal(
+      resolveEffectiveSidebarCollapsed({
+        sidebarCollapsed: false,
+        sidebarAutoMode: 'pdf',
+        sidebarAutoOverride: { mode: 'pdf', collapsed: false },
+      }),
+      false,
+    );
+
+    // Muda para outro modo foco ou sai para Início -> override anterior não interfere
+    assert.equal(
+      resolveEffectiveSidebarCollapsed({
+        sidebarCollapsed: false,
+        sidebarAutoMode: 'summary',
+        sidebarAutoOverride: { mode: 'pdf', collapsed: false },
+      }),
+      true,
+    );
+    assert.equal(
+      resolveEffectiveSidebarCollapsed({
+        sidebarCollapsed: false,
+        sidebarAutoMode: null,
+        sidebarAutoOverride: null,
+      }),
+      false,
+    );
+  });
+});
+

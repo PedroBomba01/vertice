@@ -1878,7 +1878,7 @@
 .web-ai-shield {
   position: fixed;
   inset: 0;
-  z-index: 48;
+  z-index: 49;
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
@@ -1886,7 +1886,7 @@
   position: fixed;
   top: 56px;
   right: 20px;
-  z-index: 46;
+  z-index: 49;
   width: min(420px, calc(100vw - 24px));
   height: min(520px, calc(100vh - 68px));
   min-width: 300px;

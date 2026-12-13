@@ -1,5 +1,7 @@
 /* ---------- modo claro: superfícies e contrastes ---------- */
 :root[data-theme='light'] .side { background: #eef1f5; }
+:root[data-theme='light'] .side-reopen { background: rgba(255, 255, 255, 0.92); border-color: rgba(15, 23, 42, 0.14); color: #475569; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08); }
+:root[data-theme='light'] .side-reopen:hover { background: #ffffff; border-color: rgba(15, 23, 42, 0.28); color: #0f172a; }
 :root[data-theme='light'] .mini { background: #ffffff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
 :root[data-theme='light'] .mini .mini-subj { background-color: var(--raise); }
 :root[data-theme='light'] .btn.primary { color: #ffffff; }

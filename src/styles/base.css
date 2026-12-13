@@ -93,7 +93,7 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ---------- moldura ---------- */
-.app { display: grid; grid-template-columns: 232px 1fr; height: 100vh; }
+.app { display: flex; height: 100vh; overflow: hidden; }
 .drag { position: fixed; inset: 0 0 auto 0; height: var(--titlebar); -webkit-app-region: drag; z-index: 5; pointer-events: none; }
 .web .drag { display: none; }
 :root.tasks-dragging .drag,
@@ -103,17 +103,107 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
   app-region: no-drag !important;
 }
 
+.side-shell {
+  flex: 0 0 232px;
+  width: 232px;
+  min-width: 0;
+  height: 100vh;
+  overflow: hidden;
+  position: relative;
+  z-index: 6;
+  transition:
+    flex-basis 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    width 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 .side {
+  width: 232px;
+  height: 100vh;
   display: flex; flex-direction: column;
   padding: calc(var(--titlebar) + 6px) 14px 14px;
   border-right: 1px solid var(--line);
-  position: relative; z-index: 6;
+  position: relative;
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  transition:
+    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform, opacity;
 }
+
+.app.side-collapsed .side-shell {
+  flex-basis: 0px;
+  width: 0px;
+  pointer-events: none;
+}
+
+.app.side-collapsed .side {
+  transform: translate3d(-24px, 0, 0);
+  opacity: 0;
+}
+
+.side-reopen {
+  position: fixed;
+  top: 5px;
+  left: 8px;
+  z-index: 45;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--text-2);
+  background: rgba(18, 18, 20, 0.88);
+  border: 1px solid var(--line-2);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+  opacity: 0;
+  transform: translate3d(-10px, 0, 0) scale(0.92);
+  pointer-events: none;
+  transition:
+    opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+}
+
+.web .side-reopen {
+  top: 7px;
+}
+
+.side-reopen.show {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+}
+
+.side-reopen:hover {
+  background: var(--raise-2);
+  border-color: var(--text-3);
+  color: var(--white);
+}
+
+.side-reopen:active {
+  transform: translate3d(0, 0, 0) scale(0.95);
+}
+
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px 24px; -webkit-app-region: drag; }
 .brand svg { flex: none; }
 .brand b { font-weight: 600; font-size: 15px; letter-spacing: -0.025em; color: var(--white); }
 .brand span { color: var(--text-3); font-size: 12px; margin-left: auto; }
-.brand .theme-toggle { margin-left: auto; -webkit-app-region: no-drag; }
+.brand-acts { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; app-region: no-drag; }
+.brand .theme-toggle { -webkit-app-region: no-drag; }
+
+@media (prefers-reduced-motion: reduce) {
+  .side-shell,
+  .side,
+  .side-reopen {
+    transition-duration: 0.01ms !important;
+  }
+}
 
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav button {

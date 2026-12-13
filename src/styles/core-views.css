@@ -443,12 +443,13 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 
 /* ---------- navegador ---------- */
 .main-wrap {
+  flex: 1 1 auto;
   position: relative;
   min-width: 0;
   height: 100vh;
   overflow: hidden;
   margin-right: var(--fc-drawer-offset, 0px);
-  transition: margin-right 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: margin-right 0.26s cubic-bezier(0.16, 1, 0.3, 1);
 }
 :root.fc-drawer-dragging .main-wrap {
   transition: none;
@@ -462,7 +463,8 @@ button:hover > .app-icon, .tile:hover .app-icon { transform: translateY(-2px); b
 .browser.hidden { opacity: 0; transform: translateY(6px); visibility: hidden; pointer-events: none; z-index: -1; }
 .web .browser { grid-template-rows: 40px 48px minmax(0, 1fr); }
 
-.web-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 0 150px 0 10px; -webkit-app-region: drag; position: relative; z-index: 7; overflow: hidden; border-bottom: 1px solid var(--line); }
+.web-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 0 150px 0 10px; -webkit-app-region: drag; position: relative; z-index: 7; overflow: hidden; border-bottom: 1px solid var(--line); transition: padding-left 0.28s cubic-bezier(0.16, 1, 0.3, 1); }
+:root.side-collapsed .web-tabs { padding-left: 42px; }
 .web-tab { -webkit-app-region: no-drag; display: flex; align-items: center; gap: 8px; height: 31px; min-width: 0; flex: 0 1 210px; padding: 0 6px 0 12px; border-radius: 8px 8px 0 0; color: var(--text-2); font-size: 12.5px; cursor: default; position: relative; overflow: hidden; transition: flex-basis 0.2s var(--ease), max-width 0.2s var(--ease), padding 0.2s var(--ease), opacity 0.18s var(--ease), transform 0.2s var(--ease), background-color 0.2s var(--ease), color 0.2s var(--ease), box-shadow 0.2s var(--ease); }
 .web-tab:not(.pdf-lib-tab) { animation: tabEnter 0.22s var(--ease) both; }
 .web-tab.closing { flex: 0 0 0px !important; max-width: 0 !important; min-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; opacity: 0 !important; transform: translateY(4px) scale(0.94); pointer-events: none; }

@@ -3,6 +3,7 @@ import {
   startTransition,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -260,6 +261,14 @@ export default function Flashcards({
 
   const [tab, setTab] = useState<'baralhos' | 'explorar'>(scopeTopicId ? 'explorar' : 'baralhos');
   const [reviewScope, setReviewScope] = useState<ReviewScope | null>(null);
+
+  useLayoutEffect(() => {
+    const active = Boolean(reviewScope);
+    useStore.getState().setFlashcardReviewActive(active);
+    return () => {
+      if (active) useStore.getState().setFlashcardReviewActive(false);
+    };
+  }, [reviewScope]);
   const [transferModal, setTransferModal] = useState<{ tab: 'import' | 'export'; scope?: string } | null>(null);
   const [openMenuDeckId, setOpenMenuDeckId] = useState<string | null>(null);
   const [renameDeck, setRenameDeck] = useState<{ id: string; name: string } | null>(null);

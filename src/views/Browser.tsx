@@ -280,6 +280,7 @@ export default function Browser({ visible }: { visible: boolean }) {
     const w = useWeb.getState();
     const s = useStore.getState();
     if (k === 'k') { s.toggleCommand(); return; }
+    if (k === '\\') { s.toggleSidebar(); return; }
     if (/^[1-8,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
     if (k === 'shift+t') {
       const id = w.reopenClosed();

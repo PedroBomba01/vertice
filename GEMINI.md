@@ -43,8 +43,14 @@ npx tsc --noEmit                    # checagem de tipos (deve passar sem erros)
 
 ## Como publicar uma versão nova (atualização automática)
 
-1. Aumente `version` no `package.json` (ex.: 1.0.1 → 1.0.2).
-2. Escreva o que mudou em `release-notes.md` (português, para o usuário final).
+**REGRA OBRIGATÓRIA:** sempre que qualquer atualização, melhoria ou correção for feita no app,
+**incremente automaticamente** o campo `version` em `package.json` (ex.: `1.1.52` → `1.1.53`)
+e adicione um resumo curto no topo de `release-notes.md` (português, para o usuário final) —
+mesmo que o usuário não peça explicitamente para atualizar a versão. O workflow só dispara uma
+nova build/release quando `package.json` muda na branch `main`.
+
+1. Aumente `version` no `package.json` (ex.: `1.1.52` → `1.1.53`).
+2. Escreva o que mudou no topo de `release-notes.md` (português, para o usuário final).
 3. Envie para a branch `main`.
 
 O GitHub Actions (`.github/workflows/release.yml`) gera o instalador num Windows e publica em

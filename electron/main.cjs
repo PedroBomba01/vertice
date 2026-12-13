@@ -535,7 +535,14 @@ app.on('web-contents-created', (_e, contents) => {
       // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr para não quebrar teclado ABNT2)
       if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || !contents.hostWebContents) return;
       const key = input.key.toLowerCase();
-      if (!input.shift && /^[1-7twlrk,]$/.test(key)) {
+      const isBackslash =
+        input.key === '\\' ||
+        input.code === 'IntlBackslash' ||
+        (input.code === 'Backslash' && input.key !== ']' && input.key !== '}');
+      if (!input.shift && isBackslash) {
+        _ev.preventDefault();
+        contents.hostWebContents.send('web:key', '\\');
+      } else if (!input.shift && /^[1-7twlrk,]$/.test(key)) {
         _ev.preventDefault();
         contents.hostWebContents.send('web:key', key);
       } else if (input.shift && key === 't') {
