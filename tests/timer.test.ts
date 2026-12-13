@@ -1,11 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  commitTimerCycle,
   freshTimer,
   restoreTimer,
+  rolloverTimerIfNewDay,
   sessionTimestampForDay,
+  switchTimerSubject,
   timerSegmentElapsed,
   timerTotalElapsed,
+  toSavedTimer,
   upsertFocusSession,
 } from '../src/lib/timer';
 import { getVisibleStations, STATIONS } from '../src/lib/audio';
@@ -32,7 +36,10 @@ const baseSettings: Settings = {
 const makeData = (overrides: Partial<Data> = {}): Data => ({
   version: 1,
   settings: baseSettings,
-  subjects: [{ id: 's1', name: 'Física', ink: 'azul', weight: 1, topics: [] }],
+  subjects: [
+    { id: 's1', name: 'Física', ink: 'azul', weight: 1, topics: [] },
+    { id: 's2', name: 'Português', ink: 'verde', weight: 1, topics: [] },
+  ],
   tasks: [],
   shortcuts: [],
   sessions: [],
@@ -87,6 +94,70 @@ describe('cronômetro automático e sessões de estudo', () => {
     assert.equal(updated.sessions[0].minutes, 22);
   });
 
+  it('acumula milissegundos exatos por matéria em trocas rápidas (ex.: revisão mista de flashcards) sem inflar nem perder segundos', () => {
+    const t0 = 10_000_000;
+    let timer = { ...freshTimer('s1'), running: true, startedAt: t0, runStartedAt: t0 };
+    let sessions: Data['sessions'] = [];
+
+    // 20s em s1 -> troca para s2
+    let step = switchTimerSubject(sessions, timer, 's2', t0 + 20_000);
+    timer = step.timer;
+    sessions = step.sessions;
+    assert.equal(timerTotalElapsed(timer, t0 + 20_000), 20_000);
+
+    // 25s em s2 -> volta para s1
+    step = switchTimerSubject(sessions, timer, 's1', t0 + 45_000);
+    timer = step.timer;
+    sessions = step.sessions;
+    assert.equal(timerTotalElapsed(timer, t0 + 45_000), 45_000);
+    assert.equal(timer.accrued, 20_000);
+
+    // +40s em s1 (total s1 = 60s) -> troca para s2
+    step = switchTimerSubject(sessions, timer, 's2', t0 + 85_000);
+    timer = step.timer;
+    sessions = step.sessions;
+    assert.equal(timerTotalElapsed(timer, t0 + 85_000), 85_000);
+    assert.equal(sessions.filter((s) => s.subjectId === 's1').length, 1);
+    assert.equal(sessions.find((s) => s.subjectId === 's1')?.minutes, 1);
+
+    // +35s em s2 (total s2 = 60s) -> consolida o ciclo
+    const committed = commitTimerCycle(sessions, timer, t0 + 120_000);
+    assert.equal(committed.sessions.length, 2);
+    assert.equal(committed.sessions.find((s) => s.subjectId === 's1')?.minutes, 1);
+    assert.equal(committed.sessions.find((s) => s.subjectId === 's2')?.minutes, 1);
+    assert.equal(committed.totalCountedMinutes, 2);
+  });
+
+  it('transfere segundos iniciais (<30s) de Sem matéria para a primeira matéria detectada', () => {
+    const t0 = 20_000_000;
+    const timer = { ...freshTimer(undefined), running: true, startedAt: t0, runStartedAt: t0 };
+    const step = switchTimerSubject([], timer, 's1', t0 + 18_000);
+    assert.equal(step.timer.subjectId, 's1');
+    assert.equal(step.timer.accrued, 18_000);
+    assert.equal(step.timer.priorElapsed, 0);
+    assert.equal(step.sessions.length, 0);
+  });
+
+  it('consolida o dia anterior e continua rodando limpo ao virar a meia-noite', () => {
+    const beforeMidnight = new Date(2026, 5, 10, 23, 55, 0).getTime();
+    const afterMidnight = new Date(2026, 5, 11, 0, 1, 0).getTime();
+    const timer = {
+      ...freshTimer('s1'),
+      running: true,
+      startedAt: beforeMidnight,
+      runStartedAt: beforeMidnight,
+    };
+    const res = rolloverTimerIfNewDay([], timer, afterMidnight);
+    assert.equal(res.rolled, true);
+    assert.equal(res.sessions.length, 1);
+    assert.equal(res.sessions[0].subjectId, 's1');
+    assert.equal(res.sessions[0].minutes, 6);
+    assert.equal(res.timer.running, true);
+    assert.equal(res.timer.subjectId, 's1');
+    assert.equal(res.timer.accrued, 0);
+    assert.equal(res.timer.startedAt, afterMidnight);
+  });
+
   it('restaura cronômetro pausado no mesmo dia e limpa matéria removida', () => {
     const now = new Date(2026, 5, 10, 14, 0, 0).getTime();
     const data = makeData({
@@ -107,6 +178,29 @@ describe('cronômetro automático e sessões de estudo', () => {
     assert.equal(res.sessions.length, 1);
     assert.equal(res.sessions[0].minutes, 25);
     assert.equal(res.dirty, true);
+  });
+
+  it('preserva e consolida múltiplos baldes salvos em virada de dia', () => {
+    const yesterday = new Date(2026, 5, 9, 20, 0, 0).getTime();
+    const today = new Date(2026, 5, 10, 9, 0, 0).getTime();
+    const saved = toSavedTimer(
+      {
+        ...freshTimer('s2'),
+        running: false,
+        startedAt: yesterday + 120_000,
+        accrued: 120_000,
+        priorElapsed: 180_000,
+        buckets: {
+          s1: { accrued: 180_000, startedAt: yesterday, sessionId: null },
+          s2: { accrued: 120_000, startedAt: yesterday + 120_000, sessionId: null },
+        },
+      },
+      yesterday + 300_000,
+    );
+    const res = restoreTimer(makeData({ timer: saved }), today);
+    assert.equal(res.sessions.length, 2);
+    assert.equal(res.sessions.find((s) => s.subjectId === 's1')?.minutes, 3);
+    assert.equal(res.sessions.find((s) => s.subjectId === 's2')?.minutes, 2);
   });
 
   it('consolida sessão pendente e zera cronômetro de dia anterior mantendo última matéria', () => {

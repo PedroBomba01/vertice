@@ -14,7 +14,12 @@ import { bridge } from './lib/bridge';
 import { getVisibleStations } from './lib/audio';
 import { fmtStopwatch, inkHex } from './lib/util';
 import { buildReviewQueue } from './lib/fsrs';
-import { detectSubjectFromWebSignals } from './lib/studyDetect';
+import {
+  resolveEssaySubjectId,
+  resolvePdfStudyContext,
+  resolveSummaryStudyContext,
+  resolveValidSubjectId,
+} from './lib/studyDetect';
 import type { View } from './lib/types';
 import { Logo, Modal, Range, Select } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
@@ -49,15 +54,13 @@ const NAV_BOTTOM: { id: View; label: string; icon: any; key: string }[] = [
 
 const NAV = [...NAV_TOP, ...NAV_BOTTOM];
 
-const normalizeMatch = (s: string) =>
-  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-
 export default function App() {
   const loaded = useStore((s) => s.loaded);
   const view = useStore((s) => s.view);
   const subjectId = useStore((s) => s.subjectId);
   const topicId = useStore((s) => s.topicId);
   const courseTab = useStore((s) => s.courseTab);
+  const materialsTab = useStore((s) => s.materialsTab);
   const pdfOpen = useStore((s) => s.pdfOpen);
   const summaryOpen = useStore((s) => s.summaryOpen);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
@@ -107,34 +110,26 @@ export default function App() {
 
     if (view === 'edital') {
       if (topicId && subjectId) {
-        detected = subjectId;
+        detected = resolveValidSubjectId(subjectId, subjects);
       } else if (courseTab === 'materias' && subjectId) {
-        detected = subjectId;
+        detected = resolveValidSubjectId(subjectId, subjects);
       }
     } else if (view === 'pdf') {
-      if (summaryOpen) {
+      if (materialsTab === 'resumos' && summaryOpen) {
         const sum = summaries.find((s) => s.id === summaryOpen);
-        detected = sum?.subjectId || (sum?.title ? detectSubjectFromWebSignals({ title: sum.title }, subjects) : undefined);
-      } else if (pdfOpen) {
+        detected = resolveSummaryStudyContext(sum, subjects).subjectId;
+      } else if (materialsTab === 'arquivos' && pdfOpen) {
         const doc = pdfs.find((p) => p.id === pdfOpen);
-        if (doc) {
-          const page = doc.lastPage || 1;
-          const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
-          detected = excerpt?.subjectId || doc.subjectId || detectSubjectFromWebSignals({ title: doc.name }, subjects);
-        }
+        detected = resolvePdfStudyContext(doc, subjects).subjectId;
       }
     } else if (view === 'redacoes') {
-      const essaySubj = subjects.find((s) => {
-        const n = normalizeMatch(s.name);
-        return n.includes('redac') || n.includes('discursiv');
-      });
-      detected = essaySubj?.id;
+      detected = resolveEssaySubjectId(subjects);
     }
 
     if (detected) {
       useStore.getState().reportStudySubject(detected);
     }
-  }, [loaded, view, subjectId, topicId, courseTab, pdfOpen, summaryOpen, pdfs, summaries, subjects]);
+  }, [loaded, view, subjectId, topicId, courseTab, materialsTab, pdfOpen, summaryOpen, pdfs, summaries, subjects]);
 
   useEffect(() => {
     const elapsed = timerTotalElapsed(timer, now);

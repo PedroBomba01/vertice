@@ -37,6 +37,9 @@ import {
   getWebStudyContext,
   hasMatchingAutoTag,
   normDetect,
+  resolveEssaySubjectId,
+  resolvePdfStudyContext,
+  resolveSummaryStudyContext,
   syncTagTextWithStudyTarget,
 } from '../lib/studyDetect';
 import { useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
@@ -980,33 +983,16 @@ function resolveDefaultStudyTarget(draft: FlashcardDraft): { subjectId: string; 
       sid = st.subjectId;
       tid = pickValidTopic(sid, st.topicId ?? undefined);
     } else if (st.view === 'pdf') {
-      if (st.summaryOpen) {
+      if (st.materialsTab === 'resumos' && st.summaryOpen) {
         const sum = (st.data.summaries || []).find((s) => s.id === st.summaryOpen);
-        if (sum) {
-          if (sum.subjectId && subjects.some((s) => s.id === sum.subjectId)) {
-            sid = sum.subjectId;
-            tid = pickValidTopic(sid, sum.topicIds?.[0]);
-          } else if (sum.title) {
-            const ctx = detectStudyContextFromWebSignals({ title: sum.title }, subjects);
-            sid = ctx.subjectId || '';
-            tid = pickValidTopic(sid, ctx.topicId);
-          }
-        }
-      } else if (st.pdfOpen) {
+        const ctx = resolveSummaryStudyContext(sum, subjects);
+        sid = ctx.subjectId || '';
+        tid = pickValidTopic(sid, ctx.topicId);
+      } else if (st.materialsTab === 'arquivos' && st.pdfOpen) {
         const doc = (st.data.pdfs || []).find((p) => p.id === st.pdfOpen);
-        if (doc) {
-          const page = doc.lastPage || 1;
-          const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
-          const candSubj = excerpt?.subjectId || doc.subjectId || '';
-          if (candSubj && subjects.some((s) => s.id === candSubj)) {
-            sid = candSubj;
-            tid = pickValidTopic(sid, excerpt?.topicId);
-          } else {
-            const ctx = detectStudyContextFromWebSignals({ title: doc.name }, subjects);
-            sid = ctx.subjectId || '';
-            tid = pickValidTopic(sid, ctx.topicId);
-          }
-        }
+        const ctx = resolvePdfStudyContext(doc, subjects);
+        sid = ctx.subjectId || '';
+        tid = pickValidTopic(sid, ctx.topicId);
       }
     } else if (st.view === 'web') {
       const webCtx = getWebStudyContext();
@@ -1015,11 +1001,8 @@ function resolveDefaultStudyTarget(draft: FlashcardDraft): { subjectId: string; 
         tid = pickValidTopic(sid, webCtx.topicId);
       }
     } else if (st.view === 'redacoes') {
-      const essaySubj = subjects.find((s) => {
-        const n = normDetect(s.name);
-        return n.includes('redac') || n.includes('discursiv');
-      });
-      if (essaySubj) sid = essaySubj.id;
+      const essaySubjId = resolveEssaySubjectId(subjects);
+      if (essaySubjId) sid = essaySubjId;
     }
   }
 

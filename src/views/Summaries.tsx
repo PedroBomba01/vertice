@@ -70,6 +70,7 @@ import { Collapse, Empty, Mark, Modal, Select, inkVar, useMenu, type MenuItem } 
 import { ask } from '../lib/confirm';
 import { googleSearchUrl, inkHex, uid } from '../lib/util';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
+import { resolveSummaryStudyContext } from '../lib/studyDetect';
 
 const FONT_STORAGE_KEY = 'vertice-summary-font';
 const MIN_FONT = 13;
@@ -166,9 +167,11 @@ export default function Summaries({ tabsNode, embedded = false }: { tabsNode?: R
   }, [summaryOpen, activeSummary, openSummary]);
 
   useEffect(() => {
-    const id = activeSummary?.subjectId || (filterSubject !== 'all' && filterSubject !== '__none__' ? filterSubject : undefined);
+    const activeSid = resolveSummaryStudyContext(activeSummary, subjects).subjectId;
+    const filterSid = filterSubject !== 'all' && filterSubject !== '__none__' ? filterSubject : undefined;
+    const id = activeSid || filterSid;
     if (id) useStore.getState().reportStudySubject(id);
-  }, [activeSummary?.id, activeSummary?.subjectId, filterSubject]);
+  }, [activeSummary, filterSubject, subjects]);
 
   const subjectMap = useMemo(() => {
     const m = new Map<string, Subject>();
@@ -847,6 +850,13 @@ export function SummaryReader({
 
   const highlights = summary.highlights || [];
   const scrollKey = inBrowser ? `web:${summary.id}` : summary.id;
+
+  // Garante reconhecimento automático da matéria ao abrir ou focar o resumo (tela cheia ou lado a lado no navegador)
+  useEffect(() => {
+    if (!isFocused) return;
+    const sid = resolveSummaryStudyContext(summary, subjects).subjectId;
+    if (sid) useStore.getState().reportStudySubject(sid);
+  }, [isFocused, summary, subjects]);
 
   // Carrega imagens vinculadas
   useEffect(() => {

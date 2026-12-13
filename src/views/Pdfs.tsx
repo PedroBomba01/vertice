@@ -23,6 +23,7 @@ import {
   isInsideFloatingPanel,
   isTextInputTarget,
 } from '../lib/uiGuards';
+import { resolvePdfStudyContext, type PdfDetectionHints } from '../lib/studyDetect';
 import Summaries from './Summaries';
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
@@ -503,9 +504,18 @@ export default function Pdfs() {
   const openId = useStore((s) => s.pdfOpen);
   const splitId = useStore((s) => s.pdfSplit);
   const pdfs = useStore((s) => s.data.pdfs) || [];
+  const subjects = useStore((s) => s.data.subjects);
   const doc = pdfs.find((p) => p.id === openId);
   const splitDoc = splitId && splitId !== openId ? pdfs.find((p) => p.id === splitId) : undefined;
   const [activeSide, setActiveSide] = useState<'left' | 'right'>('left');
+
+  useEffect(() => {
+    if (materialsTab !== 'arquivos') return;
+    const focusedDoc = splitDoc && activeSide === 'right' ? splitDoc : doc;
+    if (!focusedDoc) return;
+    const sid = resolvePdfStudyContext(focusedDoc, subjects).subjectId;
+    if (sid) useStore.getState().reportStudySubject(sid);
+  }, [materialsTab, doc, splitDoc, activeSide, subjects]);
 
   if (materialsTab === 'resumos') {
     return (
@@ -806,6 +816,91 @@ export function PdfReader({
   const targetPageRef = useRef<number>(Math.max(1, doc.lastPage || 1));
   const restored = useRef(false);
   const restoring = useRef(true);
+  const pdfDetectCacheRef = useRef<{ docId: string; metaTitle?: string; metaSubject?: string; page1Text?: string; page1Headings?: string[] } | null>(null);
+
+  // Detecta e reporta a matéria do PDF em foco (trecho da página atual, vínculo, nome/pasta ou metadados/texto do PDF)
+  useEffect(() => {
+    if (!isFocused || !subjects.length) return;
+    const quick = resolvePdfStudyContext(doc, subjects, { page });
+    if (quick.subjectId) {
+      useStore.getState().reportStudySubject(quick.subjectId);
+      return;
+    }
+    if (!pdf) return;
+
+    let alive = true;
+    const extractPageLines = async (pageNum: number): Promise<{ headings: string[]; text: string }> => {
+      try {
+        const pg = await pdf.getPage(pageNum);
+        const tc = await pg.getTextContent();
+        const items = (tc.items || []) as { str?: string; hasEOL?: boolean }[];
+        const lines: string[] = [];
+        let buf = '';
+        for (let i = 0; i < items.length && lines.length < 40; i++) {
+          const s = items[i]?.str || '';
+          if (s) buf += (buf && !buf.endsWith(' ') && !s.startsWith(' ') ? ' ' : '') + s;
+          if (items[i]?.hasEOL && buf.trim()) {
+            lines.push(buf.trim());
+            buf = '';
+          }
+        }
+        if (buf.trim() && lines.length < 40) lines.push(buf.trim());
+        const headings = lines.filter((l) => l.length >= 3 && l.length <= 120).slice(0, 6);
+        return { headings, text: lines.join(' ').slice(0, 1500) };
+      } catch {
+        return { headings: [], text: '' };
+      }
+    };
+
+    (async () => {
+      let cached = pdfDetectCacheRef.current?.docId === doc.id ? pdfDetectCacheRef.current : null;
+      if (!cached) {
+        let metaTitle: string | undefined;
+        let metaSubject: string | undefined;
+        try {
+          const meta = await pdf.getMetadata();
+          const info = (meta?.info || {}) as Record<string, unknown>;
+          if (typeof info.Title === 'string' && info.Title.trim()) metaTitle = info.Title.trim();
+          if (typeof info.Subject === 'string' && info.Subject.trim()) metaSubject = info.Subject.trim();
+        } catch {
+          // ignora falha de metadados
+        }
+        const p1 = await extractPageLines(1);
+        cached = {
+          docId: doc.id,
+          metaTitle,
+          metaSubject,
+          page1Text: p1.text,
+          page1Headings: p1.headings,
+        };
+        pdfDetectCacheRef.current = cached;
+      }
+      if (!alive) return;
+
+      const hints: PdfDetectionHints = {
+        page,
+        metaTitle: cached.metaTitle,
+        metaSubject: cached.metaSubject,
+        textHeadings: cached.page1Headings,
+        pageText: cached.page1Text,
+      };
+      let res = resolvePdfStudyContext(doc, subjects, hints);
+      if (!res.subjectId && page > 1 && page <= pdf.numPages) {
+        const cur = await extractPageLines(page);
+        if (!alive) return;
+        res = resolvePdfStudyContext(doc, subjects, {
+          ...hints,
+          textHeadings: [...(cached.page1Headings || []), ...cur.headings],
+          pageText: cur.text || cached.page1Text,
+        });
+      }
+      if (alive && res.subjectId) {
+        useStore.getState().reportStudySubject(res.subjectId);
+      }
+    })();
+
+    return () => { alive = false; };
+  }, [isFocused, doc, page, pdf, subjects]);
 
   /* carregar */
   const load = useCallback(async () => {

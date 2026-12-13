@@ -9,7 +9,15 @@ import { flashcardImageHtml } from '../lib/fsrs';
 import { startScreenSnip } from '../lib/snip';
 import { hostOf } from '../lib/util';
 import { useDelayedUnmount } from '../lib/motion';
-import { EXTRACT_WEB_SIGNALS_JS, detectStudyContextFromWebSignals, setWebStudyContext, type WebPageSignals, type WebStudyContext } from '../lib/studyDetect';
+import {
+  EXTRACT_WEB_SIGNALS_JS,
+  detectStudyContextFromWebSignals,
+  resolvePdfStudyContext,
+  resolveSummaryStudyContext,
+  setWebStudyContext,
+  type WebPageSignals,
+  type WebStudyContext,
+} from '../lib/studyDetect';
 import { AppIcon, useMenu } from '../components/ui';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
@@ -112,21 +120,9 @@ export default function Browser({ visible }: { visible: boolean }) {
 
     let sideCtx: WebStudyContext = {};
     if (sidePayload?.kind === 'summary') {
-      const sum = sidePayload.summary;
-      sideCtx = sum.subjectId
-        ? { subjectId: sum.subjectId, topicId: sum.topicIds?.[0] }
-        : detectStudyContextFromWebSignals({ title: sum.title }, subjList);
+      sideCtx = resolveSummaryStudyContext(sidePayload.summary, subjList);
     } else if (sidePayload?.kind === 'pdf') {
-      const doc = sidePayload.doc;
-      const page = doc.lastPage || 1;
-      const excerpt = (doc.excerpts || []).find((ex) => page >= ex.startPage && (!ex.endPage || page <= ex.endPage));
-      const prefSubj = excerpt?.subjectId || doc.subjectId;
-      sideCtx = prefSubj
-        ? {
-            subjectId: prefSubj,
-            topicId: excerpt?.topicId || detectStudyContextFromWebSignals({ title: doc.name }, subjList, prefSubj).topicId,
-          }
-        : detectStudyContextFromWebSignals({ title: doc.name }, subjList);
+      sideCtx = resolvePdfStudyContext(sidePayload.doc, subjList);
     }
 
     const wState = useWeb.getState();
@@ -142,8 +138,8 @@ export default function Browser({ visible }: { visible: boolean }) {
           if (seq !== detectSeqRef.current) return;
           if (extracted && typeof extracted === 'object') {
             signals = {
-              title: typeof extracted.title === 'string' ? extracted.title : curTab.title,
-              url: typeof extracted.url === 'string' ? extracted.url : curTab.current,
+              title: typeof extracted.title === 'string' && extracted.title.trim() ? extracted.title : curTab.title,
+              url: typeof extracted.url === 'string' && extracted.url.trim() ? extracted.url : curTab.current,
               explicitSubject: Array.isArray(extracted.explicitSubject) ? extracted.explicitSubject : undefined,
               explicitTopic: Array.isArray(extracted.explicitTopic) ? extracted.explicitTopic : undefined,
               breadcrumbs: Array.isArray(extracted.breadcrumbs) ? extracted.breadcrumbs : undefined,
@@ -175,22 +171,48 @@ export default function Browser({ visible }: { visible: boolean }) {
     }
   }, [visible, hasSide, paneFocus, sidePayload]);
 
+  const spaTimersRef = useRef<number[]>([]);
+  const clearSpaTimers = useCallback(() => {
+    for (const id of spaTimersRef.current) window.clearTimeout(id);
+    spaTimersRef.current = [];
+  }, []);
+
+  useEffect(() => () => clearSpaTimers(), [clearSpaTimers]);
+
   probeActiveRef.current = (tabId: string, force: boolean) => {
-    if (tabId === useWeb.getState().active) {
-      void detectBrowserStudySubject(force);
-    }
+    if (tabId !== useWeb.getState().active) return;
+    void detectBrowserStudySubject(force);
+    // SPAs (TecConcursos, QConcursos, YouTube, cursinhos) costumam hidratar o DOM logo após o evento de navegação
+    clearSpaTimers();
+    spaTimersRef.current = [
+      window.setTimeout(() => {
+        if (tabId === useWeb.getState().active) void detectBrowserStudySubject(false);
+      }, 700),
+      window.setTimeout(() => {
+        if (tabId === useWeb.getState().active) void detectBrowserStudySubject(false);
+      }, 1800),
+    ];
   };
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      clearSpaTimers();
+      lastDetectedRef.current = undefined;
+      return;
+    }
     void detectBrowserStudySubject(true);
-  }, [visible, tab?.id, tab?.current, paneFocus, sidePayload, subjects, detectBrowserStudySubject]);
+  }, [visible, tab?.id, tab?.current, paneFocus, sidePayload, subjects, detectBrowserStudySubject, clearSpaTimers]);
+
+  useEffect(() => {
+    if (!visible || !tab || tab.current === NEW) return;
+    void detectBrowserStudySubject(false);
+  }, [visible, tab?.id, tab?.title, detectBrowserStudySubject]);
 
   useEffect(() => {
     if (!visible || !tab || tab.current === NEW) return;
     const id = window.setInterval(() => {
       void detectBrowserStudySubject(false);
-    }, 4000);
+    }, 3500);
     return () => window.clearInterval(id);
   }, [visible, tab?.id, tab?.current, detectBrowserStudySubject]);
 
@@ -620,7 +642,15 @@ export default function Browser({ visible }: { visible: boolean }) {
         >
           {orderedStageTabs.map((t) => (t.current === NEW && t.url === NEW
             ? (t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null)
-            : <Frame key={t.id + t.url} tab={t} active={t.id === active} onProbe={(id, force) => probeActiveRef.current(id, force)} />))}
+            : (
+              <Frame
+                key={t.id + t.url}
+                tab={t}
+                active={t.id === active}
+                onProbe={(id, force) => probeActiveRef.current(id, force)}
+                onFocusWeb={() => setPaneFocus('web')}
+              />
+            )))}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
         </div>
         {activeSide && (
@@ -667,11 +697,23 @@ export default function Browser({ visible }: { visible: boolean }) {
   );
 }
 
-function Frame({ tab, active, onProbe }: { tab: WebTab; active: boolean; onProbe?: (tabId: string, force: boolean) => void }) {
+function Frame({
+  tab,
+  active,
+  onProbe,
+  onFocusWeb,
+}: {
+  tab: WebTab;
+  active: boolean;
+  onProbe?: (tabId: string, force: boolean) => void;
+  onFocusWeb?: () => void;
+}) {
   const ref = useRef<any>(null);
   const patch = useWeb((s) => s.patch);
   const probeRef = useRef(onProbe);
   probeRef.current = onProbe;
+  const focusWebRef = useRef(onFocusWeb);
+  focusWebRef.current = onFocusWeb;
 
   useEffect(() => {
     if (!bridge.native) { patch(tab.id, { loading: false }); return; }
@@ -679,14 +721,17 @@ function Frame({ tab, active, onProbe }: { tab: WebTab; active: boolean; onProbe
     if (!el) return;
     frames.set(tab.id, el);
     const upd = () => { try { patch(tab.id, { canBack: el.canGoBack(), canForward: el.canGoForward(), current: el.getURL() }); } catch {} };
+    const onFocus = () => { focusWebRef.current?.(); probeRef.current?.(tab.id, false); };
     const on: Record<string, (e: any) => void> = {
       'did-start-loading': () => patch(tab.id, { loading: true }),
+      'dom-ready': () => { upd(); probeRef.current?.(tab.id, true); },
       'did-stop-loading': () => { patch(tab.id, { loading: false }); upd(); probeRef.current?.(tab.id, true); },
       'did-fail-load': () => { patch(tab.id, { loading: false }); upd(); },
       'did-navigate': () => { upd(); probeRef.current?.(tab.id, true); },
       'did-navigate-in-page': () => { upd(); probeRef.current?.(tab.id, false); },
       'page-title-updated': (e) => { patch(tab.id, { title: e.title }); probeRef.current?.(tab.id, false); },
       'page-favicon-updated': (e) => e.favicons?.[0] && patch(tab.id, { favicon: e.favicons[0] }),
+      focus: onFocus,
     };
     Object.entries(on).forEach(([k, f]) => el.addEventListener(k, f));
     return () => { Object.entries(on).forEach(([k, f]) => el.removeEventListener(k, f)); frames.delete(tab.id); };

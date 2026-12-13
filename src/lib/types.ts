@@ -229,6 +229,12 @@ export interface StudyQuestion {
   createdAt: number;
 }
 
+export interface TimerSubjectBucket {
+  accrued: number; // ms acumulados nesta matéria durante o ciclo atual
+  startedAt: number; // início do 1º trecho desta matéria neste ciclo
+  sessionId: string | null; // sessão correspondente em data.sessions
+}
+
 export interface SavedTimer {
   mode?: TimerMode;
   remaining?: number;
@@ -239,6 +245,7 @@ export interface SavedTimer {
   priorElapsed?: number;
   sessionId?: string | null;
   sessionIds?: string[];
+  buckets?: Record<string, TimerSubjectBucket>;
   savedAt: number;
 }
 

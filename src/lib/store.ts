@@ -6,7 +6,21 @@ import { fmtMinutes, newTopic, nextInk, uid } from './util';
 import * as audio from './audio';
 import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
-import { ANKI_SUBJECT_ID, freshTimer, restoreTimer, sessionTimestampForDay, timerSegmentElapsed, timerTotalElapsed, toSavedTimer, upsertFocusSession, type Timer } from './timer';
+import {
+  ANKI_SUBJECT_ID,
+  commitTimerCycle,
+  freshTimer,
+  restoreTimer,
+  rolloverTimerIfNewDay,
+  sessionTimestampForDay,
+  switchTimerSubject,
+  timerBucketKey,
+  timerSegmentElapsed,
+  timerTotalElapsed,
+  toSavedTimer,
+  upsertFocusSession,
+  type Timer,
+} from './timer';
 import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, isSameClozeNote, moveDeckInLayout, removeClozeCardFromList, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey, type DeckDropPosition } from './fsrs';
 
 export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed };
@@ -1940,8 +1954,13 @@ export const useStore = create<State>((set, get) => {
       const { timer, data } = get();
       if (timer.running) return;
       const now = Date.now();
+      const validSubj =
+        timer.subjectId && (timer.subjectId === ANKI_SUBJECT_ID || data.subjects.some((s) => s.id === timer.subjectId))
+          ? timer.subjectId
+          : undefined;
       const nextTimer: Timer = {
         ...timer,
+        subjectId: validSubj,
         running: true,
         runStartedAt: now,
         startedAt: timer.startedAt ?? now,
@@ -1955,14 +1974,27 @@ export const useStore = create<State>((set, get) => {
       if (!timer.running) return;
       const now = Date.now();
       const segElapsed = timerSegmentElapsed(timer, now);
+      const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
       const pausedTimer: Timer = {
         ...timer,
         running: false,
         runStartedAt: null,
+        startedAt,
         accrued: segElapsed,
       };
       const synced = upsertFocusSession(data.sessions, pausedTimer);
-      const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
+      const nextBuckets = { ...(timer.buckets || {}) };
+      nextBuckets[timerBucketKey(pausedTimer.subjectId)] = {
+        accrued: segElapsed,
+        startedAt,
+        sessionId: synced.sessionId,
+      };
+      const finalTimer: Timer = {
+        ...pausedTimer,
+        sessionId: synced.sessionId,
+        sessionIds: synced.sessionIds,
+        buckets: nextBuckets,
+      };
       const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
       set({ now, data: nextData, timer: finalTimer });
       persistNow(nextData);
@@ -1972,6 +2004,11 @@ export const useStore = create<State>((set, get) => {
       const now = Date.now();
       const discardIds = new Set<string>(timer.sessionIds || []);
       if (timer.sessionId) discardIds.add(timer.sessionId);
+      if (timer.buckets) {
+        for (const b of Object.values(timer.buckets)) {
+          if (b?.sessionId) discardIds.add(b.sessionId);
+        }
+      }
       const nextSessions = discardIds.size > 0
         ? data.sessions.filter((s) => !discardIds.has(s.id))
         : data.sessions;
@@ -1983,92 +2020,27 @@ export const useStore = create<State>((set, get) => {
     commitAndReset() {
       const { timer, data } = get();
       const now = Date.now();
-      const segElapsed = timerSegmentElapsed(timer, now);
-      let nextSessions = data.sessions;
-      const trackedIds = new Set<string>(timer.sessionIds || []);
-      if (timer.sessionId) trackedIds.add(timer.sessionId);
-      const hadPriorSegments = trackedIds.size > (timer.sessionId ? 1 : 0);
-
-      if (segElapsed >= 30000 || (!hadPriorSegments && segElapsed >= 5000)) {
-        const segMinutes = Math.max(1, Math.round(segElapsed / 60000));
-        const startAt = timer.startedAt ?? (now - segElapsed);
-        if (timer.sessionId) {
-          const idx = data.sessions.findIndex((s) => s.id === timer.sessionId);
-          if (idx >= 0) {
-            nextSessions = [...data.sessions];
-            nextSessions[idx] = { ...nextSessions[idx], minutes: segMinutes, subjectId: timer.subjectId };
-          } else {
-            nextSessions = [...data.sessions, { id: timer.sessionId, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
-          }
-          trackedIds.add(timer.sessionId);
-        } else {
-          const id = uid();
-          nextSessions = [...data.sessions, { id, subjectId: timer.subjectId, start: startAt, minutes: segMinutes }];
-          trackedIds.add(id);
-        }
-      }
-
-      const totalCountedMinutes = nextSessions
-        .filter((s) => trackedIds.has(s.id))
-        .reduce((sum, s) => sum + s.minutes, 0);
-
-      const nextTimer = freshTimer(timer.subjectId);
-      const nextData: Data = { ...data, sessions: nextSessions, timer: toSavedTimer(nextTimer, now) };
-      set({ now, data: nextData, timer: nextTimer });
+      const committed = commitTimerCycle(data.sessions, timer, now);
+      const nextData: Data = { ...data, sessions: committed.sessions, timer: toSavedTimer(committed.timer, now) };
+      set({ now, data: nextData, timer: committed.timer });
       persistNow(nextData);
-      if (totalCountedMinutes > 0) {
-        get().notify(`${fmtMinutes(totalCountedMinutes)} computados e cronômetro zerado.`);
+      if (committed.totalCountedMinutes > 0) {
+        get().notify(`${fmtMinutes(committed.totalCountedMinutes)} computados e cronômetro zerado.`);
       } else {
         get().notify('Cronômetro zerado.');
       }
     },
     setTimerSubject(id) {
       const { timer, data } = get();
-      if (timer.subjectId === id) return;
+      const safeId = id && (id === ANKI_SUBJECT_ID || data.subjects.some((s) => s.id === id)) ? id : undefined;
+      if (timer.subjectId === safeId) return;
       const now = Date.now();
-      const segElapsed = timerSegmentElapsed(timer, now);
-      const hasCycleStarted = timer.running || timer.startedAt !== null || segElapsed > 0 || (timer.sessionIds?.length ?? 0) > 0;
-
-      if (hasCycleStarted) {
-        // Fecha e preserva o trecho da matéria anterior se já tiver tempo para registrar (>= 30s)
-        if (segElapsed >= 30000 || timer.sessionId) {
-          const synced = upsertFocusSession(data.sessions, {
-            ...timer,
-            startedAt: timer.startedAt ?? (now - segElapsed),
-            accrued: segElapsed,
-          });
-          const nextTimer: Timer = {
-            ...timer,
-            subjectId: id,
-            startedAt: timer.running ? now : null,
-            runStartedAt: timer.running ? now : null,
-            accrued: 0,
-            priorElapsed: (timer.priorElapsed || 0) + segElapsed,
-            sessionId: null,
-            sessionIds: synced.sessionIds,
-          };
-          const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
-          set({ now, data: nextData, timer: nextTimer });
-          persistNow(nextData);
-          return;
-        }
-        // Menos de 30s na matéria anterior: apenas troca a matéria mantendo os segundos já corridos
-        const nextTimer: Timer = {
-          ...timer,
-          subjectId: id,
-          runStartedAt: timer.running ? now : null,
-          accrued: segElapsed,
-        };
-        const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
-        set({ now, data: nextData, timer: nextTimer });
-        persist(nextData);
-        return;
-      }
-
-      const nextTimer: Timer = { ...timer, subjectId: id };
-      const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
-      set({ data: nextData, timer: nextTimer });
-      persist(nextData);
+      const switched = switchTimerSubject(data.sessions, timer, safeId, now);
+      if (!switched.changed) return;
+      const nextData: Data = { ...data, sessions: switched.sessions, timer: toSavedTimer(switched.timer, now) };
+      set({ now, data: nextData, timer: switched.timer });
+      if (switched.persistedNow) persistNow(nextData);
+      else persist(nextData);
     },
     reportStudySubject(id) {
       if (!id) return; // mantém a última matéria quando não há matéria vinculada
@@ -2082,20 +2054,46 @@ export const useStore = create<State>((set, get) => {
       const now = Date.now();
       if (timer.running) {
         const segElapsed = timerSegmentElapsed(timer, now);
+        const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
         const pausedTimer: Timer = {
           ...timer,
           running: false,
           runStartedAt: null,
+          startedAt,
           accrued: segElapsed,
         };
         const synced = upsertFocusSession(data.sessions, pausedTimer);
-        const finalTimer: Timer = { ...pausedTimer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
+        const nextBuckets = { ...(timer.buckets || {}) };
+        nextBuckets[timerBucketKey(pausedTimer.subjectId)] = {
+          accrued: segElapsed,
+          startedAt,
+          sessionId: synced.sessionId,
+        };
+        const finalTimer: Timer = {
+          ...pausedTimer,
+          sessionId: synced.sessionId,
+          sessionIds: synced.sessionIds,
+          buckets: nextBuckets,
+        };
         set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
         return;
       }
-      if (timer.startedAt) {
+      if (timer.startedAt || timer.accrued > 0) {
         const synced = upsertFocusSession(data.sessions, timer);
-        const finalTimer: Timer = { ...timer, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
+        const nextBuckets = { ...(timer.buckets || {}) };
+        if (timer.accrued > 0 || synced.sessionId) {
+          nextBuckets[timerBucketKey(timer.subjectId)] = {
+            accrued: timer.accrued,
+            startedAt: timer.startedAt ?? now,
+            sessionId: synced.sessionId,
+          };
+        }
+        const finalTimer: Timer = {
+          ...timer,
+          sessionId: synced.sessionId,
+          sessionIds: synced.sessionIds,
+          buckets: nextBuckets,
+        };
         set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
       }
     },
@@ -2103,18 +2101,40 @@ export const useStore = create<State>((set, get) => {
       const { timer, data } = get();
       if (!timer.running) return;
       const now = Date.now();
+
+      // Virada de meia-noite com cronômetro rodando: fecha o dia anterior e segue limpo em hoje
+      const rolled = rolloverTimerIfNewDay(data.sessions, timer, now);
+      if (rolled.rolled) {
+        const nextData: Data = { ...data, sessions: rolled.sessions, timer: toSavedTimer(rolled.timer, now) };
+        set({ now, data: nextData, timer: rolled.timer });
+        persistNow(nextData);
+        return;
+      }
+
       const segElapsed = timerSegmentElapsed(timer, now);
       const currentMin = Math.round(segElapsed / 60000);
       const savedMin = Math.round(timer.accrued / 60000);
       if (currentMin !== savedMin && currentMin >= 1) {
+        const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
         const folded: Timer = {
           ...timer,
           accrued: segElapsed,
           runStartedAt: now,
-          startedAt: timer.startedAt ?? (now - segElapsed),
+          startedAt,
         };
         const synced = upsertFocusSession(data.sessions, folded);
-        const finalTimer: Timer = { ...folded, sessionId: synced.sessionId, sessionIds: synced.sessionIds };
+        const nextBuckets = { ...(timer.buckets || {}) };
+        nextBuckets[timerBucketKey(folded.subjectId)] = {
+          accrued: segElapsed,
+          startedAt,
+          sessionId: synced.sessionId,
+        };
+        const finalTimer: Timer = {
+          ...folded,
+          sessionId: synced.sessionId,
+          sessionIds: synced.sessionIds,
+          buckets: nextBuckets,
+        };
         const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
         set({ now, data: nextData, timer: finalTimer });
         persist(nextData);

@@ -87,6 +87,11 @@ import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
 import { FlashcardImageResizer } from '../components/FlashcardImageResizer';
 import {
+  detectStudyContextFromWebSignals,
+  resolveFlashcardStudyContext,
+  resolveValidSubjectId,
+} from '../lib/studyDetect';
+import {
   buildTagTree,
   FilterSelectPopover,
   matchesTagPath,
@@ -297,19 +302,34 @@ export default function Flashcards({
     });
   }, [embedded, flashcardExploreQuery, clearFlashcardExploreQuery]);
 
-  const toggleExpanded = (key: string) => {
+  const toggleExpanded = (key: string, card?: Flashcard) => {
     setExpandedKeys((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      const opening = !next.has(key);
+      if (opening) {
+        next.add(key);
+        if (card) {
+          const sid = resolveFlashcardStudyContext(card, subjects, scopeSubjectId).subjectId;
+          if (sid) useStore.getState().reportStudySubject(sid);
+        }
+      } else {
+        next.delete(key);
+      }
       return next;
     });
   };
 
   useEffect(() => {
-    const id = scopeSubjectId || (tab === 'explorar' && filterSubj !== 'all' && filterSubj !== NO_SUBJECT ? filterSubj : undefined);
+    let id = resolveValidSubjectId(scopeSubjectId, subjects);
+    if (!id && tab === 'explorar') {
+      if (filterSubj !== 'all' && filterSubj !== NO_SUBJECT) {
+        id = resolveValidSubjectId(filterSubj, subjects);
+      } else if (filterTag !== 'all') {
+        id = detectStudyContextFromWebSignals({ breadcrumbs: [filterTag] }, subjects).subjectId;
+      }
+    }
     if (id) useStore.getState().reportStudySubject(id);
-  }, [scopeSubjectId, tab, filterSubj]);
+  }, [scopeSubjectId, tab, filterSubj, filterTag, subjects]);
 
   // Fecha o menu de três pontos ao clicar fora ou apertar Esc
   useEffect(() => {
@@ -686,6 +706,10 @@ export default function Flashcards({
 
   const startReview = (scope: ReviewScope) => {
     setNowTick(Date.now());
+    const scopeSid = scope.subjectId && scope.subjectId !== NO_SUBJECT
+      ? resolveValidSubjectId(scope.subjectId, subjects)
+      : undefined;
+    if (scopeSid) useStore.getState().reportStudySubject(scopeSid);
     const randomize = Boolean(
       scope.randomize || (!scope.subjectId && !scope.topicId) || (scope.subjectIds?.length ?? 0) > 1,
     );
@@ -1299,7 +1323,7 @@ export default function Flashcards({
                         key={group.key}
                         group={group}
                         expanded={expandedKeys.has(group.key)}
-                        onToggleExpand={() => toggleExpanded(group.key)}
+                        onToggleExpand={() => toggleExpanded(group.key, c)}
                         subjName={!scopeSubjectId ? subj?.name : undefined}
                         topicTitle={!scopeTopicId ? topicTitle : undefined}
                         nowTick={nowTick}
@@ -2291,13 +2315,26 @@ function ReviewSession({
     [currentCard, now, currentCardSettings],
   );
 
+  const scopeFallbackSubjectId =
+    scope.subjectId && scope.subjectId !== NO_SUBJECT ? scope.subjectId : undefined;
+
   useEffect(() => {
     setRevealed(false);
     cardShownAtRef.current = Date.now();
-    if (currentCard?.subjectId) {
-      useStore.getState().reportStudySubject(currentCard.subjectId);
+    const subjectsList = useStore.getState().data.subjects;
+    const resolved = resolveFlashcardStudyContext(currentCard, subjectsList, scopeFallbackSubjectId).subjectId;
+    if (resolved) {
+      useStore.getState().reportStudySubject(resolved);
     }
-  }, [currentCard?.id, currentCard?.subjectId]);
+  }, [
+    currentCard?.id,
+    currentCard?.subjectId,
+    currentCard?.topicId,
+    currentCard?.header,
+    currentCard?.tags,
+    scopeFallbackSubjectId,
+    subjectMap,
+  ]);
 
   const handleRate = (rating: FlashcardRating) => {
     if (!currentCard) return;

@@ -18,6 +18,7 @@ import type {
 } from '../lib/types';
 import { Collapse, Empty, Mark, Modal, Select, inkVar } from '../components/ui';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
+import { detectStudyContextFromWebSignals, resolveQuestionStudyContext, resolveValidSubjectId } from '../lib/studyDetect';
 
 /* ================= constantes ================= */
 
@@ -296,10 +297,17 @@ export default function Questions({
 
   useEffect(() => {
     const cur = filtered[activeIndex];
-    const filterId = subjectFilter !== 'all' && !subjectFilter.startsWith('custom:') ? subjectFilter : undefined;
-    const id = scopeSubjectId || filterId || cur?.subjectId;
+    const filterId = subjectFilter !== 'all'
+      ? (subjectFilter.startsWith('custom:')
+          ? detectStudyContextFromWebSignals({ explicitSubject: [subjectFilter.slice(7)] }, subjects).subjectId
+          : resolveValidSubjectId(subjectFilter, subjects))
+      : undefined;
+    const id =
+      resolveValidSubjectId(scopeSubjectId, subjects)
+      || filterId
+      || resolveQuestionStudyContext(cur, subjects).subjectId;
     if (id) useStore.getState().reportStudySubject(id);
-  }, [scopeSubjectId, subjectFilter, filtered, activeIndex]);
+  }, [scopeSubjectId, subjectFilter, filtered, activeIndex, subjects]);
 
   const subjectBreakdown = useMemo(() => {
     const map = new Map<string, { key: string; name: string; ink?: typeof subjects[number]['ink']; total: number; resolved: number; hits: number; attempts: number }>();
