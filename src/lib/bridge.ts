@@ -5,8 +5,16 @@ import JSZip from 'jszip';
 import { DEMO_SUMMARY_ASSETS } from './demo';
 import { restoreLocalPrefs, snapshotLocalPrefs } from './localPrefs';
 import { captureRectInBrowser, type CaptureRect } from './snip';
+import type { WebKeybindingDescriptor } from './keybindings';
 
-type Found = { path: string; name: string; icon: string | null };
+export type WebKeyPayload = {
+  key: string;
+  code?: string;
+  ctrl?: boolean;
+  meta?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+};
 export interface UpdateState { state: 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error' | 'disabled'; version: string | null; notes: string; progress: number; error: string | null; current: string; enabled?: boolean; checkedAt: number; releaseUrl?: string }
 export interface TimerOverlayState { running: boolean; enabled: boolean; clock: string; progress: number; mode: 'focus' | 'short' | 'long'; label: string; theme: 'dark' | 'light'; lastMinute: boolean }
 export interface SummaryAssetFile { relPath: string; dataUrl: string }
@@ -91,13 +99,6 @@ export interface Bridge {
   openDataFolder(): Promise<string>;
   exportBackup(json: string): Promise<boolean>;
   importBackup(): Promise<string | null>;
-  open(kind: string, target: string): Promise<{ ok: boolean; error?: string }>;
-  pickApp(): Promise<Found | null>;
-  pickFile(folder: boolean): Promise<Found | null>;
-  pickImage(): Promise<string | null>;
-  favicon(url: string): Promise<string | null>;
-  detectApps(): Promise<Found[]>;
-  iconFor?(p: string): Promise<string | null>;
   notify(title: string, body: string): Promise<boolean>;
   external(url: string): Promise<boolean>;
   pdfPick(): Promise<{ path: string; name: string }[]>;
@@ -127,7 +128,8 @@ export interface Bridge {
   onUpdate(fn: (s: UpdateState) => void): (() => void) | void;
   clearWebData(): Promise<boolean>;
   onWebOpen(fn: (p: { url: string; background: boolean }) => void): (() => void) | void;
-  onWebKey(fn: (k: string) => void): (() => void) | void;
+  onWebKey(fn: (k: WebKeyPayload) => void): (() => void) | void;
+  syncWebKeybindings?(list: WebKeybindingDescriptor[]): void;
   onWebAskAi(fn: (p: WebAskAiPayload) => void): (() => void) | void;
   onWebSearchCards(fn: (p: WebSearchCardsPayload) => void): (() => void) | void;
   onWebFlashcard(fn: (p: WebFlashcardPayload) => void): (() => void) | void;
@@ -564,18 +566,6 @@ const web: Bridge = {
     }
     return f.text();
   },
-  async open(kind, target) {
-    if (kind === 'site') { openExternalUrlSafe(target); return { ok: true }; }
-    return { ok: false, error: 'Na prévia do navegador não dá para abrir programas. No app instalado, este atalho abre direto.' };
-  },
-  async pickApp() { return null; },
-  async pickFile() { return null; },
-  async pickImage() { const f = await pickLocalFile('image/*'); return f ? await readAsDataURL(f) : null; },
-  async favicon(url) {
-    try { const u = new URL(/^https?:/i.test(url) ? url : 'https://' + url); return `https://www.google.com/s2/favicons?domain=${u.hostname}&sz=128`; } catch { return null; }
-  },
-  async detectApps() { return []; },
-  async iconFor() { return null; },
   async notify(title, body) {
     try {
       if ('Notification' in window) {
@@ -587,6 +577,7 @@ const web: Bridge = {
   },
   async external(url) { openExternalUrlSafe(url); return true; },
   async clearWebData() { return true; },
+  syncWebKeybindings() {},
   async updateCheck() { return false; },
   async updateGet() { return { state: 'disabled', version: null, notes: '', progress: 0, error: null, current: 'prévia', enabled: false, checkedAt: 0 }; },
   async updateInstall() { return false; },

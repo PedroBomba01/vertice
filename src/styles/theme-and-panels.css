@@ -292,7 +292,7 @@
 .pdf-shell > .main > .page,
 .edital > section,
 .settings,
-.tiles {
+.kb-settings {
   animation: viewEnter 0.24s var(--ease) both;
 }
 
@@ -792,5 +792,46 @@
 :root[data-theme='light'] .hl-colors {
   background: #ffffff;
   border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme='light'] .kb-trigger {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+:root[data-theme='light'] .kb-trigger:hover {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.25);
+}
+:root[data-theme='light'] .kb-trigger.empty {
+  background: transparent;
+  box-shadow: none;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+:root[data-theme='light'] .kb-cap {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.2);
+  color: #0f172a;
+  box-shadow: inset 0 -1px 0 rgba(15, 23, 42, 0.1);
+}
+:root[data-theme='light'] .kb-recording-box {
+  background: #ffffff;
+  color: var(--fire);
+}
+:root[data-theme='light'] .kb-capture-pad {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+:root[data-theme='light'] .kb-capture-pad.recording {
+  background: var(--fire-soft);
+  border-color: var(--fire);
+  color: var(--fire);
+}
+:root[data-theme='light'] .kb-modal-list {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+:root[data-theme='light'] .kb-badge.empty {
+  background: rgba(15, 23, 42, 0.07);
+  color: #475569;
 }
 

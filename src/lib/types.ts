@@ -29,17 +29,6 @@ export interface Task {
   doneAt?: number;
 }
 
-export type ShortcutKind = 'app' | 'site' | 'file';
-export interface Shortcut {
-  id: string;
-  name: string;
-  kind: ShortcutKind;
-  target: string;
-  icon?: string | null;
-  pinned?: boolean;
-  external?: boolean; // site abre no navegador padrão em vez de dentro do Vértice
-}
-
 export interface Session {
   id: string;
   subjectId?: string;
@@ -134,6 +123,7 @@ export interface Settings {
   floatingTimer?: boolean;
   theme?: 'dark' | 'light';
   flashcards?: FlashcardSettings;
+  keybindings?: Record<string, string | null>;
 }
 
 export type EssayBanca = 'cebraspe' | 'fgv' | 'fcc' | 'vunesp' | 'aocp' | 'idecan' | 'livre';
@@ -370,7 +360,6 @@ export interface Data {
   version: 1;
   subjects: Subject[];
   tasks: Task[];
-  shortcuts: Shortcut[];
   sessions: Session[];
   stations: Station[]; // rádios personalizadas
   hiddenStations?: string[]; // IDs de rádios padrão excluídas pelo usuário

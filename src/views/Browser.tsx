@@ -18,7 +18,9 @@ import {
   type WebPageSignals,
   type WebStudyContext,
 } from '../lib/studyDetect';
-import { AppIcon, useMenu } from '../components/ui';
+import { getBindingLabel, matchesKeybinding, type KeyEventLike } from '../lib/keybindings';
+import { hasOpenBlockingOverlay, hasOpenBlockingPopup, isTextInputTarget } from '../lib/uiGuards';
+import { useMenu } from '../components/ui';
 import { PdfReader } from './Pdfs';
 import { SummaryReader } from './Summaries';
 
@@ -38,6 +40,7 @@ export default function Browser({ visible }: { visible: boolean }) {
   const pdfsRaw = useStore((s) => s.data.pdfs);
   const summariesRaw = useStore((s) => s.data.summaries);
   const subjects = useStore((s) => s.data.subjects);
+  const keybindings = useStore((s) => s.data.settings.keybindings);
   const { openWebPdf, openWebSummary, openSummary, openSummaries, addPdfs } = useStore.getState();
 
   const pdfs = useMemo(() => [...(pdfsRaw || [])].sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), [pdfsRaw]);
@@ -218,8 +221,103 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   // popups dos sites, atalhos de teclado e "Perguntar à IA" vindos de dentro do webview
   useEffect(() => {
+    const dispatchWebShortcut = (
+      ev: KeyEventLike,
+      target: HTMLElement | null,
+      isDomEvent: boolean,
+      prevent?: () => void,
+    ) => {
+      if (document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
+      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
+
+      const s = useStore.getState();
+      if (s.view !== 'web') return;
+
+      const hasMod = Boolean(ev.ctrlKey ?? ev.ctrl ?? ev.metaKey ?? ev.meta ?? ev.altKey ?? ev.alt);
+      const isFn = /^F([1-9]|1[0-2])$/i.test(ev.key || '');
+      if (isDomEvent && !hasMod && !isFn && isTextInputTarget(target)) return;
+
+      const kb = s.data.settings.keybindings;
+      const w = useWeb.getState();
+
+      if (matchesKeybinding('web:reopen-tab', ev, kb)) {
+        prevent?.();
+        const id = w.reopenClosed();
+        if (id) s.go('web');
+        return;
+      }
+      if (matchesKeybinding('web:next-tab', ev, kb)) {
+        prevent?.();
+        w.cycleTab(1);
+        return;
+      }
+      if (matchesKeybinding('web:prev-tab', ev, kb)) {
+        prevent?.();
+        w.cycleTab(-1);
+        return;
+      }
+      if (matchesKeybinding('web:new-tab', ev, kb)) {
+        prevent?.();
+        openNewTab();
+        return;
+      }
+      if (matchesKeybinding('web:close-tab', ev, kb)) {
+        if (w.active) {
+          prevent?.();
+          w.close(w.active);
+        }
+        return;
+      }
+      if (matchesKeybinding('web:focus-address', ev, kb)) {
+        prevent?.();
+        addrRef.current?.focus();
+        addrRef.current?.select();
+        return;
+      }
+      if (matchesKeybinding('web:reload', ev, kb)) {
+        if (w.active) {
+          prevent?.();
+          frames.get(w.active)?.reload?.();
+        }
+        return;
+      }
+      if (matchesKeybinding('web:back', ev, kb)) {
+        if (w.active) {
+          prevent?.();
+          frames.get(w.active)?.goBack?.();
+        }
+        return;
+      }
+      if (matchesKeybinding('web:forward', ev, kb)) {
+        if (w.active) {
+          prevent?.();
+          frames.get(w.active)?.goForward?.();
+        }
+        return;
+      }
+      if (matchesKeybinding('web:toggle-pin', ev, kb)) {
+        if (w.active) {
+          prevent?.();
+          w.togglePin(w.active);
+        }
+        return;
+      }
+      if (matchesKeybinding('web:close-split', ev, kb)) {
+        if (s.webPdfId || s.webSummaryId) {
+          prevent?.();
+          s.openWebPdf(null);
+          s.openWebSummary(null);
+        }
+      }
+    };
+
     const offOpen = bridge.onWebOpen(({ url, background }) => { useWeb.getState().open(url, { background }); useStore.getState().go('web'); });
-    const offKey = bridge.onWebKey((k) => handleKey(k));
+    const offKey = bridge.onWebKey((payload) => dispatchWebShortcut(payload, null, false));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      dispatchWebShortcut(e, e.target as HTMLElement | null, true, () => e.preventDefault());
+    };
+    window.addEventListener('keydown', onKey);
     const offAskAi = bridge.onWebAskAi((payload) => {
       useStore.getState().go('web');
       openAiWidget({
@@ -249,51 +347,16 @@ export default function Browser({ visible }: { visible: boolean }) {
         source: src,
       });
     });
-    return () => { offOpen?.(); offKey?.(); offAskAi?.(); offSearchCards?.(); offFlashcard?.(); offSnip?.(); };
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (e.shiftKey && key === 't') {
-        if (useStore.getState().view === 'web' || useWeb.getState().closedHistory.length > 0) {
-          e.preventDefault();
-          handleKey('shift+t');
-        }
-        return;
-      }
-      if (key === 'tab' && useStore.getState().view === 'web') {
-        e.preventDefault();
-        handleKey(e.shiftKey ? 'shift+tab' : 'tab');
-        return;
-      }
-      if (e.shiftKey) return;
-      if (useStore.getState().view !== 'web' && key !== 't') return;
-      if (['t', 'w', 'l', 'r'].includes(key)) { e.preventDefault(); handleKey(key); }
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      offOpen?.();
+      offKey?.();
+      offAskAi?.();
+      offSearchCards?.();
+      offFlashcard?.();
+      offSnip?.();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
   }, []);
-
-  function handleKey(k: string) {
-    const w = useWeb.getState();
-    const s = useStore.getState();
-    if (k === 'k') { s.toggleCommand(); return; }
-    if (k === '\\') { s.toggleSidebar(); return; }
-    if (/^[1-8,]$/.test(k)) { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: true })); return; }
-    if (k === 'shift+t') {
-      const id = w.reopenClosed();
-      if (id) s.go('web');
-      return;
-    }
-    if (k === 'tab' && s.view === 'web') { w.cycleTab(1); return; }
-    if (k === 'shift+tab' && s.view === 'web') { w.cycleTab(-1); return; }
-    if (k === 't') openNewTab();
-    if (k === 'w' && s.view === 'web' && w.active) w.close(w.active);
-    if (k === 'l' && s.view === 'web') { addrRef.current?.focus(); addrRef.current?.select(); }
-    if (k === 'r' && s.view === 'web' && w.active) frames.get(w.active)?.reload?.();
-  }
 
   const go = (raw: string) => {
     if (!tab) { useWeb.getState().open(raw); return; }
@@ -379,7 +442,8 @@ export default function Browser({ visible }: { visible: boolean }) {
       ...(closedHistory.length > 0 ? [
         'sep' as const,
         {
-          label: 'Reabrir aba fechada (Ctrl+Shift+T)',
+          label: 'Reabrir aba fechada',
+          shortcut: getBindingLabel('web:reopen-tab', keybindings) || undefined,
           icon: <RotateCcw />,
           onClick: () => reopenClosed(),
         },
@@ -586,13 +650,26 @@ export default function Browser({ visible }: { visible: boolean }) {
             </div>
           );
         })}
-        <button className="web-new" onClick={openNewTab} aria-label="Nova aba" title="Nova aba (Ctrl+T)"><Plus size={15} /></button>
+        <button
+          className="web-new"
+          onClick={openNewTab}
+          aria-label="Nova aba"
+          title={(() => {
+            const k = getBindingLabel('web:new-tab', keybindings);
+            return k ? `Nova aba (${k})` : 'Nova aba';
+          })()}
+        >
+          <Plus size={15} />
+        </button>
         {closedHistory.length > 0 && (
           <button
             className="web-new web-reopen"
             onClick={() => reopenClosed()}
             aria-label="Reabrir última aba fechada"
-            title="Reabrir última aba fechada (Ctrl+Shift+T)"
+            title={(() => {
+              const k = getBindingLabel('web:reopen-tab', keybindings);
+              return k ? `Reabrir última aba fechada (${k})` : 'Reabrir última aba fechada';
+            })()}
           >
             <RotateCcw size={13} />
           </button>
@@ -753,25 +830,27 @@ function Frame({
 }
 
 function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: string) => void }) {
-  const shortcuts = useStore((s) => s.data.shortcuts);
-  const sites = shortcuts.filter((x) => x.kind === 'site');
+  const keybindings = useStore((s) => s.data.settings.keybindings);
   const [q, setQ] = useState('');
+  const hints = [
+    { id: 'web:new-tab', text: 'nova aba' },
+    { id: 'web:close-tab', text: 'fecha' },
+    { id: 'web:reopen-tab', text: 'reabre fechada' },
+    { id: 'web:next-tab', text: 'alterna' },
+    { id: 'web:focus-address', text: 'endereço' },
+  ]
+    .map((h) => {
+      const k = getBindingLabel(h.id, keybindings);
+      return k ? `${k} ${h.text}` : '';
+    })
+    .filter(Boolean);
   return (
     <div className="new-tab">
       <form onSubmit={(e) => { e.preventDefault(); if (q.trim()) onPick(q); }}>
         <input className="field" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Endereço do site ou pesquisa no Google" />
       </form>
-      {sites.length > 0 && (
-        <div className="dock" style={{ justifyContent: 'center', marginTop: 36 }}>
-          {sites.map((s) => (
-            <button key={s.id} onClick={() => onPick(s.target, s.name, s.icon || undefined)} title={s.name}>
-              <AppIcon s={s} /><span>{s.name}</span>
-            </button>
-          ))}
-        </div>
-      )}
       <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>
-        Ctrl+T nova aba, Ctrl+W fecha, Ctrl+Shift+T reabre fechada, Ctrl+Tab alterna, Ctrl+L endereço. Clique direito numa aba para fixar.
+        {hints.length ? `${hints.join(', ')}. ` : ''}Clique direito numa aba para fixar.
       </p>
     </div>
   );

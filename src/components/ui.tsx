@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check as CheckIcon, ChevronDown, Search, X } from 'lucide-react';
-import type { Ink, Shortcut } from '../lib/types';
+import type { Ink } from '../lib/types';
 import { inkHex } from '../lib/util';
 import {
   filterSelectOptions,
@@ -320,19 +320,6 @@ function Menu({ x, y, items, closing, onClose }: { x: number; y: number; items: 
       </div>
     </>,
     document.body,
-  );
-}
-
-export function AppIcon({ s, size }: { s: Pick<Shortcut, 'name' | 'icon' | 'kind'>; size?: 'sm' | 'lg' }) {
-  const [broken, setBroken] = useState(false);
-  useEffect(() => setBroken(false), [s.icon]);
-  const full = !!s.icon && s.icon.startsWith('data:image/') && s.kind !== 'app' && !s.icon.includes('svg');
-  return (
-    <span className={`app-icon${size ? ' ' + size : ''}${full && s.kind === 'file' ? ' full' : ''}`}>
-      {s.icon && !broken
-        ? <img src={s.icon} alt="" draggable={false} onError={() => setBroken(true)} />
-        : <span className="letter">{(s.name || '?').trim().charAt(0).toUpperCase()}</span>}
-    </span>
   );
 }
 

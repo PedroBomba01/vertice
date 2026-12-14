@@ -21,6 +21,15 @@ import {
   resolveValidSubjectId,
 } from './lib/studyDetect';
 import type { View } from './lib/types';
+import { openAiWidget } from './lib/aiWidget';
+import { openFlashcardModal } from './lib/flashcardDraft';
+import { startScreenSnip } from './lib/snip';
+import {
+  getBindingLabel,
+  getWebForwardKeybindings,
+  matchesKeybinding,
+  type KeyEventLike,
+} from './lib/keybindings';
 import { Logo, Modal, Range, Select } from './components/ui';
 import PlaylistHost from './components/PlaylistHost';
 import BrowserAiWidget from './components/BrowserAiWidget';
@@ -28,10 +37,11 @@ import CommandPalette from './components/CommandPalette';
 import { FlashcardDraftHost } from './components/FlashcardModal';
 import { FlashcardSearchDrawerHost } from './components/FlashcardSearchDrawer';
 import { NativeContextMenuHost } from './components/NativeContextMenuHost';
+import { SessionModal } from './components/SessionModal';
 import { SnipOverlayHost } from './components/SnipOverlay';
 import { setFcSidebarCollapsed } from './lib/fcDrawerLayout';
 import { detectSidebarAutoMode, resolveEffectiveSidebarCollapsed } from './lib/sidebarAuto';
-import { isTextInputTarget, shouldBlockFocusSpace } from './lib/uiGuards';
+import { hasOpenBlockingOverlay, isTextInputTarget, shouldBlockFocusSpace } from './lib/uiGuards';
 import { useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
@@ -41,20 +51,18 @@ import Focus from './views/Focus';
 import SettingsView from './views/Settings';
 import Welcome from './views/Welcome';
 
-const NAV_TOP: { id: View; label: string; icon: any; key: string }[] = [
-  { id: 'inicio', label: 'Início', icon: Home, key: '1' },
-  { id: 'edital', label: 'Matérias', icon: BookOpenCheck, key: '2' },
-  { id: 'flashcards', label: 'Flashcards', icon: Layers, key: '3' },
-  { id: 'redacoes', label: 'Redações', icon: PenTool, key: '4' },
-  { id: 'web', label: 'Navegador', icon: Globe, key: '5' },
+const NAV_TOP: { id: View; label: string; icon: any; kbId: string }[] = [
+  { id: 'inicio', label: 'Início', icon: Home, kbId: 'nav:inicio' },
+  { id: 'edital', label: 'Matérias', icon: BookOpenCheck, kbId: 'nav:edital' },
+  { id: 'flashcards', label: 'Flashcards', icon: Layers, kbId: 'nav:flashcards' },
+  { id: 'redacoes', label: 'Redações', icon: PenTool, kbId: 'nav:redacoes' },
+  { id: 'web', label: 'Navegador', icon: Globe, kbId: 'nav:web' },
 ];
 
-const NAV_BOTTOM: { id: View; label: string; icon: any; key: string }[] = [
-  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, key: '6' },
-  { id: 'noticias', label: 'Notícias', icon: Newspaper, key: '7' },
+const NAV_BOTTOM: { id: View; label: string; icon: any; kbId: string }[] = [
+  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, kbId: 'nav:tarefas' },
+  { id: 'noticias', label: 'Notícias', icon: Newspaper, kbId: 'nav:noticias' },
 ];
-
-const NAV = [...NAV_TOP, ...NAV_BOTTOM];
 
 export default function App() {
   const loaded = useStore((s) => s.loaded);
@@ -82,7 +90,9 @@ export default function App() {
   const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const sidebarAutoOverride = useStore((s) => s.sidebarAutoOverride);
+  const manualSessionOpen = useStore((s) => s.manualSessionOpen);
   const lastTimerSyncRef = useRef('');
+  const lastMuteVolRef = useRef(0.6);
 
   const autoSidebarMode = useMemo(
     () =>
@@ -243,59 +253,157 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        useStore.getState().toggleCommand();
+    bridge.syncWebKeybindings?.(getWebForwardKeybindings(settings.keybindings));
+  }, [settings.keybindings]);
+
+  useEffect(() => {
+    const dispatchShortcut = (
+      e: KeyEventLike,
+      target: HTMLElement | null,
+      isDomEvent: boolean,
+      prevent?: () => void,
+    ) => {
+      if (document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
+      if (document.querySelector('.overlay:not(.closing):not(.cmd-overlay), .snip-overlay')) return;
+
+      const st = useStore.getState();
+      const kb = st.data.settings.keybindings;
+      const hasMod = Boolean(e.ctrlKey ?? e.ctrl ?? e.metaKey ?? e.meta ?? e.altKey ?? e.alt);
+      const isFn = /^F([1-9]|1[0-2])$/i.test(e.key || '');
+      const typing = target ? isTextInputTarget(target) : false;
+      const plainBlocked = isDomEvent && !hasMod && !isFn && typing;
+
+      if (!plainBlocked && matchesKeybinding('global:search', e, kb)) {
+        prevent?.();
+        st.toggleCommand();
         return;
       }
-      const isBackslashKey =
-        e.key === '\\' ||
-        e.code === 'IntlBackslash' ||
-        (e.code === 'Backslash' && e.key !== ']' && e.key !== '}');
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (isBackslashKey || (e.key.toLowerCase() === 'b' && !isTextInputTarget(target)))
-      ) {
-        e.preventDefault();
-        useStore.getState().toggleSidebar();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-7,]$/.test(e.key)) {
-        e.preventDefault();
-        const st = useStore.getState();
-        const v = e.key === ',' ? 'ajustes' : NAV.find((n) => n.key === e.key)?.id;
-        if (!v) return;
-        if (v === 'edital') {
-          if (st.view === 'edital' && st.topicId) {
-            st.closeTopic();
-          } else {
-            st.setCourseTab('materias');
-            st.go('edital');
-          }
-        } else {
-          st.go(v);
+
+      if (hasOpenBlockingOverlay()) return;
+
+      if (!plainBlocked && matchesKeybinding('global:sidebar', e, kb)) {
+        const hasCustomSidebar = Boolean(kb && Object.prototype.hasOwnProperty.call(kb, 'global:sidebar'));
+        const isImplicitCtrlB = !hasCustomSidebar && (e.key || '').toLowerCase() === 'b';
+        if (!(isImplicitCtrlB && typing)) {
+          prevent?.();
+          st.toggleSidebar();
+          return;
         }
       }
-      const allowPlayBtn = Boolean(target?.closest?.('[data-focus-play]'));
-      if (e.code === 'Space' && useStore.getState().view === 'foco' && !shouldBlockFocusSpace(target, allowPlayBtn)) {
-        e.preventDefault();
-        target?.blur?.(); // evita que o Espaço também "clique" no botão focado
-        const s = useStore.getState();
-        s.timer.running ? s.pause() : s.start();
+
+      if (plainBlocked) return;
+
+      if (matchesKeybinding('nav:inicio', e, kb)) { prevent?.(); st.go('inicio'); return; }
+      if (matchesKeybinding('nav:edital', e, kb)) {
+        prevent?.();
+        if (st.view === 'edital' && st.topicId) {
+          st.closeTopic();
+        } else {
+          st.setCourseTab('materias');
+          st.go('edital');
+        }
+        return;
       }
+      if (matchesKeybinding('nav:flashcards', e, kb)) { prevent?.(); st.go('flashcards'); return; }
+      if (matchesKeybinding('nav:redacoes', e, kb)) { prevent?.(); st.go('redacoes'); return; }
+      if (matchesKeybinding('nav:web', e, kb)) { prevent?.(); st.go('web'); return; }
+      if (matchesKeybinding('nav:tarefas', e, kb)) { prevent?.(); st.go('tarefas'); return; }
+      if (matchesKeybinding('nav:noticias', e, kb)) { prevent?.(); st.go('noticias'); return; }
+      if (matchesKeybinding('nav:ajustes', e, kb)) { prevent?.(); st.go('ajustes'); return; }
+      if (matchesKeybinding('nav:foco', e, kb)) { prevent?.(); st.go('foco'); return; }
+      if (matchesKeybinding('nav:lib-pdfs', e, kb)) { prevent?.(); st.openLibrary('arquivos'); return; }
+      if (matchesKeybinding('nav:lib-resumos', e, kb)) { prevent?.(); st.openLibrary('resumos'); return; }
+      if (matchesKeybinding('nav:lib-questoes', e, kb)) { prevent?.(); st.openLibrary('questoes'); return; }
+      if (matchesKeybinding('nav:lib-marcacoes', e, kb)) { prevent?.(); st.openLibrary('marcacoes'); return; }
+      if (matchesKeybinding('nav:lib-lixeira', e, kb)) { prevent?.(); st.openLibrary('lixeira'); return; }
+      if (matchesKeybinding('nav:ajustes-atalhos', e, kb)) { prevent?.(); st.openShortcuts(); return; }
+
+      if (st.view === 'foco' && matchesKeybinding('foco:toggle', e, kb)) {
+        const allowPlayBtn = Boolean(target?.closest?.('[data-focus-play]'));
+        if (isDomEvent && !hasMod && !isFn && shouldBlockFocusSpace(target, allowPlayBtn)) return;
+        prevent?.();
+        target?.blur?.();
+        st.timer.running ? st.pause() : st.start();
+        return;
+      }
+
+      if (matchesKeybinding('timer:toggle-global', e, kb)) {
+        prevent?.();
+        st.timer.running ? st.pause() : st.start();
+        return;
+      }
+      if (matchesKeybinding('timer:commit-global', e, kb)) {
+        const elapsedNow = timerTotalElapsed(st.timer, st.now);
+        const hasProgress = st.timer.running || st.timer.startedAt !== null || elapsedNow > 0 || (st.timer.sessionIds?.length ?? 0) > 0;
+        if (hasProgress) {
+          prevent?.();
+          st.commitAndReset();
+        }
+        return;
+      }
+      if (matchesKeybinding('action:manual-session', e, kb)) { prevent?.(); st.setManualSessionOpen(true); return; }
+      if (matchesKeybinding('action:new-flashcard', e, kb)) { prevent?.(); openFlashcardModal(); return; }
+      if (matchesKeybinding('action:search-flashcards', e, kb)) { prevent?.(); st.searchFlashcards(''); return; }
+      if (matchesKeybinding('action:ask-ai', e, kb)) { prevent?.(); openAiWidget({ text: '' }); return; }
+      if (matchesKeybinding('action:snip', e, kb)) { prevent?.(); startScreenSnip({ hint: 'Arraste para recortar o print do flashcard' }); return; }
+      if (matchesKeybinding('action:toggle-theme', e, kb)) {
+        prevent?.();
+        st.updateSettings({ theme: (st.data.settings.theme || 'dark') === 'light' ? 'dark' : 'light' });
+        return;
+      }
+
+      if (matchesKeybinding('audio:toggle', e, kb)) {
+        prevent?.();
+        const lastAudio = st.data.lastAudio;
+        if (st.sound.stationId) {
+          st.toggleStationPlay();
+        } else if (st.sound.trackId) {
+          st.toggleTrackPlay();
+        } else if (lastAudio?.kind === 'station') {
+          const found = getVisibleStations(st.data.stations, st.data.hiddenStations).find((x) => x.id === lastAudio.stationId);
+          if (found) st.playStation(found);
+        } else if (lastAudio?.kind === 'track') {
+          const pl = (st.data.playlists || []).find((p) => p.id === lastAudio.playlistId);
+          const tr = pl?.tracks.find((t) => t.id === lastAudio.trackId);
+          if (pl && tr) st.playTrack(pl.id, tr.id);
+        } else {
+          const first = getVisibleStations(st.data.stations, st.data.hiddenStations)[0];
+          if (first) st.playStation(first);
+        }
+        return;
+      }
+      if (matchesKeybinding('audio:mute', e, kb)) {
+        prevent?.();
+        if (st.sound.radioVolume > 0) {
+          lastMuteVolRef.current = st.sound.radioVolume;
+          st.setRadioVolume(0);
+        } else {
+          st.setRadioVolume(lastMuteVolRef.current || 0.6);
+        }
+        return;
+      }
+      if (matchesKeybinding('audio:prev', e, kb)) { prevent?.(); st.prevTrack(); return; }
+      if (matchesKeybinding('audio:next', e, kb)) { prevent?.(); st.nextTrack(); return; }
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      dispatchShortcut(e, e.target as HTMLElement | null, true, () => e.preventDefault());
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const offWebKey = bridge.onWebKey?.((payload) => {
+      dispatchShortcut(payload, null, false);
+    });
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      offWebKey?.();
+    };
   }, []);
 
   if (!loaded) return <div className="app" />;
   if (isNew) return <div className={bridge.native ? '' : 'web'}><div className="drag" /><Welcome /></div>;
 
-  const modHint = navigator.platform.toLowerCase().includes('mac') ? '⌘\\' : 'Ctrl+\\';
+  const sidebarHint = getBindingLabel('global:sidebar', settings.keybindings);
 
   return (
     <div className={`app${bridge.native ? '' : ' web'}${effectiveSidebarCollapsed ? ' side-collapsed' : ''}`}>
@@ -308,7 +416,7 @@ export default function App() {
         className={`side-reopen${effectiveSidebarCollapsed ? ' show' : ''}`}
         onClick={() => useStore.getState().toggleSidebar(false)}
         aria-label="Abrir barra lateral"
-        title={`Abrir barra lateral (${modHint})`}
+        title={sidebarHint ? `Abrir barra lateral (${sidebarHint})` : 'Abrir barra lateral'}
         tabIndex={effectiveSidebarCollapsed ? 0 : -1}
       >
         <PanelLeftOpen size={15} />
@@ -334,6 +442,7 @@ export default function App() {
       </div>
       <Tasks />
       <CommandPalette />
+      {manualSessionOpen && <SessionModal onClose={() => useStore.getState().setManualSessionOpen(false)} />}
       <BrowserAiWidget />
       <FlashcardDraftHost />
       <FlashcardSearchDrawerHost />
@@ -428,7 +537,10 @@ function Sidebar() {
 
   const tabCount = useWeb((s) => s.tabs.length);
   const newsCount = useNews(unseenCount);
-  const mod = navigator.platform.toLowerCase().includes('mac') ? '⌘' : 'Ctrl ';
+  const kb = settings.keybindings;
+  const sidebarKey = getBindingLabel('global:sidebar', kb);
+  const searchKey = getBindingLabel('global:search', kb);
+  const settingsKey = getBindingLabel('nav:ajustes', kb);
   const isLight = settings.theme === 'light';
 
   const toggleMute = () => {
@@ -467,7 +579,7 @@ function Sidebar() {
             className="icon-btn sm side-collapse-btn"
             onClick={() => useStore.getState().toggleSidebar(true)}
             aria-label="Recolher barra lateral"
-            title={`Recolher barra lateral (${mod.trim()}+\\)`}
+            title={sidebarKey ? `Recolher barra lateral (${sidebarKey})` : 'Recolher barra lateral'}
           >
             <PanelLeftClose />
           </button>
@@ -477,17 +589,18 @@ function Sidebar() {
         type="button"
         className="side-search"
         onClick={() => useStore.getState().toggleCommand(true)}
-        title={`Busca global (${mod}K)`}
+        title={searchKey ? `Busca global (${searchKey})` : 'Busca global'}
       >
         <Search size={14} />
         <span>Buscar…</span>
-        <kbd>{mod}K</kbd>
+        {searchKey && <kbd>{searchKey}</kbd>}
       </button>
       <nav className="nav" aria-label="Seções">
         {NAV_TOP.map((n) => {
           const isCurrent = n.id === 'edital'
             ? view === 'edital' || view === 'pdf' || view === 'marcacoes' || view === 'questoes'
             : view === n.id;
+          const k = getBindingLabel(n.kbId, kb);
           return (
             <button
               key={n.id}
@@ -506,7 +619,7 @@ function Sidebar() {
                   go(n.id);
                 }
               }}
-              title={`${n.label} (${mod}${n.key})`}
+              title={k ? `${n.label} (${k})` : n.label}
             >
               <n.icon />{n.label}
               {n.id === 'flashcards' && dueFlashcardsCount > 0 && <kbd className="num">{dueFlashcardsCount}</kbd>}
@@ -517,15 +630,16 @@ function Sidebar() {
         <div className="nav-sep" />
         {NAV_BOTTOM.map((n) => {
           const isCurrent = n.id === 'tarefas' ? tasksOpen : view === n.id;
+          const k = getBindingLabel(n.kbId, kb);
           return (
-            <button key={n.id} aria-current={isCurrent ? 'page' : undefined} onClick={() => go(n.id)} title={`${n.label} (${mod}${n.key})`}>
+            <button key={n.id} aria-current={isCurrent ? 'page' : undefined} onClick={() => go(n.id)} title={k ? `${n.label} (${k})` : n.label}>
               <n.icon />{n.label}
               {n.id === 'tarefas' && openTasksCount > 0 && <kbd className="num">{openTasksCount}</kbd>}
               {n.id === 'noticias' && newsCount > 0 && <kbd className="num news-badge">{newsCount}</kbd>}
             </button>
           );
         })}
-        <button aria-current={view === 'ajustes' ? 'page' : undefined} onClick={() => go('ajustes')} title={`Ajustes (${mod},)`}>
+        <button aria-current={view === 'ajustes' ? 'page' : undefined} onClick={() => go('ajustes')} title={settingsKey ? `Ajustes (${settingsKey})` : 'Ajustes'}>
           <Settings2 />Ajustes
         </button>
       </nav>
@@ -534,7 +648,7 @@ function Sidebar() {
         <UpdateCard />
         {!bridge.native && (
           <p className="faint" style={{ fontSize: 11.5, lineHeight: 1.5, margin: '0 10px 4px' }}>
-            Prévia no navegador. Rádios, notícias, sites dentro do app e abrir programas funcionam no app instalado.
+            Prévia no navegador. Rádios, notícias e sites dentro do app funcionam no app instalado.
           </p>
         )}
         {cardStation ? (

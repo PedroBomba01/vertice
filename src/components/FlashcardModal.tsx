@@ -77,6 +77,7 @@ import {
 import { isZipBuffer, parseApkgFile } from '../lib/apkg';
 import { inkHex } from '../lib/util';
 import { hasOpenBlockingOverlay, hasOpenBlockingPopup, isTextInputTarget } from '../lib/uiGuards';
+import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
 import { Check as CheckBox, Modal, Select, useMenu } from './ui';
 
 // =============================================================================
@@ -730,8 +731,10 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
   }));
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key === 'Enter') {
+    const kb = useStore.getState().data.settings.keybindings;
+    const hasMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
+    const isFn = /^F([1-9]|1[0-2])$/i.test(e.key);
+    if ((hasMod || isFn) && matchesKeybinding('fc-ed:save', e, kb)) {
       e.preventDefault();
       onCtrlEnter?.();
       return;
@@ -764,44 +767,51 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
         return;
       }
     }
-    if (mod && !e.shiftKey && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (k === 'b') {
+    if (hasMod || isFn) {
+      if (matchesKeybinding('fc-ed:bold', e, kb)) {
         e.preventDefault();
         applyCmd('bold');
         return;
       }
-      if (k === 'i') {
+      if (matchesKeybinding('fc-ed:italic', e, kb)) {
         e.preventDefault();
         applyCmd('italic');
         return;
       }
-      if (k === 'u') {
+      if (matchesKeybinding('fc-ed:underline', e, kb)) {
         e.preventDefault();
         applyCmd('underline');
         return;
       }
-      if (k === 'm') {
+      if (matchesKeybinding('fc-ed:latex', e, kb)) {
         e.preventDefault();
         onRequestLatex?.();
         return;
       }
-    }
-    if (mod && e.shiftKey && !e.altKey) {
-      if (e.key === '7' || e.code === 'Digit7') {
+      if (matchesKeybinding('fc-ed:ol', e, kb)) {
         e.preventDefault();
         applyCmd('insertOrderedList');
         return;
       }
-      if (e.key === '8' || e.code === 'Digit8') {
+      if (matchesKeybinding('fc-ed:ul', e, kb)) {
         e.preventDefault();
         applyCmd('insertUnorderedList');
         return;
       }
-    }
-    if (allowCloze && mod && e.shiftKey && e.key.toLowerCase() === 'c') {
-      e.preventDefault();
-      wrapCloze(e.altKey);
+      const exactCloze = allowCloze && matchesKeybinding('fc-ed:cloze', e, kb);
+      const altSameCloze =
+        allowCloze &&
+        !exactCloze &&
+        e.altKey &&
+        matchesKeybinding(
+          'fc-ed:cloze',
+          { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: false },
+          kb,
+        );
+      if (exactCloze || altSameCloze) {
+        e.preventDefault();
+        wrapCloze(altSameCloze);
+      }
     }
   };
 
@@ -1485,13 +1495,17 @@ export function FlashcardEditorModal({
     });
   };
 
-  // Fecha o painel lateral com Esc ou com a tecla E (quando fora de campo de texto)
+  const keybindings = useStore((s) => s.data.settings.keybindings);
+
+  // Atalhos de teclado do editor (Esc, fechar, salvar, print, citação, tabela, alternar tipo)
   useEffect(() => {
     if (closing || snipHidden) return;
     const onWinKey = (e: globalThis.KeyboardEvent) => {
-      if (e.defaultPrevented) return;
-      if (useStore.getState().flashcardSearch) return;
+      if (e.defaultPrevented || document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
+      const targetEl = e.target as HTMLElement | null;
+      const insideSearchDrawer = Boolean(targetEl?.closest?.('.fc-search-drawer'));
       if (e.key === 'Escape') {
+        if (useStore.getState().flashcardSearch) return;
         if (tablePicker || latexEditor) return;
         if (tagsFocused && tagSuggestions.length > 0) return;
         if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
@@ -1500,10 +1514,46 @@ export function FlashcardEditorModal({
         onClose();
         return;
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'e' || e.key === 'E')) {
-        if (isTextInputTarget(e.target)) return;
-        if (tablePicker || latexEditor) return;
-        if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
+      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
+      const kb = useStore.getState().data.settings.keybindings;
+      const typing = isTextInputTarget(e.target);
+      const hasMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
+      const isFn = /^F([1-9]|1[0-2])$/i.test(e.key);
+      if (insideSearchDrawer && !hasMod && !isFn) return;
+
+      if ((!typing || hasMod || isFn) && matchesKeybinding('fc-ed:save', e, kb)) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleSave();
+        return;
+      }
+      if (!typing || hasMod || isFn) {
+        if (matchesKeybinding('fc-ed:snip', e, kb)) {
+          e.preventDefault();
+          e.stopPropagation();
+          snipIntoField(resolvedField);
+          return;
+        }
+        if (matchesKeybinding('fc-ed:quote', e, kb)) {
+          e.preventDefault();
+          e.stopPropagation();
+          getFieldHandle()?.toggleBlockquote();
+          return;
+        }
+        if (matchesKeybinding('fc-ed:table', e, kb)) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleTablePicker();
+          return;
+        }
+        if (!editing && matchesKeybinding('fc-ed:toggle-kind', e, kb)) {
+          e.preventDefault();
+          e.stopPropagation();
+          setKind((k) => (k === 'basic' ? 'cloze' : 'basic'));
+          return;
+        }
+      }
+      if (!typing && !insideSearchDrawer && !tablePicker && !latexEditor && matchesKeybinding('fc-ed:close', e, kb)) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -1511,7 +1561,7 @@ export function FlashcardEditorModal({
     };
     window.addEventListener('keydown', onWinKey);
     return () => window.removeEventListener('keydown', onWinKey);
-  }, [closing, snipHidden, tablePicker, latexEditor, tagsFocused, tagSuggestions.length, onClose]);
+  }, [closing, snipHidden, tablePicker, latexEditor, tagsFocused, tagSuggestions.length, onClose, resolvedField, editing]);
 
   if (snipHidden) return null;
 
@@ -1808,7 +1858,10 @@ export function FlashcardEditorModal({
               type="button"
               className={`fc-fmt-btn${toolbarFmt.ul ? ' on' : ''}`}
               onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.applyCmd('insertUnorderedList'); }}
-              title="Lista com marcadores (Ctrl+Shift+8)"
+              title={(() => {
+                const k = getBindingLabel('fc-ed:ul', keybindings);
+                return k ? `Lista com marcadores (${k})` : 'Lista com marcadores';
+              })()}
               aria-label="Lista com marcadores"
               aria-pressed={toolbarFmt.ul}
             >
@@ -1818,7 +1871,10 @@ export function FlashcardEditorModal({
               type="button"
               className={`fc-fmt-btn${toolbarFmt.ol ? ' on' : ''}`}
               onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.applyCmd('insertOrderedList'); }}
-              title="Lista ordenada / numerada (Ctrl+Shift+7)"
+              title={(() => {
+                const k = getBindingLabel('fc-ed:ol', keybindings);
+                return k ? `Lista ordenada / numerada (${k})` : 'Lista ordenada / numerada';
+              })()}
               aria-label="Lista ordenada"
               aria-pressed={toolbarFmt.ol}
             >
@@ -1828,7 +1884,10 @@ export function FlashcardEditorModal({
               type="button"
               className={`fc-fmt-btn${toolbarFmt.quote ? ' on' : ''}`}
               onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.toggleBlockquote(); }}
-              title="Citação ou destaque"
+              title={(() => {
+                const k = getBindingLabel('fc-ed:quote', keybindings);
+                return k ? `Citação ou destaque (${k})` : 'Citação ou destaque';
+              })()}
               aria-label="Citação"
               aria-pressed={toolbarFmt.quote}
             >
@@ -1839,7 +1898,10 @@ export function FlashcardEditorModal({
               type="button"
               className={`fc-fmt-btn${toolbarFmt.table || tablePicker ? ' on' : ''}`}
               onMouseDown={(e) => { e.preventDefault(); toggleTablePicker(); }}
-              title="Inserir tabela"
+              title={(() => {
+                const k = getBindingLabel('fc-ed:table', keybindings);
+                return k ? `Inserir tabela (${k})` : 'Inserir tabela';
+              })()}
               aria-label="Inserir tabela"
               aria-expanded={Boolean(tablePicker)}
               aria-haspopup="dialog"
@@ -1858,7 +1920,12 @@ export function FlashcardEditorModal({
                     e.preventDefault();
                     if (resolvedField === 'front') frontFieldRef.current?.wrapCloze(e.altKey);
                   }}
-                  title="Criar omissão Cloze no texto da frente (Ctrl+Shift+C · Alt para mesmo índice)"
+                  title={(() => {
+                    const k = getBindingLabel('fc-ed:cloze', keybindings);
+                    return k
+                      ? `Criar omissão Cloze no texto da frente (${k} · Alt para mesmo índice)`
+                      : 'Criar omissão Cloze no texto da frente';
+                  })()}
                   aria-label="Criar omissão Cloze"
                 >
                   […]
@@ -1877,7 +1944,10 @@ export function FlashcardEditorModal({
                 if (latexEditor) setLatexEditor(null);
                 else openLatexEditor(resolvedField);
               }}
-              title="Inserir ou editar fórmula em LaTeX (Ctrl+M)"
+              title={(() => {
+                const k = getBindingLabel('fc-ed:latex', keybindings);
+                return k ? `Inserir ou editar fórmula em LaTeX (${k})` : 'Inserir ou editar fórmula em LaTeX';
+              })()}
               aria-label="Editor de LaTeX"
               aria-expanded={Boolean(latexEditor)}
               aria-haspopup="dialog"
@@ -1891,7 +1961,12 @@ export function FlashcardEditorModal({
               type="button"
               className="fc-fmt-btn"
               onMouseDown={(e) => { e.preventDefault(); snipIntoField(resolvedField); }}
-              title={`Tirar print da tela e inserir em ${FIELD_LABELS[resolvedField]}`}
+              title={(() => {
+                const k = getBindingLabel('fc-ed:snip', keybindings);
+                return k
+                  ? `Tirar print da tela e inserir em ${FIELD_LABELS[resolvedField]} (${k})`
+                  : `Tirar print da tela e inserir em ${FIELD_LABELS[resolvedField]}`;
+              })()}
               aria-label="Tirar print da tela"
             >
               <Crop size={13} />

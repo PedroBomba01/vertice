@@ -4,7 +4,7 @@ import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
 import { buildReviewQueue } from '../lib/fsrs';
-import { AppIcon, Check, Collapse, Mark, inkVar } from '../components/ui';
+import { Check, Collapse, Mark, inkVar } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 
@@ -24,7 +24,6 @@ export default function Dashboard() {
   const subjects = useStore((s) => s.data.subjects);
   const sessions = useStore((s) => s.data.sessions);
   const tasks = useStore((s) => s.data.tasks);
-  const shortcuts = useStore((s) => s.data.shortcuts);
   const settings = useStore((s) => s.data.settings);
   const questions = useStore((s) => s.data.questions) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
@@ -32,7 +31,7 @@ export default function Dashboard() {
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const lastStudied = useStore((s) => s.data.lastStudied);
-  const { go, openShortcuts, selectSubject, openTopic, openPdf, openSummary, setCourseTab, updateTask, openShortcut, toggleTasks } = useStore.getState();
+  const { go, selectSubject, openTopic, openPdf, openSummary, setCourseTab, updateTask, toggleTasks } = useStore.getState();
   const today = todayKey();
   const dueFlashcards = useMemo(
     () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards),
@@ -208,7 +207,6 @@ export default function Dashboard() {
       .slice(0, 6);
   }, [tasks, isInspectingDay, activeDay, today]);
 
-  const dock = (shortcuts.some((s) => s.pinned) ? shortcuts.filter((s) => s.pinned) : shortcuts).slice(0, 9);
   const examIn = settings.examDate ? diffDays(settings.examDate, today) : null;
 
   const activeDayLabel = activeDay === today ? 'hoje' : activeDay === addDays(today, -1) ? 'ontem' : shortDate(activeDay);
@@ -587,19 +585,6 @@ export default function Dashboard() {
           )}
         </div>
       </section>
-
-      {dock.length > 0 && (
-        <section>
-          <div className="sec-row"><h2 className="sec">Atalhos</h2><button className="link" onClick={openShortcuts}>Gerenciar atalhos</button></div>
-          <div className="dock">
-            {dock.map((s) => (
-              <button key={s.id} onClick={() => openShortcut(s)} title={`Abrir ${s.name}`}>
-                <AppIcon s={s} /><span>{s.name}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
 
       {sessionModal && (
         <SessionModal

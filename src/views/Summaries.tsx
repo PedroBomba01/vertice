@@ -71,6 +71,7 @@ import { ask } from '../lib/confirm';
 import { googleSearchUrl, inkHex, uid } from '../lib/util';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 import { resolveSummaryStudyContext } from '../lib/studyDetect';
+import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
 
 const FONT_STORAGE_KEY = 'vertice-summary-font';
 const MIN_FONT = 13;
@@ -816,6 +817,7 @@ export function SummaryReader({
   onCloseSplit?: () => void;
 }) {
   const summaryJump = useStore((s) => s.summaryJump);
+  const keybindings = useStore((s) => s.data.settings.keybindings);
   const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, openSummaries, notify } = useStore.getState();
 
   const [assets, setAssets] = useState<Record<string, string>>({});
@@ -1076,38 +1078,40 @@ export function SummaryReader({
     setHistTick((n) => n + 1);
   };
 
-  // Atalhos de teclado (V, H, E, Ctrl+Z, Ctrl+Y, Esc) quando focado fora de campos de texto
+  // Atalhos de teclado configuráveis quando focado fora de campos de texto
   useEffect(() => {
     if (!isFocused || editing) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) {
+      if (e.defaultPrevented || document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
+      if (shouldIgnoreViewShortcut(e.target, { blockWhenDrawerOpen: true })) {
         return;
       }
-      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
-      const k = e.key.toLowerCase();
-      if (mod && k === 'z' && !e.shiftKey) {
+      const hasMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
+      if (matchesKeybinding('sum:undo', e, keybindings)) {
         if (undoRef.current.length) {
           e.preventDefault();
           undo();
         }
         return;
       }
-      if (mod && (k === 'y' || (k === 'z' && e.shiftKey))) {
+      if (matchesKeybinding('sum:redo', e, keybindings)) {
         if (redoRef.current.length) {
           e.preventDefault();
           redo();
         }
         return;
       }
-      if (mod || e.altKey) return;
-      if (k === 'v') setTool('select');
-      else if (k === 'h') setTool('hl');
-      else if (k === 'e') setTool('eraser');
-      else if (k === 'escape') setTool('select');
+      if (matchesKeybinding('sum:tool-select', e, keybindings)) { e.preventDefault(); setTool('select'); return; }
+      if (matchesKeybinding('sum:tool-hl', e, keybindings)) { e.preventDefault(); setTool('hl'); return; }
+      if (matchesKeybinding('sum:tool-eraser', e, keybindings)) { e.preventDefault(); setTool('eraser'); return; }
+      if (matchesKeybinding('sum:toggle-edit', e, keybindings)) { e.preventDefault(); setEditing(true); return; }
+      if (matchesKeybinding('sum:toggle-highlights', e, keybindings)) { e.preventDefault(); setShowHlDrawer((v) => !v); return; }
+      if (matchesKeybinding('sum:toggle-status', e, keybindings)) { e.preventDefault(); toggleStatus(); return; }
+      if (!hasMod && e.key === 'Escape') setTool('select');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isFocused, editing, blocks, highlights]);
+  }, [isFocused, editing, blocks, highlights, keybindings]);
 
   const handlePickImagesInline = async (): Promise<SummaryAssetFile[]> => {
     const picked = await bridge.summaryPickImages();
@@ -1487,13 +1491,19 @@ export function SummaryReader({
     );
   }
 
+  const tipWithKb = (base: string, kbId: string) => {
+    const k = getBindingLabel(kbId, keybindings);
+    return k ? `${base} (${k})` : base;
+  };
+  const hlShortcutLabel = getBindingLabel('sum:tool-hl', keybindings);
+
   const toolsBar = (
     <div className="sum-tools-bar">
       <div className="tools" role="toolbar" aria-label="Ferramentas do resumo">
         <button
           className={`tool${tool === 'select' ? ' on' : ''}`}
           onClick={() => setTool('select')}
-          title="Selecionar e editar (V)"
+          title={tipWithKb('Selecionar e editar', 'sum:tool-select')}
           aria-label="Selecionar e editar"
         >
           <MousePointer2 />
@@ -1501,7 +1511,7 @@ export function SummaryReader({
         <button
           className={`tool${tool === 'hl' ? ' on' : ''}`}
           onClick={() => setTool(tool === 'hl' ? 'select' : 'hl')}
-          title="Marca-texto (H)"
+          title={tipWithKb('Marca-texto', 'sum:tool-hl')}
           aria-label="Marca-texto"
         >
           <Highlighter />
@@ -1522,7 +1532,7 @@ export function SummaryReader({
         <button
           className={`tool${tool === 'eraser' ? ' on' : ''}`}
           onClick={() => setTool(tool === 'eraser' ? 'select' : 'eraser')}
-          title="Apagar marcação (E)"
+          title={tipWithKb('Apagar marcação', 'sum:tool-eraser')}
           aria-label="Apagar marcação"
         >
           <Eraser />
@@ -1532,7 +1542,7 @@ export function SummaryReader({
           className="tool"
           disabled={undoRef.current.length === 0}
           onClick={undo}
-          title="Desfazer (Ctrl+Z)"
+          title={tipWithKb('Desfazer', 'sum:undo')}
           aria-label="Desfazer"
         >
           <Undo2 />
@@ -1541,7 +1551,7 @@ export function SummaryReader({
           className="tool"
           disabled={redoRef.current.length === 0}
           onClick={redo}
-          title="Refazer (Ctrl+Y)"
+          title={tipWithKb('Refazer', 'sum:redo')}
           aria-label="Refazer"
         >
           <Redo2 />
@@ -1551,7 +1561,7 @@ export function SummaryReader({
       <button
         className={`btn sm${showHlDrawer ? ' primary' : ''}`}
         onClick={() => setShowHlDrawer((v) => !v)}
-        title="Ver marcações deste resumo"
+        title={tipWithKb('Ver marcações deste resumo', 'sum:toggle-highlights')}
       >
         <Highlighter size={13} />
         <span className="num">{highlights.length}</span>
@@ -1603,7 +1613,7 @@ export function SummaryReader({
         </div>
         {highlights.length === 0 ? (
           <p className="sum-hl-empty">
-            Ative o Marca-texto (H) e arraste sobre um trecho, ou selecione um texto e clique com o botão direito.
+            Ative o Marca-texto{hlShortcutLabel ? ` (${hlShortcutLabel})` : ''} e arraste sobre um trecho, ou selecione um texto e clique com o botão direito.
           </p>
         ) : (
           <div className="sum-hl-list">
@@ -1783,7 +1793,7 @@ export function SummaryReader({
             <button
               className="icon-btn sm"
               onClick={toggleStatus}
-              title={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
+              title={tipWithKb(summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido', 'sum:toggle-status')}
               aria-label={summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido'}
             >
               {summary.status === 'conferido' ? <RotateCcw /> : <CheckCircle2 />}
@@ -1791,7 +1801,7 @@ export function SummaryReader({
             <button
               className="icon-btn sm"
               onClick={() => setEditing(true)}
-              title="Detalhes e Markdown"
+              title={tipWithKb('Detalhes e Markdown', 'sum:toggle-edit')}
               aria-label="Detalhes e Markdown"
             >
               <Pencil />
@@ -1847,7 +1857,11 @@ export function SummaryReader({
             <Columns2 />Abrir ao lado
           </button>
 
-          <button className="btn" onClick={toggleStatus}>
+          <button
+            className="btn"
+            onClick={toggleStatus}
+            title={tipWithKb(summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido', 'sum:toggle-status')}
+          >
             {summary.status === 'conferido' ? (
               <><RotateCcw />Voltar para a conferir</>
             ) : (
@@ -1855,7 +1869,7 @@ export function SummaryReader({
             )}
           </button>
 
-          <button className="btn" onClick={() => setEditing(true)} title="Editar detalhes, matéria, tópicos ou Markdown puro">
+          <button className="btn" onClick={() => setEditing(true)} title={tipWithKb('Editar detalhes, matéria, tópicos ou Markdown puro', 'sum:toggle-edit')}>
             <Pencil />Detalhes / Markdown
           </button>
 

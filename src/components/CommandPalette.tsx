@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  BookOpenCheck, CheckSquare, Clock, FileText, Globe, Highlighter, Home, Layers, ListChecks,
-  Moon, Newspaper, NotebookText, PanelLeftClose, PanelLeftOpen, PenTool, Plus, Search, Settings2, Sun, Zap,
+  BookOpenCheck, CheckSquare, Clock, Globe, Highlighter, Home, Keyboard, Layers, ListChecks,
+  Moon, Newspaper, NotebookText, PanelLeftClose, PanelLeftOpen, PenTool, Plus, Search, Settings2, Sun, FileText,
 } from 'lucide-react';
+import { formatBinding, getBindingForAction } from '../lib/keybindings';
 import { resolveEffectiveSidebarCollapsed, useStore } from '../lib/store';
 import { usePresence } from '../lib/motion';
 import { openFlashcardModal } from '../lib/flashcardDraft';
@@ -36,7 +37,7 @@ export default function CommandPalette() {
   const flashcards = useStore((s) => s.data.flashcards) || [];
   const essays = useStore((s) => s.data.essays) || [];
   const tasks = useStore((s) => s.data.tasks);
-  const shortcuts = useStore((s) => s.data.shortcuts);
+  const keybindings = useStore((s) => s.data.settings.keybindings);
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const sidebarCollapsed = useStore(resolveEffectiveSidebarCollapsed);
 
@@ -87,7 +88,10 @@ export default function CommandPalette() {
         id: 'act:sidebar',
         group: 'Ações rápidas',
         title: sidebarCollapsed ? 'Abrir barra lateral esquerda' : 'Recolher barra lateral esquerda',
-        subtitle: 'Atalho: Ctrl+\\',
+        subtitle: (() => {
+          const b = getBindingForAction('global:sidebar', keybindings);
+          return b ? `Atalho: ${formatBinding(b)}` : 'Sem atalho definido';
+        })(),
         icon: sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />,
         keywords: 'barra lateral esquerda menu sidebar esconder recolher abrir mostrar atalho',
         run: () => { st.toggleSidebar(); close(); },
@@ -213,10 +217,19 @@ export default function CommandPalette() {
         id: 'nav:ajustes',
         group: 'Seções',
         title: 'Ajustes',
-        subtitle: 'Preferências, backup e atalhos',
+        subtitle: 'Preferências, backup e flashcards',
         icon: <Settings2 size={15} />,
-        keywords: 'ajustes configuracoes backup atalhos',
+        keywords: 'ajustes configuracoes backup preferencias',
         run: () => { st.go('ajustes'); close(); },
+      },
+      {
+        id: 'nav:ajustes-atalhos',
+        group: 'Seções',
+        title: 'Ajustes · Atalhos de teclado',
+        subtitle: 'Editar atalhos existentes e criar novos atalhos no app',
+        icon: <Keyboard size={15} />,
+        keywords: 'atalhos teclado configurar editar atalho hotkey shortcut',
+        run: () => { st.openShortcuts(); close(); },
       },
     );
 
@@ -340,21 +353,8 @@ export default function CommandPalette() {
       });
     }
 
-    // Atalhos
-    for (const sc of shortcuts) {
-      items.push({
-        id: `sc:${sc.id}`,
-        group: 'Atalhos',
-        title: sc.name,
-        subtitle: sc.target,
-        icon: <Zap size={15} />,
-        keywords: `${sc.name} ${sc.target}`,
-        run: () => { st.openShortcut(sc); close(); },
-      });
-    }
-
     return items;
-  }, [mounted, subjects, pdfs, summaries, questions, flashcards, essays, tasks, shortcuts, theme, sidebarCollapsed]);
+  }, [mounted, subjects, pdfs, summaries, questions, flashcards, essays, tasks, keybindings, theme, sidebarCollapsed]);
 
   const results = useMemo(() => {
     const q = fold(query.trim());

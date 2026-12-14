@@ -92,6 +92,7 @@ import {
   resolveFlashcardStudyContext,
   resolveValidSubjectId,
 } from '../lib/studyDetect';
+import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
 import {
   buildTagTree,
   FilterSelectPopover,
@@ -2415,16 +2416,17 @@ function ReviewSession({
     setCardScale(fontScaleRef.current + delta);
   };
 
-  // Atalhos de teclado estilo Anki (Espaço, 1–4, Ctrl+Z, E, S/→, Ctrl++/Ctrl+-/Ctrl+0 para zoom do cartão)
+  const keybindings = useStore((s) => s.data.settings.keybindings);
+
+  // Atalhos de teclado configuráveis na revisão
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
       const t = e.target as HTMLElement | null;
       if (shouldIgnoreViewShortcut(t, { blockWhenDrawerOpen: true })) return;
       if (t?.closest?.('.ui-select-trigger, [role="combobox"], [role="listbox"], [role="menu"]')) return;
 
-      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
-      if (mod && e.key.toLowerCase() === 'z') {
+      if (matchesKeybinding('fc-rev:undo', e, keybindings)) {
         if (undoStack.length > 0) {
           e.preventDefault();
           handleUndo();
@@ -2432,44 +2434,36 @@ function ReviewSession({
         return;
       }
 
-      if (currentCard && mod) {
-        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd' || e.code === 'Equal') {
-          e.preventDefault();
-          stepCardScale(0.1);
-          return;
-        }
-        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract' || e.code === 'Minus') {
-          e.preventDefault();
-          stepCardScale(-0.1);
-          return;
-        }
-        if (e.key === '0' || e.code === 'Numpad0') {
-          e.preventDefault();
-          setCardScale(1);
-          return;
-        }
-      }
+      if (!currentCard) return;
 
-      if (!currentCard || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (matchesKeybinding('fc-rev:zoom-in', e, keybindings)) { e.preventDefault(); stepCardScale(0.1); return; }
+      if (matchesKeybinding('fc-rev:zoom-out', e, keybindings)) { e.preventDefault(); stepCardScale(-0.1); return; }
+      if (matchesKeybinding('fc-rev:zoom-reset', e, keybindings)) { e.preventDefault(); setCardScale(1); return; }
 
-      const isSpace = e.code === 'Space' || e.key === ' ';
-      const isEnter = e.key === 'Enter' || e.code === 'NumpadEnter';
-      if ((isSpace || isEnter) && t?.closest?.('button, a[href], summary, [role="button"]')) return;
+      const isPlainActivation = !e.ctrlKey && !e.metaKey && !e.altKey && (e.code === 'Space' || e.key === ' ' || e.key === 'Enter' || e.code === 'NumpadEnter');
+      if (isPlainActivation && t?.closest?.('button, a[href], summary, [role="button"]')) return;
 
-      if (e.key === 'e' || e.key === 'E') {
+      if (matchesKeybinding('fc-rev:edit', e, keybindings)) {
         e.preventDefault();
         openFlashcardModal({ editCard: currentCard });
         return;
       }
 
-      if (e.key === 's' || e.key === 'S' || e.key === 'ArrowRight') {
+      if (matchesKeybinding('fc-rev:skip', e, keybindings)) {
         e.preventDefault();
         handleSkip();
         return;
       }
 
+      if (matchesKeybinding('fc-rev:suspend', e, keybindings)) {
+        e.preventDefault();
+        onToggleSuspend(currentCard.id);
+        setNow(Date.now());
+        return;
+      }
+
       if (!revealed) {
-        if (isSpace || isEnter) {
+        if (matchesKeybinding('fc-rev:reveal', e, keybindings)) {
           e.preventDefault();
           if (e.repeat) return;
           if (pendingCommitRef.current) {
@@ -2480,15 +2474,15 @@ function ReviewSession({
           setRevealed(true);
         }
       } else {
-        if (e.key === '1') { e.preventDefault(); t?.blur?.(); handleRate(1); }
-        else if (e.key === '2') { e.preventDefault(); t?.blur?.(); handleRate(2); }
-        else if (e.key === '3' || isSpace || isEnter) {
+        if (matchesKeybinding('fc-rev:rate-1', e, keybindings)) { e.preventDefault(); t?.blur?.(); handleRate(1); }
+        else if (matchesKeybinding('fc-rev:rate-2', e, keybindings)) { e.preventDefault(); t?.blur?.(); handleRate(2); }
+        else if (matchesKeybinding('fc-rev:rate-3', e, keybindings) || matchesKeybinding('fc-rev:reveal', e, keybindings)) {
           e.preventDefault();
           if (e.repeat) return;
           t?.blur?.();
           handleRate(3);
         }
-        else if (e.key === '4') { e.preventDefault(); t?.blur?.(); handleRate(4); }
+        else if (matchesKeybinding('fc-rev:rate-4', e, keybindings)) { e.preventDefault(); t?.blur?.(); handleRate(4); }
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -2653,7 +2647,10 @@ function ReviewSession({
                 type="button"
                 className="icon-btn sm"
                 onClick={handleSkip}
-                title="Pular card nesta sessão (S ou →)"
+                title={(() => {
+                  const k = getBindingLabel('fc-rev:skip', keybindings);
+                  return k ? `Pular card nesta sessão (${k})` : 'Pular card nesta sessão';
+                })()}
                 aria-label="Pular card"
               >
                 <SkipForward size={14} />
@@ -2665,7 +2662,10 @@ function ReviewSession({
                   if (useFlashcardDraft.getState().draft?.editCard?.id === currentCard.id) closeFlashcardModal();
                   else openFlashcardModal({ editCard: currentCard });
                 }}
-                title="Abrir ou fechar edição do card (E)"
+                title={(() => {
+                  const k = getBindingLabel('fc-rev:edit', keybindings);
+                  return k ? `Abrir ou fechar edição do card (${k})` : 'Abrir ou fechar edição do card';
+                })()}
                 aria-label="Editar card"
               >
                 <Pencil size={14} />
@@ -2677,7 +2677,10 @@ function ReviewSession({
                   onToggleSuspend(currentCard.id);
                   setNow(Date.now());
                 }}
-                title="Suspender este card"
+                title={(() => {
+                  const k = getBindingLabel('fc-rev:suspend', keybindings);
+                  return k ? `Suspender este card (${k})` : 'Suspender este card';
+                })()}
                 aria-label="Suspender card"
               >
                 <PauseCircle size={14} />
@@ -2917,7 +2920,10 @@ function ReviewSession({
                     >
                       <ChevronDown size={15} className="fc-reveal-flap-ic" aria-hidden="true" />
                       <span>Mostrar resposta</span>
-                      <kbd>Espaço</kbd>
+                      {(() => {
+                        const k = getBindingLabel('fc-rev:reveal', keybindings);
+                        return k ? <kbd>{k}</kbd> : null;
+                      })()}
                     </button>
                   </div>
                 </div>
@@ -2962,19 +2968,37 @@ function ReviewSession({
                   <div className="fc-rate-grid" role="group" aria-label="Avaliar lembrança">
                     <button type="button" className="fc-rate-btn again" onClick={() => handleRate(1)}>
                       <span className="fc-rate-int num">{previews[1].label}</span>
-                      <span className="fc-rate-lbl"><kbd>1</kbd> Errei</span>
+                      <span className="fc-rate-lbl">
+                        {getBindingLabel('fc-rev:rate-1', keybindings) && <kbd>{getBindingLabel('fc-rev:rate-1', keybindings)}</kbd>} Errei
+                      </span>
                     </button>
                     <button type="button" className="fc-rate-btn hard" onClick={() => handleRate(2)}>
                       <span className="fc-rate-int num">{previews[2].label}</span>
-                      <span className="fc-rate-lbl"><kbd>2</kbd> Difícil</span>
+                      <span className="fc-rate-lbl">
+                        {getBindingLabel('fc-rev:rate-2', keybindings) && <kbd>{getBindingLabel('fc-rev:rate-2', keybindings)}</kbd>} Difícil
+                      </span>
                     </button>
-                    <button type="button" className="fc-rate-btn good" onClick={() => handleRate(3)} title="Avaliar como Bom (3 ou Espaço)">
+                    <button
+                      type="button"
+                      className="fc-rate-btn good"
+                      onClick={() => handleRate(3)}
+                      title={(() => {
+                        const k3 = getBindingLabel('fc-rev:rate-3', keybindings);
+                        const kr = getBindingLabel('fc-rev:reveal', keybindings);
+                        const parts = [k3, kr].filter(Boolean);
+                        return parts.length ? `Avaliar como Bom (${parts.join(' ou ')})` : 'Avaliar como Bom';
+                      })()}
+                    >
                       <span className="fc-rate-int num">{previews[3].label}</span>
-                      <span className="fc-rate-lbl"><kbd>3</kbd> Bom</span>
+                      <span className="fc-rate-lbl">
+                        {getBindingLabel('fc-rev:rate-3', keybindings) && <kbd>{getBindingLabel('fc-rev:rate-3', keybindings)}</kbd>} Bom
+                      </span>
                     </button>
                     <button type="button" className="fc-rate-btn easy" onClick={() => handleRate(4)}>
                       <span className="fc-rate-int num">{previews[4].label}</span>
-                      <span className="fc-rate-lbl"><kbd>4</kbd> Fácil</span>
+                      <span className="fc-rate-lbl">
+                        {getBindingLabel('fc-rev:rate-4', keybindings) && <kbd>{getBindingLabel('fc-rev:rate-4', keybindings)}</kbd>} Fácil
+                      </span>
                     </button>
                   </div>
                 </div>

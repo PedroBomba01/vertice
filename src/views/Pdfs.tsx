@@ -24,6 +24,7 @@ import {
   isTextInputTarget,
 } from '../lib/uiGuards';
 import { resolvePdfStudyContext, type PdfDetectionHints } from '../lib/studyDetect';
+import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
 import Summaries from './Summaries';
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
@@ -777,6 +778,7 @@ export function PdfReader({
   inBrowser?: boolean;
 }) {
   const subjects = useStore((s) => s.data.subjects);
+  const keybindings = useStore((s) => s.data.settings.keybindings);
   const pdfJump = useStore((s) => s.pdfJump);
   const { openPdf, openWebPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
@@ -1484,25 +1486,56 @@ export function PdfReader({
   useEffect(() => {
     if (!isFocused) return;
     const k = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || hasOpenBlockingOverlay() || hasOpenBlockingPopup() || hasOpenFlashcardDrawer()) return;
+      if (e.defaultPrevented || document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
+      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup() || hasOpenFlashcardDrawer()) return;
       const target = e.target as HTMLElement | null;
       if (isInsideFloatingPanel(target)) return;
       const typing = isTextInputTarget(target);
-      const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
-      if (mod && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
-      if (mod && e.key.toLowerCase() === 'y' && !typing) { e.preventDefault(); redo(); return; }
-      if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); setSearch((s) => ({ ...s, open: true })); setTimeout(() => searchInputRef.current?.select()); return; }
-      if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); zoomBy(1.15); return; }
-      if (mod && e.key === '-') { e.preventDefault(); zoomBy(1 / 1.15); return; }
-      if (mod && e.key === '0') { e.preventDefault(); setZoomSaved('fit'); return; }
-      if (typing || mod || e.altKey) return;
-      const map: Record<string, Tool> = { v: 'select', h: 'hl', p: 'pen', m: 'marker', t: 'text', e: 'eraser' };
-      if (map[e.key.toLowerCase()]) setTool(map[e.key.toLowerCase()]);
-      if (e.key === 'Escape') { setTool('select'); setEditing(null); }
+      const hasMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
+      const isFn = /^F([1-9]|1[0-2])$/i.test(e.key);
+      const allowWhenTyping = hasMod || isFn;
+
+      if (!typing && matchesKeybinding('pdf:undo', e, keybindings)) { e.preventDefault(); undo(); return; }
+      if (!typing && matchesKeybinding('pdf:redo', e, keybindings)) { e.preventDefault(); redo(); return; }
+      if ((!typing || allowWhenTyping) && matchesKeybinding('pdf:search', e, keybindings)) {
+        e.preventDefault();
+        setSearch((s) => ({ ...s, open: true }));
+        setTimeout(() => searchInputRef.current?.select());
+        return;
+      }
+      if ((!typing || allowWhenTyping) && matchesKeybinding('pdf:zoom-in', e, keybindings)) { e.preventDefault(); zoomBy(1.15); return; }
+      if ((!typing || allowWhenTyping) && matchesKeybinding('pdf:zoom-out', e, keybindings)) { e.preventDefault(); zoomBy(1 / 1.15); return; }
+      if ((!typing || allowWhenTyping) && matchesKeybinding('pdf:zoom-fit', e, keybindings)) { e.preventDefault(); setZoomSaved('fit'); return; }
+      if ((!typing || allowWhenTyping) && matchesKeybinding('pdf:toggle-night', e, keybindings)) {
+        e.preventDefault();
+        setNight((v) => {
+          const next = !v;
+          try { localStorage.setItem('vertice-pdf-night', next ? '1' : '0'); } catch {}
+          return next;
+        });
+        return;
+      }
+      if ((!typing || allowWhenTyping) && matchesKeybinding('pdf:toggle-excerpts', e, keybindings)) {
+        e.preventDefault();
+        setExcerptsOpen((v) => !v);
+        return;
+      }
+      if (!typing && matchesKeybinding('pdf:prev-page', e, keybindings)) { e.preventDefault(); goTo(latest.current.page - 1, true); return; }
+      if (!typing && matchesKeybinding('pdf:next-page', e, keybindings)) { e.preventDefault(); goTo(latest.current.page + 1, true); return; }
+
+      if (!typing || allowWhenTyping) {
+        if (matchesKeybinding('pdf:tool-select', e, keybindings)) { e.preventDefault(); setTool('select'); return; }
+        if (matchesKeybinding('pdf:tool-hl', e, keybindings)) { e.preventDefault(); setTool('hl'); return; }
+        if (matchesKeybinding('pdf:tool-marker', e, keybindings)) { e.preventDefault(); setTool('marker'); return; }
+        if (matchesKeybinding('pdf:tool-pen', e, keybindings)) { e.preventDefault(); setTool('pen'); return; }
+        if (matchesKeybinding('pdf:tool-text', e, keybindings)) { e.preventDefault(); setTool('text'); return; }
+        if (matchesKeybinding('pdf:tool-eraser', e, keybindings)) { e.preventDefault(); setTool('eraser'); return; }
+      }
+      if (!typing && !hasMod && e.key === 'Escape') { setTool('select'); setEditing(null); }
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, [isFocused, undo, redo, zoomBy, setZoomSaved]);
+  }, [isFocused, keybindings, undo, redo, zoomBy, setZoomSaved, goTo]);
 
   /* busca */
   const runSearch = async (q: string) => {
@@ -1556,8 +1589,13 @@ export function PdfReader({
     setSaving(false);
   };
 
-  const toolBtn = (t: Tool, icon: React.ReactNode, label: string, key: string) => (
-    <button className={`tool${tool === t ? ' on' : ''}`} onClick={() => setTool(t)} title={`${label} (${key})`} aria-pressed={tool === t} aria-label={label}>{icon}</button>
+  const kbHint = (id: string) => getBindingLabel(id, keybindings);
+  const tipWithKb = (base: string, id: string) => {
+    const k = kbHint(id);
+    return k ? `${base} (${k})` : base;
+  };
+  const toolBtn = (t: Tool, icon: React.ReactNode, label: string, kbId: string) => (
+    <button className={`tool${tool === t ? ' on' : ''}`} onClick={() => setTool(t)} title={tipWithKb(label, kbId)} aria-pressed={tool === t} aria-label={label}>{icon}</button>
   );
   const colors = tool === 'hl' || tool === 'marker' ? HL_COLORS : PEN_COLORS;
   const color = tool === 'hl' || tool === 'marker' ? hlColor : penColor;
@@ -1583,12 +1621,12 @@ export function PdfReader({
           </span>
         )}
         <div className="tools" role="toolbar" aria-label="Ferramentas">
-          {toolBtn('select', <MousePointer2 />, 'Selecionar texto e abrir links', 'V')}
-          {toolBtn('hl', <Highlighter />, 'Marca-texto no texto', 'H')}
-          {toolBtn('marker', <Brush />, 'Marca-texto livre', 'M')}
-          {toolBtn('pen', <PenLine />, 'Caneta', 'P')}
-          {toolBtn('text', <Type />, 'Texto', 'T')}
-          {toolBtn('eraser', <Eraser />, 'Borracha', 'E')}
+          {toolBtn('select', <MousePointer2 />, 'Selecionar texto e abrir links', 'pdf:tool-select')}
+          {toolBtn('hl', <Highlighter />, 'Marca-texto no texto', 'pdf:tool-hl')}
+          {toolBtn('marker', <Brush />, 'Marca-texto livre', 'pdf:tool-marker')}
+          {toolBtn('pen', <PenLine />, 'Caneta', 'pdf:tool-pen')}
+          {toolBtn('text', <Type />, 'Texto', 'pdf:tool-text')}
+          {toolBtn('eraser', <Eraser />, 'Borracha', 'pdf:tool-eraser')}
         </div>
         {(tool === 'hl' || tool === 'marker' || tool === 'pen' || tool === 'text') && (
           <div className="tools colors">
@@ -1606,8 +1644,8 @@ export function PdfReader({
           </div>
         )}
         <div className="tools">
-          <button className="tool" onClick={undo} disabled={!hist.current.past.length} title="Desfazer (Ctrl+Z)" aria-label="Desfazer"><Undo2 /></button>
-          <button className="tool" onClick={redo} disabled={!hist.current.future.length} title="Refazer (Ctrl+Y)" aria-label="Refazer"><Redo2 /></button>
+          <button className="tool" onClick={undo} disabled={!hist.current.past.length} title={tipWithKb('Desfazer', 'pdf:undo')} aria-label="Desfazer"><Undo2 /></button>
+          <button className="tool" onClick={redo} disabled={!hist.current.future.length} title={tipWithKb('Refazer', 'pdf:redo')} aria-label="Refazer"><Redo2 /></button>
         </div>
 
         <button
@@ -1631,7 +1669,7 @@ export function PdfReader({
         <button
           className={`pdf-link-chip${excerptsOpen ? ' on' : ''}`}
           onClick={() => setExcerptsOpen((v) => !v)}
-          title="Vincular trechos (intervalos de páginas) deste PDF a assuntos da matéria"
+          title={tipWithKb('Vincular trechos (intervalos de páginas) deste PDF a assuntos da matéria', 'pdf:toggle-excerpts')}
           aria-pressed={excerptsOpen}
         >
           <Bookmark size={13} />
@@ -1655,7 +1693,7 @@ export function PdfReader({
               <button className="icon-btn sm" onClick={() => stepSearch(1)} aria-label="Próximo"><ChevronDown /></button>
               <button className="icon-btn sm" onClick={() => setSearch({ open: false, q: '', hits: [], i: 0 })} aria-label="Fechar busca"><X /></button>
             </div>
-          ) : <button className="tool" onClick={() => setSearch((s) => ({ ...s, open: true }))} title="Buscar (Ctrl+F)" aria-label="Buscar"><Search /></button>}
+          ) : <button className="tool" onClick={() => setSearch((s) => ({ ...s, open: true }))} title={tipWithKb('Buscar', 'pdf:search')} aria-label="Buscar"><Search /></button>}
           {!inBrowser && (
             <button
               className="tool"
@@ -1666,11 +1704,11 @@ export function PdfReader({
               <Globe />
             </button>
           )}
-          <button className={`tool${night ? ' on' : ''}`} onClick={() => { setNight(!night); try { localStorage.setItem('vertice-pdf-night', night ? '0' : '1'); } catch {} }} title="Páginas escuras" aria-label="Páginas escuras" aria-pressed={night}><Moon /></button>
+          <button className={`tool${night ? ' on' : ''}`} onClick={() => { setNight(!night); try { localStorage.setItem('vertice-pdf-night', night ? '0' : '1'); } catch {} }} title={tipWithKb('Páginas escuras', 'pdf:toggle-night')} aria-label="Páginas escuras" aria-pressed={night}><Moon /></button>
           <span className="zoom">
-            <button className="tool" onClick={() => zoomBy(1 / 1.15)} aria-label="Diminuir zoom"><Minus /></button>
-            <button className="zv num" onClick={() => setZoomSaved('fit')} title="Ajustar à largura (Ctrl+0)">{zoom === 'fit' ? 'Largura' : `${Math.round(scale * 100)}%`}</button>
-            <button className="tool" onClick={() => zoomBy(1.15)} aria-label="Aumentar zoom"><Plus /></button>
+            <button className="tool" onClick={() => zoomBy(1 / 1.15)} title={tipWithKb('Diminuir zoom', 'pdf:zoom-out')} aria-label="Diminuir zoom"><Minus /></button>
+            <button className="zv num" onClick={() => setZoomSaved('fit')} title={tipWithKb('Ajustar à largura', 'pdf:zoom-fit')}>{zoom === 'fit' ? 'Largura' : `${Math.round(scale * 100)}%`}</button>
+            <button className="tool" onClick={() => zoomBy(1.15)} title={tipWithKb('Aumentar zoom', 'pdf:zoom-in')} aria-label="Aumentar zoom"><Plus /></button>
           </span>
           <PageInput page={page} total={sizes.length} onGo={(n) => goTo(n)} />
           <button className="btn" disabled={saving || !pdf} onClick={(e) => menu.open(e, [

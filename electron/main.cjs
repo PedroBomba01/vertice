@@ -532,26 +532,31 @@ app.on('web-contents-created', (_e, contents) => {
       return { action: 'deny' };
     });
     contents.on('before-input-event', (_ev, input) => {
-      // Atalhos do Vértice continuam funcionando com o foco no site (ignora AltGr para não quebrar teclado ABNT2)
-      if (input.type !== 'keyDown' || !(input.control || input.meta) || input.alt || !contents.hostWebContents) return;
-      const key = input.key.toLowerCase();
-      const isBackslash =
-        input.key === '\\' ||
-        input.code === 'IntlBackslash' ||
-        (input.code === 'Backslash' && input.key !== ']' && input.key !== '}');
-      if (!input.shift && isBackslash) {
-        _ev.preventDefault();
-        contents.hostWebContents.send('web:key', '\\');
-      } else if (!input.shift && /^[1-7twlrk,]$/.test(key)) {
-        _ev.preventDefault();
-        contents.hostWebContents.send('web:key', key);
-      } else if (input.shift && key === 't') {
-        _ev.preventDefault();
-        contents.hostWebContents.send('web:key', 'shift+t');
-      } else if (key === 'tab') {
-        _ev.preventDefault();
-        contents.hostWebContents.send('web:key', input.shift ? 'shift+tab' : 'tab');
-      }
+      // Atalhos configurados do Vértice continuam funcionando com o foco no site (ignora AltGr para não quebrar teclado ABNT2)
+      if (input.type !== 'keyDown' || !contents.hostWebContents) return;
+      const ctrl = Boolean(input.control || input.meta);
+      const alt = Boolean(input.alt);
+      const shift = Boolean(input.shift);
+      const token = normalizeMainWebKey(input);
+      if (!token) return;
+      const match = webForwardedShortcuts.find((s) => {
+        if (!s || typeof s !== 'object') return false;
+        if (ctrl && alt && !s.alt) return false;
+        if (Boolean(s.ctrl) !== ctrl || Boolean(s.alt) !== alt) return false;
+        const shiftOk = Boolean(s.shift) === shift || ((s.key === '+' || s.key === '-') && !s.shift && input.key === s.key);
+        if (!shiftOk) return false;
+        return s.key === token;
+      });
+      if (!match) return;
+      _ev.preventDefault();
+      contents.hostWebContents.send('web:key', {
+        key: input.key,
+        code: input.code,
+        ctrl: Boolean(input.control),
+        meta: Boolean(input.meta),
+        shift,
+        alt,
+      });
     });
   } else if (contents.getType() === 'window') {
     contents.setWindowOpenHandler(({ url }) => {
@@ -1030,127 +1035,65 @@ ipcMain.handle('summary:writeExport', async (_e, { defaultName, ext, bytes, text
   return true;
 });
 
-/* ---------- Atalhos ---------- */
-function isSavedShortcutTarget(target) {
-  if (typeof target !== 'string' || !target.trim()) return false;
-  try {
-    if (!fs.existsSync(dataFile())) return false;
-    const saved = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
-    const list = Array.isArray(saved?.shortcuts) ? saved.shortcuts : [];
-    const norm = (v) => {
-      const s = String(v || '').trim();
-      if (!s) return '';
-      try { return path.resolve(s).toLowerCase(); } catch { return s.toLowerCase(); }
-    };
-    const want = norm(target);
-    return list.some((s) => s && s.kind !== 'site' && typeof s.target === 'string' && (s.target === target || norm(s.target) === want));
-  } catch {
-    return false;
-  }
+let webForwardedShortcuts = [
+  { ctrl: true, alt: false, shift: false, key: 'K' },
+  { ctrl: true, alt: false, shift: false, key: '\\' },
+  { ctrl: true, alt: false, shift: false, key: '1' },
+  { ctrl: true, alt: false, shift: false, key: '2' },
+  { ctrl: true, alt: false, shift: false, key: '3' },
+  { ctrl: true, alt: false, shift: false, key: '4' },
+  { ctrl: true, alt: false, shift: false, key: '5' },
+  { ctrl: true, alt: false, shift: false, key: '6' },
+  { ctrl: true, alt: false, shift: false, key: '7' },
+  { ctrl: true, alt: false, shift: false, key: ',' },
+  { ctrl: true, alt: false, shift: false, key: 'T' },
+  { ctrl: true, alt: false, shift: false, key: 'W' },
+  { ctrl: true, alt: false, shift: true, key: 'T' },
+  { ctrl: true, alt: false, shift: false, key: 'Tab' },
+  { ctrl: true, alt: false, shift: true, key: 'Tab' },
+  { ctrl: true, alt: false, shift: false, key: 'L' },
+  { ctrl: true, alt: false, shift: false, key: 'R' },
+];
+
+function normalizeMainWebKey(input) {
+  const rawKey = String(input.key || '');
+  const code = String(input.code || '');
+  if (!rawKey && !code) return null;
+  if (code === 'Space') return 'Space';
+  if (code === 'NumpadAdd' || code === 'Equal') return '+';
+  if (code === 'NumpadSubtract' || code === 'Minus') return '-';
+  if (code === 'NumpadEnter') return 'Enter';
+  if (code === 'IntlBackslash' || (code === 'Backslash' && rawKey !== ']' && rawKey !== '}')) return '\\';
+  const dig = /^Digit([0-9])$/.exec(code) || /^Numpad([0-9])$/.exec(code);
+  if (dig) return dig[1];
+  const low = rawKey.trim().toLowerCase();
+  if (rawKey === ' ' || low === 'space' || low === 'spacebar') return 'Space';
+  if (low === 'tab') return 'Tab';
+  if (low === 'enter' || low === 'return') return 'Enter';
+  if (low === 'esc' || low === 'escape') return 'Escape';
+  if (low === 'backspace') return 'Backspace';
+  if (low === 'delete' || low === 'del') return 'Delete';
+  if (low === 'arrowup' || low === 'up') return 'ArrowUp';
+  if (low === 'arrowdown' || low === 'down') return 'ArrowDown';
+  if (low === 'arrowleft' || low === 'left') return 'ArrowLeft';
+  if (low === 'arrowright' || low === 'right') return 'ArrowRight';
+  if (/^f([1-9]|1[0-2])$/i.test(rawKey.trim())) return rawKey.trim().toUpperCase();
+  if (rawKey.trim().length === 1) return rawKey.trim().toUpperCase();
+  return rawKey.trim() ? rawKey.trim().charAt(0).toUpperCase() + rawKey.trim().slice(1) : null;
 }
 
-ipcMain.handle('shortcut:open', async (_e, { kind, target }) => {
-  try {
-    if (kind === 'site') {
-      const u = normalizeUrl(target);
-      if (!/^https?:/i.test(u)) return { ok: false, error: 'Endereço inválido.' };
-      await shell.openExternal(u);
-      return { ok: true };
-    }
-    if (!isSavedShortcutTarget(target)) {
-      return { ok: false, error: 'Atalho não encontrado nos atalhos salvos.' };
-    }
-    const err = await shell.openPath(target);
-    return err ? { ok: false, error: err } : { ok: true };
-  } catch (e) { return { ok: false, error: String(e && e.message || e) }; }
+ipcMain.on('web:syncShortcuts', (_e, list) => {
+  if (!Array.isArray(list)) return;
+  webForwardedShortcuts = list
+    .filter((it) => it && typeof it.key === 'string' && it.key.trim())
+    .slice(0, 80)
+    .map((it) => ({
+      ctrl: Boolean(it.ctrl),
+      alt: Boolean(it.alt),
+      shift: Boolean(it.shift),
+      key: String(it.key),
+    }));
 });
-
-ipcMain.handle('shortcut:pickApp', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Escolher programa',
-    properties: ['openFile'],
-    defaultPath: process.env.ProgramFiles || undefined,
-    filters: [{ name: 'Programas', extensions: ['exe', 'lnk', 'bat', 'cmd', 'url', 'app'] }, { name: 'Todos os arquivos', extensions: ['*'] }],
-  });
-  if (r.canceled || !r.filePaths[0]) return null;
-  const p = r.filePaths[0];
-  return { path: p, name: prettyName(p), icon: await iconFor(p) };
-});
-
-ipcMain.handle('shortcut:pickFile', async (_e, folder) => {
-  const r = await dialog.showOpenDialog(win, {
-    title: folder ? 'Escolher pasta' : 'Escolher arquivo',
-    properties: [folder ? 'openDirectory' : 'openFile'],
-  });
-  if (r.canceled || !r.filePaths[0]) return null;
-  const p = r.filePaths[0];
-  return { path: p, name: path.basename(p).replace(/\.[^.]+$/, '') || p, icon: await iconFor(p) };
-});
-
-ipcMain.handle('shortcut:pickImage', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Escolher imagem',
-    properties: ['openFile'],
-    filters: [{ name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp', 'ico', 'gif', 'bmp', 'svg'] }],
-  });
-  if (r.canceled || !r.filePaths[0]) return null;
-  const p = r.filePaths[0];
-  if (p.toLowerCase().endsWith('.svg')) {
-    return 'data:image/svg+xml;base64,' + fs.readFileSync(p).toString('base64');
-  }
-  const img = nativeImage.createFromPath(p);
-  if (img.isEmpty()) return null;
-  const { width, height } = img.getSize();
-  const scale = Math.min(1, 256 / Math.max(width, height));
-  return img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' }).toDataURL();
-});
-
-ipcMain.handle('shortcut:favicon', async (_e, url) => {
-  try {
-    const u = new URL(normalizeUrl(url));
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    const candidates = [
-      `${u.origin}/apple-touch-icon.png`,
-      `https://www.google.com/s2/favicons?domain=${u.hostname}&sz=128`,
-      `https://icons.duckduckgo.com/ip3/${u.hostname}.ico`,
-    ];
-    for (const c of candidates) {
-      try {
-        const res = await net.fetch(c, { redirect: 'follow' });
-        if (!res.ok) continue;
-        const type = res.headers.get('content-type') || '';
-        if (!type.startsWith('image/')) continue;
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length < 120) continue;
-        const img = nativeImage.createFromBuffer(buf);
-        if (!img.isEmpty() && img.getSize().width >= 32) return img.toDataURL();
-        if (img.isEmpty() && type.includes('icon')) return `data:${type};base64,${buf.toString('base64')}`;
-        if (!img.isEmpty()) return img.toDataURL();
-      } catch {}
-    }
-  } catch {}
-  return null;
-});
-
-ipcMain.handle('shortcut:detect', async () => {
-  const local = process.env.LOCALAPPDATA || '';
-  const pf = process.env.ProgramFiles || 'C:\\Program Files';
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const known = [
-    { name: 'Anki', paths: [path.join(local, 'Programs', 'Anki', 'anki.exe'), path.join(pf, 'Anki', 'anki.exe'), path.join(pf86, 'Anki', 'anki.exe'), '/Applications/Anki.app'] },
-    { name: 'Notion', paths: [path.join(local, 'Programs', 'Notion', 'Notion.exe'), '/Applications/Notion.app'] },
-    { name: 'Obsidian', paths: [path.join(local, 'Programs', 'Obsidian', 'Obsidian.exe'), path.join(local, 'Obsidian', 'Obsidian.exe'), '/Applications/Obsidian.app'] },
-    { name: 'Spotify', paths: [path.join(process.env.APPDATA || '', 'Spotify', 'Spotify.exe'), '/Applications/Spotify.app'] },
-  ];
-  const found = [];
-  for (const k of known) {
-    const p = k.paths.find((x) => x && fs.existsSync(x));
-    if (p) found.push({ name: k.name, path: p, icon: await iconFor(p) });
-  }
-  return found;
-});
-
-ipcMain.handle('shortcut:icon', async (_e, p) => iconFor(p));
 
 /* ---------- PDFs ---------- */
 const crypto = require('crypto');
@@ -2068,14 +2011,4 @@ function normalizeUrl(u) {
   if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = 'https://' + u;
   return u;
 }
-function prettyName(p) {
-  const base = path.basename(p).replace(/\.(exe|lnk|app|bat|cmd|url)$/i, '');
-  return base.charAt(0).toUpperCase() + base.slice(1);
-}
-async function iconFor(p) {
-  try {
-    const img = await app.getFileIcon(p, { size: 'large' });
-    if (img && !img.isEmpty()) return img.toDataURL();
-  } catch {}
-  return null;
-}
+

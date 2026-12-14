@@ -18,6 +18,7 @@ import {
 import { Toggle } from '../components/ui';
 import { ask } from '../lib/confirm';
 import Shortcuts from './Shortcuts';
+import { getBindingLabel } from '../lib/keybindings';
 import { useUpdate, updateText } from '../lib/update';
 
 function Stepper({ value, onChange, min, max, step = 1, fmt }: { value: number; onChange: (v: number) => void; min: number; max: number; step?: number; fmt?: (v: number) => string }) {
@@ -40,6 +41,13 @@ export default function SettingsView() {
   const theme = s.theme || 'dark';
   const fcIsPaper = (fc.cardStyle ?? 'paper') === 'paper';
   const fcVars = flashcardColorVars(fc, fcIsPaper ? 'light' : theme) as CSSProperties;
+  const boldKb = getBindingLabel('fc-ed:bold', s.keybindings);
+  const italicKb = getBindingLabel('fc-ed:italic', s.keybindings);
+  const underlineKb = getBindingLabel('fc-ed:underline', s.keybindings);
+  const formatKbSummary = [boldKb, italicKb, underlineKb].filter(Boolean);
+  const formatKbText = formatKbSummary.length
+    ? `ao usar ${formatKbSummary.length > 1 ? `${formatKbSummary.slice(0, -1).join(', ')} e ${formatKbSummary[formatKbSummary.length - 1]}` : formatKbSummary[0]}`
+    : 'ao formatar texto';
 
   const exportBackup = async () => {
     const currentData = useStore.getState().data;
@@ -63,7 +71,7 @@ export default function SettingsView() {
 
   const subtitle =
     tab === 'atalhos'
-      ? 'Atalhos de programas, sites e pastas.'
+      ? 'Atalhos de teclado do app e ações rápidas configuráveis.'
       : tab === 'flashcards'
         ? 'Revisão espaçada FSRS-5, estilo dos cartões e cores por formatação.'
         : 'Preferências salvas neste computador.';
@@ -100,22 +108,22 @@ export default function SettingsView() {
           <div className="set-row">
             <div>
               <div className="t">Cores automáticas por formatação</div>
-              <div className="d">Aplica cores automaticamente ao usar Ctrl+B, Ctrl+I e Ctrl+U nos cards.</div>
+              <div className="d">Aplica cores automaticamente {formatKbText} nos cards.</div>
             </div>
             <div className="c"><Toggle label="Cores por formatação" on={fc.semanticColors} onChange={(v) => setFc({ semanticColors: v })} /></div>
           </div>
           {fc.semanticColors && (
             <>
               <div className="set-row">
-                <div><div className="t">Negrito (Ctrl+B)</div><div className="d">Padrão: verde</div></div>
+                <div><div className="t">Negrito{boldKb ? ` (${boldKb})` : ''}</div><div className="d">Padrão: verde</div></div>
                 <div className="c"><FormatColorPicker value={fc.boldColor} theme={fcIsPaper ? 'light' : theme} onChange={(v) => setFc({ boldColor: v })} /></div>
               </div>
               <div className="set-row">
-                <div><div className="t">Itálico (Ctrl+I)</div><div className="d">Padrão: azul</div></div>
+                <div><div className="t">Itálico{italicKb ? ` (${italicKb})` : ''}</div><div className="d">Padrão: azul</div></div>
                 <div className="c"><FormatColorPicker value={fc.italicColor} theme={fcIsPaper ? 'light' : theme} onChange={(v) => setFc({ italicColor: v })} /></div>
               </div>
               <div className="set-row">
-                <div><div className="t">Sublinhado (Ctrl+U)</div><div className="d">Padrão: vermelho</div></div>
+                <div><div className="t">Sublinhado{underlineKb ? ` (${underlineKb})` : ''}</div><div className="d">Padrão: vermelho</div></div>
                 <div className="c"><FormatColorPicker value={fc.underlineColor} theme={fcIsPaper ? 'light' : theme} onChange={(v) => setFc({ underlineColor: v })} /></div>
               </div>
               <div className={`fc-settings-preview${fcIsPaper ? ' paper' : ''}`} style={fcVars}>
@@ -204,12 +212,12 @@ export default function SettingsView() {
         <section className="set-group">
           <h2 className="sec">Dados</h2>
           <p>Tudo fica salvo neste computador. O backup exporta um arquivo .zip com seus dados, preferências locais (abas, rascunhos, zoom) e imagens dos resumos.</p>
-          <div className="set-row"><div><div className="t">Backup</div><div className="d">Matérias, arquivos, flashcards, questões, resumos (com imagens), redações, tarefas, atalhos, preferências e histórico de estudo.</div></div><div className="c"><button className="btn" onClick={exportBackup}><Download />Exportar</button><button className="btn" onClick={importBackup}><Upload />Importar</button></div></div>
+          <div className="set-row"><div><div className="t">Backup</div><div className="d">Matérias, arquivos, flashcards, questões, resumos (com imagens), redações, tarefas, atalhos de teclado, preferências e histórico de estudo.</div></div><div className="c"><button className="btn" onClick={exportBackup}><Download />Exportar</button><button className="btn" onClick={importBackup}><Upload />Importar</button></div></div>
           {bridge.native && <div className="set-row"><div><div className="t">Pasta dos dados</div></div><div className="c"><button className="btn" onClick={() => bridge.openDataFolder()}><FolderOpen />Abrir pasta</button></div></div>}
           <div className="set-row"><div><div className="t">Dados de exemplo</div><div className="d">Substitui tudo por um edital fictício para explorar.</div></div><div className="c"><button className="btn" onClick={async () => { if (await ask('Carregar dados de exemplo?', { text: 'Suas matérias, arquivos, flashcards, questões, resumos, redações, tarefas e histórico serão substituídos. Exporte um backup antes se quiser guardar.', action: 'Carregar exemplo' })) loadDemo(); }}>Carregar exemplo</button></div></div>
-          <div className="set-row"><div><div className="t">Apagar tudo</div><div className="d">Remove matérias, arquivos, flashcards, questões, resumos, redações, tarefas, atalhos, abas, preferências e histórico.</div></div><div className="c"><button className="btn danger" onClick={async () => { if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, flashcards, questões, resumos, redações, tarefas, atalhos, abas e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) { const cur = useStore.getState().data; for (const pdf of cur.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); } for (const sum of cur.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); } for (const tr of cur.trash || []) { if (tr.kind === 'pdf' && tr.doc.path) bridge.pdfNotesSet(tr.doc.path, []).catch(() => {}); if (tr.kind === 'summary') bridge.summaryDeleteAssets(tr.summary.id).catch(() => {}); } clearAllLocalPrefs(); useWeb.getState().reset(); useNews.getState().reset(); replaceData({ version: 1, subjects: [], tasks: [], shortcuts: [], sessions: [], stations: [], hiddenStations: [], lastAudio: undefined, pdfs: [], openPdfIds: [], editalPdfId: undefined, playlists: [], essays: [], essayThemes: [], questions: [], summaries: [], flashcards: [], flashcardLogs: [], videos: [], lastStudied: undefined, trash: [], settings: s, seeded: true, welcomed: true }); notify('Todos os dados foram apagados.'); } }}>Apagar dados</button></div></div>
+          <div className="set-row"><div><div className="t">Apagar tudo</div><div className="d">Remove matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas, preferências e histórico.</div></div><div className="c"><button className="btn danger" onClick={async () => { if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) { const cur = useStore.getState().data; for (const pdf of cur.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); } for (const sum of cur.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); } for (const tr of cur.trash || []) { if (tr.kind === 'pdf' && tr.doc.path) bridge.pdfNotesSet(tr.doc.path, []).catch(() => {}); if (tr.kind === 'summary') bridge.summaryDeleteAssets(tr.summary.id).catch(() => {}); } clearAllLocalPrefs(); useWeb.getState().reset(); useNews.getState().reset(); replaceData({ version: 1, subjects: [], tasks: [], sessions: [], stations: [], hiddenStations: [], lastAudio: undefined, pdfs: [], openPdfIds: [], editalPdfId: undefined, playlists: [], essays: [], essayThemes: [], questions: [], summaries: [], flashcards: [], flashcardLogs: [], videos: [], lastStudied: undefined, trash: [], settings: s, seeded: true, welcomed: true }); notify('Todos os dados foram apagados.'); } }}>Apagar dados</button></div></div>
         </section>
-        <p className="faint" style={{ fontSize: 12 }}>Rádios: Venice Classic, France Musique, FIP Jazz, YourClassical, FluxFM, REYFM, Hunter.FM, MGT Gospel, Teomidia e Radio Swiss. Atalhos: Ctrl+K busca global, Ctrl+\ abre ou recolhe a barra lateral esquerda, Ctrl+1 a Ctrl+7 trocam de seção e Ctrl+vírgula abre os Ajustes. No navegador: Ctrl+T, Ctrl+W, Ctrl+Shift+T, Ctrl+Tab, Ctrl+L.</p>
+        <p className="faint" style={{ fontSize: 12 }}>Rádios: Venice Classic, France Musique, FIP Jazz, YourClassical, FluxFM, REYFM, Hunter.FM, MGT Gospel, Teomidia e Radio Swiss. Personalize ou adicione atalhos de teclado na aba Atalhos.</p>
       </div>
       )}
     </div>

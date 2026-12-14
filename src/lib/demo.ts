@@ -23,7 +23,6 @@ export const emptyData = (): Data => ({
   version: 1,
   subjects: [],
   tasks: [],
-  shortcuts: [],
   sessions: [],
   stations: [],
   hiddenStations: [],
@@ -317,15 +316,6 @@ export function demoData(): Data {
     flashcards: demoFlashcards,
     flashcardLogs: [],
     seeded: true,
-    shortcuts: [
-      { id: uid(), name: 'Anki', kind: 'app', target: 'C:\\Users\\Você\\AppData\\Local\\Programs\\Anki\\anki.exe', icon: null, pinned: true },
-      { id: uid(), name: 'QConcursos', kind: 'site', target: 'https://www.qconcursos.com', icon: null, pinned: true },
-      { id: uid(), name: 'TEC Concursos', kind: 'site', target: 'https://www.tecconcursos.com.br', icon: null, pinned: true },
-      { id: uid(), name: 'Planalto', kind: 'site', target: 'https://www.planalto.gov.br', icon: null, pinned: true },
-      { id: uid(), name: 'YouTube', kind: 'site', target: 'https://www.youtube.com', icon: null },
-      { id: uid(), name: 'Google Drive', kind: 'site', target: 'https://drive.google.com', icon: null },
-      { id: uid(), name: 'Material PDF', kind: 'file', target: 'C:\\Users\\Você\\Documents\\Concurso', icon: null },
-    ],
     settings: { ...defaultSettings, flashcards: { ...DEFAULT_FLASHCARD_SETTINGS }, name: '', exam: 'Analista Judiciário', examDate: addDays(t, 87) },
   };
 }

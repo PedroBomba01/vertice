@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Shortcut, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, VideoLesson, View } from './types';
+import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, VideoLesson, View } from './types';
+import { KEYBINDING_DEF_MAP, normalizeBinding, sanitizeKeybindingsMap } from './keybindings';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { fmtMinutes, newTopic, nextInk, uid } from './util';
@@ -109,6 +110,8 @@ interface State {
   replaceData(d: Data): void;
 
   // sessões de estudo (registro manual e edição)
+  manualSessionOpen: boolean;
+  setManualSessionOpen(open: boolean): void;
   addManualSession(input: { date: string; minutes: number; subjectId?: string }): string;
   updateSession(id: string, patch: { date?: string; minutes?: number; subjectId?: string | null }): void;
   removeSession(id: string): void;
@@ -138,13 +141,6 @@ interface State {
   updateTask(id: string, patch: Partial<Task>): void;
   removeTask(id: string): void;
   clearDone(): void;
-
-  // atalhos
-  addShortcut(s: Omit<Shortcut, 'id'>): void;
-  updateShortcut(id: string, patch: Partial<Shortcut>): void;
-  removeShortcut(id: string): void;
-  moveShortcut(from: number, to: number): void;
-  openShortcut(s: Shortcut, forceExternal?: boolean): Promise<void>;
 
   // pdfs
   pdfOpen: string | null;
@@ -231,6 +227,9 @@ interface State {
 
   // ajustes
   updateSettings(p: Partial<Settings>): void;
+  updateKeybinding(id: string, combo: string | null): void;
+  resetKeybinding(id: string): void;
+  resetAllKeybindings(): void;
 
   // cronômetro automático
   start(): void;
@@ -322,33 +321,35 @@ function persistNow(data: Data) {
 
 function mergeWithEmpty(d: Partial<Data>): Data {
   const base = emptyData();
+  const { shortcuts: _legacyShortcuts, ...rest } = d as Partial<Data> & { shortcuts?: unknown };
+  const mergedSettings = {
+    ...defaultSettings,
+    ...(rest.settings && typeof rest.settings === 'object' ? rest.settings : {}),
+    flashcards: resolveFlashcardSettings(rest.settings?.flashcards),
+    keybindings: sanitizeKeybindingsMap(rest.settings?.keybindings),
+  };
   return {
     ...base,
-    ...d,
-    subjects: Array.isArray(d.subjects) ? d.subjects : base.subjects,
-    tasks: Array.isArray(d.tasks) ? d.tasks : base.tasks,
-    shortcuts: Array.isArray(d.shortcuts) ? d.shortcuts : base.shortcuts,
-    sessions: Array.isArray(d.sessions) ? d.sessions : base.sessions,
-    stations: Array.isArray(d.stations) ? d.stations : base.stations,
-    hiddenStations: Array.isArray(d.hiddenStations) ? d.hiddenStations : base.hiddenStations,
-    pdfs: Array.isArray(d.pdfs) ? d.pdfs : base.pdfs,
-    openPdfIds: Array.isArray(d.openPdfIds) ? d.openPdfIds : base.openPdfIds,
-    videos: Array.isArray(d.videos) ? d.videos : base.videos,
-    lastStudied: d.lastStudied && typeof d.lastStudied === 'object' ? d.lastStudied : undefined,
-    playlists: Array.isArray(d.playlists) ? d.playlists : base.playlists,
-    lastAudio: d.lastAudio && typeof d.lastAudio === 'object' ? d.lastAudio : undefined,
-    essays: Array.isArray(d.essays) ? d.essays : base.essays,
-    essayThemes: Array.isArray(d.essayThemes) ? d.essayThemes : base.essayThemes,
-    questions: Array.isArray(d.questions) ? d.questions : base.questions,
-    summaries: Array.isArray(d.summaries) ? d.summaries : base.summaries,
-    flashcards: Array.isArray(d.flashcards) ? d.flashcards : base.flashcards,
-    flashcardLogs: Array.isArray(d.flashcardLogs) ? d.flashcardLogs : base.flashcardLogs,
-    trash: Array.isArray(d.trash) ? d.trash : base.trash,
-    settings: {
-      ...defaultSettings,
-      ...(d.settings && typeof d.settings === 'object' ? d.settings : {}),
-      flashcards: resolveFlashcardSettings(d.settings?.flashcards),
-    },
+    ...rest,
+    subjects: Array.isArray(rest.subjects) ? rest.subjects : base.subjects,
+    tasks: Array.isArray(rest.tasks) ? rest.tasks : base.tasks,
+    sessions: Array.isArray(rest.sessions) ? rest.sessions : base.sessions,
+    stations: Array.isArray(rest.stations) ? rest.stations : base.stations,
+    hiddenStations: Array.isArray(rest.hiddenStations) ? rest.hiddenStations : base.hiddenStations,
+    pdfs: Array.isArray(rest.pdfs) ? rest.pdfs : base.pdfs,
+    openPdfIds: Array.isArray(rest.openPdfIds) ? rest.openPdfIds : base.openPdfIds,
+    videos: Array.isArray(rest.videos) ? rest.videos : base.videos,
+    lastStudied: rest.lastStudied && typeof rest.lastStudied === 'object' ? rest.lastStudied : undefined,
+    playlists: Array.isArray(rest.playlists) ? rest.playlists : base.playlists,
+    lastAudio: rest.lastAudio && typeof rest.lastAudio === 'object' ? rest.lastAudio : undefined,
+    essays: Array.isArray(rest.essays) ? rest.essays : base.essays,
+    essayThemes: Array.isArray(rest.essayThemes) ? rest.essayThemes : base.essayThemes,
+    questions: Array.isArray(rest.questions) ? rest.questions : base.questions,
+    summaries: Array.isArray(rest.summaries) ? rest.summaries : base.summaries,
+    flashcards: Array.isArray(rest.flashcards) ? rest.flashcards : base.flashcards,
+    flashcardLogs: Array.isArray(rest.flashcardLogs) ? rest.flashcardLogs : base.flashcardLogs,
+    trash: Array.isArray(rest.trash) ? rest.trash : base.trash,
+    settings: mergedSettings,
   };
 }
 // Ao fechar: preserva o estado atual do cronômetro (sem zerar), garante o tempo já contado no histórico e grava de forma síncrona
@@ -436,14 +437,16 @@ export const useStore = create<State>((set, get) => {
       if (data) {
         const hadSummariesField = Array.isArray(data.summaries);
         const prefs = readSoundPrefs();
+        const { shortcuts: _legacyShortcuts, ...restData } = data as Data & { shortcuts?: unknown };
         data = {
           ...emptyData(),
-          ...data,
-          lastAudio: data.lastAudio ?? prefs.lastAudio,
+          ...restData,
+          lastAudio: restData.lastAudio ?? prefs.lastAudio,
           settings: {
             ...defaultSettings,
-            ...(data.settings || {}),
-            flashcards: resolveFlashcardSettings(data.settings?.flashcards),
+            ...(restData.settings || {}),
+            flashcards: resolveFlashcardSettings(restData.settings?.flashcards),
+            keybindings: sanitizeKeybindingsMap(restData.settings?.keybindings),
           },
         };
         let seededDemoSummaries = false;
@@ -465,24 +468,6 @@ export const useStore = create<State>((set, get) => {
           data: { ...empty, lastAudio: prefs.lastAudio },
           timer: freshTimer(),
         });
-      }
-
-      // Encontra programas instalados (Anki etc.) e oferece como atalho
-      if (bridge.native) {
-        const found = await bridge.detectApps();
-        const d = get().data;
-        if (!d.seeded && found.length) {
-          const shortcuts = [...d.shortcuts];
-          for (const f of found) {
-            if (!shortcuts.some((s) => s.target.toLowerCase() === f.path.toLowerCase()))
-              shortcuts.push({ id: uid(), name: f.name, kind: 'app', target: f.path, icon: f.icon, pinned: true });
-          }
-          mut((x) => ({ ...x, shortcuts, seeded: true }));
-        } else if (d.shortcuts.some((s) => s.kind === 'app' && !s.icon)) {
-          // atualiza ícones de programas
-          const shortcuts = await Promise.all(d.shortcuts.map(async (s) => s.kind !== 'site' && !s.icon && bridge.iconFor ? { ...s, icon: await bridge.iconFor(s.target) } : s));
-          mut((x) => ({ ...x, shortcuts }));
-        }
       }
     },
 
@@ -938,38 +923,8 @@ export const useStore = create<State>((set, get) => {
     removeTask(id) { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => t.id !== id) })); },
     clearDone() { mut((d) => ({ ...d, tasks: d.tasks.filter((t) => !t.done) })); },
 
-    /* atalhos */
-    addShortcut(s) {
-      const data = { ...get().data, shortcuts: [...get().data.shortcuts, { id: uid(), ...s }] };
-      set({ data });
-      persistNow(data);
-    },
-    updateShortcut(id, patch) {
-      const data = { ...get().data, shortcuts: get().data.shortcuts.map((s) => (s.id === id ? { ...s, ...patch } : s)) };
-      set({ data });
-      persistNow(data);
-    },
-    removeShortcut(id) { mut((d) => ({ ...d, shortcuts: d.shortcuts.filter((s) => s.id !== id) })); },
-    moveShortcut(from, to) {
-      mut((d) => { const arr = [...d.shortcuts]; const [it] = arr.splice(from, 1); arr.splice(to, 0, it); return { ...d, shortcuts: arr }; });
-    },
-    async openShortcut(s, forceExternal) {
-      if (s.kind === 'site' && !s.external && !forceExternal) {
-        const w = useWeb.getState();
-        const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
-        const existing = w.tabs.find((t) => host(t.current) === host(normalizeUrl(s.target)));
-        if (existing) w.activate(existing.id);
-        else w.open(s.target, { title: s.name, favicon: s.icon || undefined });
-        set({ view: 'web' });
-        return;
-      }
-      if (s.kind === 'file' && /\.pdf$/i.test(s.target) && !s.external && !forceExternal) {
-        get().openPdfPath(s.target, s.name);
-        return;
-      }
-      const r = await bridge.open(s.kind, s.target);
-      if (!r.ok) get().notify(r.error || `Não foi possível abrir ${s.name}. Confira o caminho em Editar.`);
-    },
+    manualSessionOpen: false,
+    setManualSessionOpen(manualSessionOpen) { set({ manualSessionOpen }); },
 
     pdfOpen: null,
     pdfSplit: null,
@@ -1994,6 +1949,45 @@ export const useStore = create<State>((set, get) => {
       }
 
       applyStateUpdate();
+    },
+
+    updateKeybinding(id, combo) {
+      const def = KEYBINDING_DEF_MAP.get(id);
+      if (!def) return;
+      const normalized = combo ? normalizeBinding(combo) : null;
+      const defaultNorm = def.defaultKeys ? normalizeBinding(def.defaultKeys) : null;
+      mut((d) => {
+        const prev = { ...(d.settings.keybindings || {}) };
+        if (normalized === null) {
+          if (defaultNorm === null) delete prev[id];
+          else prev[id] = null;
+        } else if (normalized === defaultNorm) {
+          delete prev[id];
+        } else {
+          prev[id] = normalized;
+        }
+        const nextMap = Object.keys(prev).length > 0 ? prev : undefined;
+        return { ...d, settings: { ...d.settings, keybindings: nextMap } };
+      });
+    },
+
+    resetKeybinding(id) {
+      mut((d) => {
+        if (!d.settings.keybindings || !Object.prototype.hasOwnProperty.call(d.settings.keybindings, id)) return d;
+        const prev = { ...d.settings.keybindings };
+        delete prev[id];
+        const nextMap = Object.keys(prev).length > 0 ? prev : undefined;
+        return { ...d, settings: { ...d.settings, keybindings: nextMap } };
+      });
+    },
+
+    resetAllKeybindings() {
+      mut((d) => {
+        if (!d.settings.keybindings) return d;
+        const nextSettings = { ...d.settings };
+        delete nextSettings.keybindings;
+        return { ...d, settings: nextSettings };
+      });
     },
 
     /* cronômetro automático */
