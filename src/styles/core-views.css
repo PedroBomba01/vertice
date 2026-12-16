@@ -488,8 +488,25 @@
 .browser.hidden { opacity: 0; transform: translateY(6px); visibility: hidden; pointer-events: none; z-index: -1; }
 .web .browser { grid-template-rows: 40px 48px minmax(0, 1fr); }
 
-.web-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 0 150px 0 10px; -webkit-app-region: drag; position: relative; z-index: 7; overflow: hidden; border-bottom: 1px solid var(--line); transition: padding-left 0.28s cubic-bezier(0.16, 1, 0.3, 1); }
-:root.side-collapsed .web-tabs { padding-left: 42px; }
+.web-tabs { display: flex; align-items: flex-end; gap: 2px; padding: 0 150px 0 10px; margin-left: 0; -webkit-app-region: drag; app-region: drag; position: relative; z-index: 7; overflow: hidden; border-bottom: 1px solid var(--line); transition: margin-left 0.28s cubic-bezier(0.16, 1, 0.3, 1), padding-left 0.28s cubic-bezier(0.16, 1, 0.3, 1); }
+:root.side-collapsed .web-tabs { margin-left: 44px; padding-left: 0; }
+.browser.hidden .web-tabs { -webkit-app-region: no-drag; app-region: no-drag; }
+:root.side-collapsed .browser::before,
+:root.side-collapsed .pdf-shell.with-tabs::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: var(--titlebar);
+  border-bottom: 1px solid var(--line);
+  pointer-events: none;
+  z-index: 6;
+}
+:root.side-collapsed .web .browser::before,
+:root.side-collapsed .web .pdf-shell.with-tabs::before {
+  height: 40px;
+}
 .web-tab { -webkit-app-region: no-drag; display: flex; align-items: center; gap: 8px; height: 31px; min-width: 0; flex: 0 1 210px; padding: 0 6px 0 12px; border-radius: 8px 8px 0 0; color: var(--text-2); font-size: 12.5px; cursor: default; position: relative; overflow: hidden; transition: flex-basis 0.2s var(--ease), max-width 0.2s var(--ease), padding 0.2s var(--ease), opacity 0.18s var(--ease), transform 0.2s var(--ease), background-color 0.2s var(--ease), color 0.2s var(--ease), box-shadow 0.2s var(--ease); }
 .web-tab:not(.pdf-lib-tab) { animation: tabEnter 0.22s var(--ease) both; }
 .web-tab.closing { flex: 0 0 0px !important; max-width: 0 !important; min-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; opacity: 0 !important; transform: translateY(4px) scale(0.94); pointer-events: none; }

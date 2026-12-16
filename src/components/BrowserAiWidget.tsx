@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { Check, Copy, ExternalLink, GripHorizontal, Layers, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, GripHorizontal, ImagePlus, Layers, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
 import { bridge, type AiExplainTurn } from '../lib/bridge';
 import { useAiWidget } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { markdownToFlashcardHtml } from '../lib/fsrs';
 import { useDelayedUnmount } from '../lib/motion';
+import { compressImageBlobToDataUrl } from '../lib/snip';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { hostOf } from '../lib/util';
@@ -15,7 +16,29 @@ interface AiTurn {
   id: number;
   role: 'user' | 'model';
   text: string;
+  images?: string[];
   isInitial?: boolean;
+}
+
+const MAX_AI_IMAGES = 4;
+
+function extractImageBlobs(dt: DataTransfer | null): Blob[] {
+  if (!dt) return [];
+  const blobs: Blob[] = [];
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile();
+        if (f) blobs.push(f);
+      }
+    }
+  }
+  if (blobs.length === 0 && dt.files && dt.files.length > 0) {
+    for (const f of Array.from(dt.files)) {
+      if (f.type.startsWith('image/')) blobs.push(f);
+    }
+  }
+  return blobs;
 }
 
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -115,6 +138,8 @@ export default function BrowserAiWidget() {
   const [error, setError] = useState<string | null>(null);
   const [webFallbackUrl, setWebFallbackUrl] = useState<string | null>(null);
   const [followUp, setFollowUp] = useState('');
+  const [pendingImages, setPendingImages] = useState<string[]>([]);
+  const [dragOver, setDragOver] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [boundsAnim, setBoundsAnim] = useState(false);
@@ -125,6 +150,7 @@ export default function BrowserAiWidget() {
   const widgetRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const boundsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reqSeqRef = useRef(0);
@@ -180,8 +206,51 @@ export default function BrowserAiWidget() {
     };
   }, [interaction]);
 
+  const attachImageBlobs = useCallback(async (blobs: Blob[]) => {
+    if (!blobs.length) return;
+    const encoded: string[] = [];
+    for (const blob of blobs.slice(0, MAX_AI_IMAGES)) {
+      const dataUrl = await compressImageBlobToDataUrl(blob, 1400);
+      if (dataUrl) encoded.push(dataUrl);
+    }
+    if (!encoded.length) {
+      useStore.getState().notify('Não foi possível ler a imagem da área de transferência.');
+      return;
+    }
+    let truncated = false;
+    setPendingImages((prev) => {
+      const room = Math.max(0, MAX_AI_IMAGES - prev.length);
+      if (room === 0 || encoded.length > room) truncated = true;
+      if (room === 0) return prev;
+      return [...prev, ...encoded.slice(0, room)];
+    });
+    if (truncated) {
+      useStore.getState().notify(`Máximo de ${MAX_AI_IMAGES} imagens por mensagem.`);
+    }
+    setTimeout(() => inputRef.current?.focus(), 20);
+  }, []);
+
+  // Permite colar imagens com Ctrl+V mesmo sem o cursor dentro do campo de texto do widget
+  useEffect(() => {
+    if (!activeRequest || closing) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      // Eventos disparados dentro do próprio widget são tratados no onPaste do React
+      if (target && widgetRef.current?.contains(target)) return;
+      // Não interfere ao colar em outros campos ou editores abertos (ex.: editor de flashcards ou resumos)
+      if (target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""], .fc-modal, .modal, .sum-editor')) return;
+      const blobs = extractImageBlobs(e.clipboardData);
+      if (!blobs.length) return;
+      e.preventDefault();
+      void attachImageBlobs(blobs);
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [activeRequest, closing, attachImageBlobs]);
+
   const runQuery = useCallback(
-    async (opts: { excerptText: string; question?: string; history: AiExplainTurn[]; isInitial?: boolean }) => {
+    async (opts: { excerptText: string; question?: string; images?: string[]; history: AiExplainTurn[]; isInitial?: boolean }) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -195,6 +264,7 @@ export default function BrowserAiWidget() {
         {
           excerpt: opts.excerptText,
           question: opts.question,
+          images: opts.images?.length ? opts.images : undefined,
           pageTitle: pageTitle || undefined,
           pageUrl: pageUrl || undefined,
           history: opts.history.length ? opts.history : undefined,
@@ -210,6 +280,8 @@ export default function BrowserAiWidget() {
           ...prev,
           { id: turnSeqRef.current++, role: 'model', text: res.text, isInitial: opts.isInitial },
         ]);
+      } else if (res.noKey && opts.images?.length) {
+        setError('Para enviar imagens para a IA, configure a chave da API Gemini (GEMINI_API_KEY).');
       } else if (res.noKey && bridge.native && (opts.excerptText || opts.question)) {
         // No Electron sem chave de API no ambiente, abre o Modo IA do Google (Gemini) dentro do próprio widget
         setWebFallbackUrl(googleAiModeUrl(opts.excerptText || opts.question || '', opts.excerptText ? opts.question : undefined));
@@ -232,6 +304,8 @@ export default function BrowserAiWidget() {
     setError(null);
     setWebFallbackUrl(null);
     setFollowUp('');
+    setPendingImages([]);
+    setDragOver(false);
     setExcerptOpen(false);
     if (request.text.trim()) {
       runQuery({ excerptText: request.text.trim(), history: [], isInitial: true });
@@ -252,13 +326,49 @@ export default function BrowserAiWidget() {
 
   if (!activeRequest) return null;
 
-  const sendQuestion = (rawQ: string) => {
+  const sendQuestion = (rawQ: string, imgsOverride?: string[]) => {
     const q = rawQ.trim();
-    if (!q || loading || closing) return;
+    const imgs = imgsOverride ?? pendingImages;
+    if ((!q && imgs.length === 0) || loading || closing) return;
     setFollowUp('');
-    const history: AiExplainTurn[] = turns.map((t) => ({ role: t.role, text: t.text }));
-    setTurns((prev) => [...prev, { id: turnSeqRef.current++, role: 'user', text: q }]);
-    runQuery({ excerptText: excerpt, question: q, history });
+    if (!imgsOverride) setPendingImages([]);
+    const history: AiExplainTurn[] = turns.map((t) => ({
+      role: t.role,
+      text: t.text,
+      images: t.images?.length ? t.images : undefined,
+    }));
+    setTurns((prev) => [
+      ...prev,
+      { id: turnSeqRef.current++, role: 'user', text: q, images: imgs.length ? imgs : undefined },
+    ]);
+    runQuery({ excerptText: excerpt, question: q || undefined, images: imgs.length ? imgs : undefined, history });
+  };
+
+  const handleWidgetPaste = (e: React.ClipboardEvent) => {
+    const blobs = extractImageBlobs(e.clipboardData);
+    if (!blobs.length) return;
+    e.preventDefault();
+    void attachImageBlobs(blobs);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+    e.preventDefault();
+    if (!dragOver) setDragOver(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!widgetRef.current?.contains(e.relatedTarget as Node | null)) {
+      setDragOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    setDragOver(false);
+    const blobs = extractImageBlobs(e.dataTransfer);
+    if (!blobs.length) return;
+    e.preventDefault();
+    void attachImageBlobs(blobs);
   };
 
   const retryLast = () => {
@@ -269,8 +379,17 @@ export default function BrowserAiWidget() {
     }
     const last = turns[turns.length - 1];
     if (last.role === 'user') {
-      const history = turns.slice(0, -1).map((t) => ({ role: t.role, text: t.text }));
-      runQuery({ excerptText: excerpt, question: last.text, history });
+      const history: AiExplainTurn[] = turns.slice(0, -1).map((t) => ({
+        role: t.role,
+        text: t.text,
+        images: t.images?.length ? t.images : undefined,
+      }));
+      runQuery({
+        excerptText: excerpt,
+        question: last.text || undefined,
+        images: last.images?.length ? last.images : undefined,
+        history,
+      });
     } else if (excerpt) {
       setTurns([]);
       runQuery({ excerptText: excerpt, history: [], isInitial: true });
@@ -431,11 +550,16 @@ export default function BrowserAiWidget() {
       )}
       <aside
         ref={widgetRef}
-        className={`web-ai-widget${interacting ? ' dragging' : ''}${boundsAnim && !interacting ? ' bounds-anim' : ''}${closing ? ' closing' : ''}`}
+        tabIndex={-1}
+        className={`web-ai-widget${interacting ? ' dragging' : ''}${boundsAnim && !interacting ? ' bounds-anim' : ''}${dragOver ? ' drag-over' : ''}${closing ? ' closing' : ''}`}
         style={rect ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, right: 'auto' } : undefined}
         role="dialog"
         aria-label="Explicação da IA (Gemini)"
         onMouseDown={(e) => e.stopPropagation()}
+        onPaste={handleWidgetPaste}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } }}
       >
         <div className="ai-resizer n" onMouseDown={(e) => startResize('n', e)} />
@@ -516,14 +640,23 @@ export default function BrowserAiWidget() {
             <div className="web-ai-body" ref={scrollRef}>
               {!excerpt && turns.length === 0 && !loading && !error && (
                 <div className="web-ai-empty">
-                  <p>Selecione qualquer trecho no navegador, em um PDF, em um resumo ou em um flashcard, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida abaixo.</p>
+                  <p>Selecione qualquer trecho no app, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida e cole imagens com <b>Ctrl+V</b> abaixo.</p>
                 </div>
               )}
 
               {turns.map((turn) => (
                 <div key={turn.id} className={`web-ai-turn ${turn.role}`}>
                   {turn.role === 'user' ? (
-                    <div className="web-ai-user-msg">{turn.text}</div>
+                    <div className="web-ai-user-msg">
+                      {turn.images && turn.images.length > 0 && (
+                        <div className="web-ai-user-imgs">
+                          {turn.images.map((src, idx) => (
+                            <img key={idx} src={src} alt={`Imagem anexada ${idx + 1}`} className="web-ai-user-img" />
+                          ))}
+                        </div>
+                      )}
+                      {turn.text && <div>{turn.text}</div>}
+                    </div>
                   ) : (
                     <div className="web-ai-model-msg">
                       <div
@@ -600,7 +733,7 @@ export default function BrowserAiWidget() {
                     <button
                       key={item.label}
                       className="web-ai-chip"
-                      onClick={() => sendQuestion(item.prompt)}
+                      onClick={() => sendQuestion(item.prompt, [])}
                     >
                       {item.label}
                     </button>
@@ -608,6 +741,25 @@ export default function BrowserAiWidget() {
                 </div>
               )}
             </div>
+
+            {pendingImages.length > 0 && (
+              <div className="web-ai-attach-strip" aria-label="Imagens anexadas">
+                {pendingImages.map((src, idx) => (
+                  <div key={idx} className="web-ai-attach-thumb">
+                    <img src={src} alt={`Prévia ${idx + 1}`} />
+                    <button
+                      type="button"
+                      className="web-ai-attach-rm"
+                      onClick={() => setPendingImages((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label="Remover imagem"
+                      title="Remover imagem"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <form
               className="web-ai-foot"
@@ -617,18 +769,46 @@ export default function BrowserAiWidget() {
               }}
             >
               <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []).filter((f) => f.type.startsWith('image/'));
+                  e.target.value = '';
+                  if (files.length) void attachImageBlobs(files);
+                }}
+              />
+              <button
+                type="button"
+                className="web-ai-attach-btn"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={pendingImages.length >= MAX_AI_IMAGES}
+                aria-label="Anexar imagem"
+                title="Anexar imagem (ou cole com Ctrl+V)"
+              >
+                <ImagePlus size={15} />
+              </button>
+              <input
                 ref={inputRef}
                 className="web-ai-input"
                 value={followUp}
                 onChange={(e) => setFollowUp(e.target.value)}
-                placeholder={excerpt ? 'Perguntar mais sobre esse trecho…' : 'Digite um trecho ou dúvida para o Gemini…'}
-                disabled={loading}
+                onPaste={handleWidgetPaste}
+                placeholder={
+                  pendingImages.length > 0
+                    ? 'Opcional: escreva sua pergunta sobre a imagem…'
+                    : excerpt
+                      ? 'Perguntar mais ou colar imagem (Ctrl+V)…'
+                      : 'Digite sua dúvida ou cole uma imagem (Ctrl+V)…'
+                }
                 aria-label="Perguntar ao Gemini"
               />
               <button
                 type="submit"
                 className="web-ai-send"
-                disabled={loading || !followUp.trim()}
+                disabled={loading || (!followUp.trim() && pendingImages.length === 0)}
                 aria-label="Enviar pergunta"
                 title="Enviar"
               >

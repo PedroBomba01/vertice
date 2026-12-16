@@ -319,7 +319,9 @@ export default function Browser({ visible }: { visible: boolean }) {
     };
     window.addEventListener('keydown', onKey);
     const offAskAi = bridge.onWebAskAi((payload) => {
-      useStore.getState().go('web');
+      if (payload?.fromWebview !== false) {
+        useStore.getState().go('web');
+      }
       openAiWidget({
         text: payload?.text?.trim() || '',
         url: payload?.url,

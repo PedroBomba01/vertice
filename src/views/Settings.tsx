@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { Download, FolderOpen, RotateCcw, Upload } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
@@ -38,6 +38,26 @@ export default function SettingsView() {
   const set = (p: Partial<Settings>) => updateSettings(p);
   const fc = resolveFlashcardSettings(s.flashcards);
   const setFc = (p: Partial<FlashcardSettings>) => updateFlashcardSettings(p);
+  const [learnStepsDraft, setLearnStepsDraft] = useState(fc.learningSteps);
+  const [relearnStepsDraft, setRelearnStepsDraft] = useState(fc.relearningSteps);
+  useEffect(() => { setLearnStepsDraft(fc.learningSteps); }, [fc.learningSteps]);
+  useEffect(() => { setRelearnStepsDraft(fc.relearningSteps); }, [fc.relearningSteps]);
+  const commitLearnSteps = () => {
+    const clean = learnStepsDraft.trim();
+    if (!clean) {
+      setLearnStepsDraft(fc.learningSteps);
+      return;
+    }
+    setFc({ learningSteps: clean });
+  };
+  const commitRelearnSteps = () => {
+    const clean = relearnStepsDraft.trim();
+    if (!clean) {
+      setRelearnStepsDraft(fc.relearningSteps);
+      return;
+    }
+    setFc({ relearningSteps: clean });
+  };
   const theme = s.theme || 'dark';
   const fcIsPaper = (fc.cardStyle ?? 'paper') === 'paper';
   const fcVars = flashcardColorVars(fc, fcIsPaper ? 'light' : theme) as CSSProperties;
@@ -159,11 +179,31 @@ export default function SettingsView() {
           </div>
           <div className="set-row">
             <div><div className="t">Passos de aprendizagem</div><div className="d">Intervalos em minutos antes de graduar um card novo (ex.: 1 10).</div></div>
-            <div className="c"><input className="field" style={{ width: 120 }} value={fc.learningSteps} onChange={(e) => setFc({ learningSteps: e.target.value })} placeholder="1 10" /></div>
+            <div className="c">
+              <input
+                className="field"
+                style={{ width: 120 }}
+                value={learnStepsDraft}
+                onChange={(e) => setLearnStepsDraft(e.target.value)}
+                onBlur={commitLearnSteps}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                placeholder="1 10"
+              />
+            </div>
           </div>
           <div className="set-row">
             <div><div className="t">Passos de reaprendizagem</div><div className="d">Intervalos em minutos quando você erra um card já em revisão (ex.: 10).</div></div>
-            <div className="c"><input className="field" style={{ width: 120 }} value={fc.relearningSteps} onChange={(e) => setFc({ relearningSteps: e.target.value })} placeholder="10" /></div>
+            <div className="c">
+              <input
+                className="field"
+                style={{ width: 120 }}
+                value={relearnStepsDraft}
+                onChange={(e) => setRelearnStepsDraft(e.target.value)}
+                onBlur={commitRelearnSteps}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                placeholder="10"
+              />
+            </div>
           </div>
           <div className="set-row">
             <div><div className="t">Enterrar cards irmãos no mesmo dia</div><div className="d">Evita mostrar duas omissões (c1 e c2) da mesma frase no mesmo dia.</div></div>

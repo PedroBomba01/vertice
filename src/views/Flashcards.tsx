@@ -60,8 +60,8 @@ import {
   buildDailyReviewSeries,
   buildDeckHierarchy,
   buildReviewQueue,
+  calendarDaysBetween,
   canDropDeck,
-  countTodayLogs,
   createReviewOrderMaps,
   FC_FONT_SCALE_MAX,
   FC_FONT_SCALE_MIN,
@@ -69,6 +69,8 @@ import {
   flashcardColorVars,
   formatIntervalPt,
   groupFlashcardsForBrowse,
+  indexTodayLogsByDeck,
+  isBuriedToday,
   isSameClozeNote,
   previewRatings,
   renderAllClozesHtml,
@@ -77,6 +79,7 @@ import {
   renderInteractiveFlashcardHtml,
   resolveDeckFlashcardSettings,
   resolveFlashcardSettings,
+  todayCountsForDecks,
   updateFlashcardImageWidthInHtml,
   type BrowseCardGroup,
   type DeckDropPosition,
@@ -103,7 +106,7 @@ import {
 import {
   hasOpenBlockingOverlay,
   hasOpenBlockingPopup,
-  hasOpenFlashcardDrawer,
+  hasOpenFlashcardEditorDrawer,
   shouldIgnoreViewShortcut,
 } from '../lib/uiGuards';
 
@@ -173,6 +176,14 @@ function cardStateLabel(card: Flashcard): { text: string; cls: string } {
 function cardNextDueText(card: Flashcard, now: number): string {
   if (card.suspended) return 'Pausado';
   if (card.state === 'new') return 'Novo';
+  if (card.state === 'review') {
+    const today = dayKey(now);
+    const dueDay = dayKey(card.dueAt);
+    if (dueDay <= today) return 'Vencido hoje';
+    const calDays = calendarDaysBetween(now, card.dueAt);
+    if (calDays === 1) return 'Amanhã';
+    return shortDate(dueDay);
+  }
   const diff = card.dueAt - now;
   if (diff <= 0) return 'Vencido agora';
   if (diff < 24 * 60 * 60 * 1000) return `em ${formatIntervalPt(diff)}`;
@@ -184,14 +195,11 @@ function groupNextDueText(group: BrowseCardGroup, now: number): string {
   const active = group.cards.filter((c) => !c.suspended);
   const nonNew = active.filter((c) => c.state !== 'new');
   if (!nonNew.length) return 'Aguardando 1ª revisão';
-  let earliest = nonNew[0].dueAt;
+  let earliestCard = nonNew[0];
   for (let i = 1; i < nonNew.length; i++) {
-    if (nonNew[i].dueAt < earliest) earliest = nonNew[i].dueAt;
+    if (nonNew[i].dueAt < earliestCard.dueAt) earliestCard = nonNew[i];
   }
-  const diff = earliest - now;
-  if (diff <= 0) return 'Vencido agora';
-  if (diff < 24 * 60 * 60 * 1000) return `em ${formatIntervalPt(diff)}`;
-  return shortDate(dayKey(earliest));
+  return cardNextDueText(earliestCard, now);
 }
 
 function openCardSource(source: FlashcardSource) {
@@ -374,19 +382,31 @@ export default function Flashcards({
     [scopedCards],
   );
 
-  // Tick a cada 30s apenas quando existem cards em aprendizagem que vencem em minutos
+  // Mantém a fila atualizada na virada do dia e a cada 30s quando há cards em aprendizagem
+  const minuteTick = useStore((s) => Math.floor(s.now / 60000));
   const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (!reviewScope) setNowTick(Date.now());
+  }, [minuteTick, reviewScope]);
   useEffect(() => {
     if (!hasLearningCards || reviewScope) return;
     const id = setInterval(() => setNowTick(Date.now()), 30000);
     return () => clearInterval(id);
   }, [hasLearningCards, reviewScope]);
 
-  const todayCounts = useMemo(() => countTodayLogs(allLogs, nowTick), [allLogs, nowTick]);
+  const todayIndex = useMemo(() => indexTodayLogsByDeck(allLogs, nowTick), [allLogs, nowTick]);
+  const todayCounts = useMemo(
+    () => (scopeSubjectId ? todayCountsForDecks(todayIndex, [scopeSubjectId]) : todayIndex.all),
+    [todayIndex, scopeSubjectId],
+  );
+  const globalQueueSettings = useMemo(
+    () => (scopeSubjectId ? resolveDeckFlashcardSettings(fcSettings, scopeSubjectId) : fcSettings),
+    [fcSettings, scopeSubjectId],
+  );
 
   const globalDue = useMemo(
-    () => buildReviewQueue(scopedCards, allLogs, fcSettings, nowTick, todayCounts),
-    [scopedCards, allLogs, fcSettings, nowTick, todayCounts],
+    () => buildReviewQueue(scopedCards, allLogs, globalQueueSettings, nowTick, todayCounts),
+    [scopedCards, allLogs, globalQueueSettings, nowTick, todayCounts],
   );
 
   const todayStats = useMemo(() => {
@@ -469,7 +489,8 @@ export default function Flashcards({
       if (!activeIds.has(s.id)) continue;
       const cards = cardsByDeck.get(s.id) || [];
       const deckCfg = resolveDeckFlashcardSettings(fcSettings, s.id);
-      const due = buildReviewQueue(cards, allLogs, deckCfg, nowTick, todayCounts);
+      const deckToday = todayCountsForDecks(todayIndex, [s.id]);
+      const due = buildReviewQueue(cards, allLogs, deckCfg, nowTick, deckToday);
       baseList.push({
         id: s.id,
         name: s.name,
@@ -482,7 +503,8 @@ export default function Flashcards({
     if (activeIds.has(NO_SUBJECT)) {
       const unassigned = cardsByDeck.get(NO_SUBJECT) || [];
       const deckCfg = resolveDeckFlashcardSettings(fcSettings, NO_SUBJECT);
-      const due = buildReviewQueue(unassigned, allLogs, deckCfg, nowTick, todayCounts);
+      const deckToday = todayCountsForDecks(todayIndex, [NO_SUBJECT]);
+      const due = buildReviewQueue(unassigned, allLogs, deckCfg, nowTick, deckToday);
       baseList.push({
         id: NO_SUBJECT,
         name: 'Sem matéria',
@@ -514,7 +536,8 @@ export default function Flashcards({
         }
       }
       const deckCfg = resolveDeckFlashcardSettings(fcSettings, node.item.id);
-      const due = buildReviewQueue(subtreeCards, allLogs, deckCfg, nowTick, todayCounts);
+      const subtreeToday = todayCountsForDecks(todayIndex, subtreeIds);
+      const due = buildReviewQueue(subtreeCards, allLogs, deckCfg, nowTick, subtreeToday);
       return {
         id: node.item.id,
         name: node.item.name,
@@ -545,7 +568,7 @@ export default function Flashcards({
       orderedIds: hierarchy.orderedIds,
       subtreeMap,
     };
-  }, [subjects, cardsByDeck, scopeSubjectId, allLogs, fcSettings, nowTick, todayCounts]);
+  }, [subjects, cardsByDeck, scopeSubjectId, allLogs, fcSettings, nowTick, todayIndex]);
 
   const decks = deckTree.visibleDecks;
   const hasAnyNestedDeck = useMemo(() => deckTree.allDecks.some((d) => d.depth > 0), [deckTree.allDecks]);
@@ -638,7 +661,7 @@ export default function Flashcards({
         if (!g.cards.some((c) => !c.suspended && c.state === 'review')) return false;
       } else if (filterState === 'due') {
         const hasDue = g.cards.some((c) => {
-          if (c.suspended) return false;
+          if (c.suspended || isBuriedToday(c, todayCounts.todayStr)) return false;
           if (c.state === 'review') return c.dueAt <= endMs;
           if (c.state === 'learning' || c.state === 'relearning') return c.dueAt <= learnCutoff;
           return true;
@@ -649,7 +672,7 @@ export default function Flashcards({
       if (q && !foldSearchText(g.searchText).includes(q)) return false;
       return true;
     });
-  }, [browseGroups, scopeSubjectId, filterSubj, deckTree.subtreeMap, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, nowTick]);
+  }, [browseGroups, scopeSubjectId, filterSubj, deckTree.subtreeMap, filterTag, filterState, deferredQuery, todayCounts.endOfTodayMs, todayCounts.todayStr, nowTick]);
 
   const filteredSuspendStats = useMemo(() => {
     const activeIds: string[] = [];
@@ -731,7 +754,6 @@ export default function Flashcards({
   };
 
   if (reviewScope) {
-    const sessionSettings = resolveDeckFlashcardSettings(fcSettings, reviewScope.subjectId);
     return (
       <div className={embedded ? 'fc-page fc-review-page' : 'page fc-review-page'} style={colorVars}>
         <ReviewSession
@@ -739,7 +761,7 @@ export default function Flashcards({
           scope={reviewScope}
           allCards={allCards}
           allLogs={allLogs}
-          fcSettings={sessionSettings}
+          fcSettings={fcSettings}
           subjectMap={subjectMap}
           onExit={() => {
             setReviewScope(null);
@@ -2138,7 +2160,7 @@ function DeckSettingsModal({
 // =============================================================================
 
 type SessionUndoItem =
-  | { kind: 'review'; snap: FlashcardUndoSnapshot }
+  | { kind: 'review'; snap: FlashcardUndoSnapshot; rating: FlashcardRating }
   | { kind: 'skip'; cardId: string };
 
 function ReviewSession({
@@ -2279,17 +2301,29 @@ function ReviewSession({
     shouldRandomize ? createReviewOrderMaps(scopeCards) : null,
   );
 
+  const queueSettings = useMemo(
+    () => resolveDeckFlashcardSettings(fcSettings, scope.subjectId),
+    [fcSettings, scope.subjectId],
+  );
+
+  const scopeTodayCounts = useMemo(() => {
+    const idx = indexTodayLogsByDeck(allLogs || [], now);
+    if (scope.subjectIds?.length) return todayCountsForDecks(idx, scope.subjectIds);
+    if (scope.subjectId) return todayCountsForDecks(idx, [scope.subjectId]);
+    return idx.all;
+  }, [allLogs, now, scope.subjectId, scope.subjectIds]);
+
   const breakdown = useMemo(
     () =>
       buildReviewQueue(
         scopeCards,
         allLogs || [],
-        fcSettings,
+        queueSettings,
         now,
-        undefined,
+        scopeTodayCounts,
         orderMaps ? { orderMaps } : undefined,
       ),
-    [scopeCards, allLogs, fcSettings, now, orderMaps],
+    [scopeCards, allLogs, queueSettings, now, scopeTodayCounts, orderMaps],
   );
 
   const skippedSet = useMemo(() => new Set(skippedIds), [skippedIds]);
@@ -2297,6 +2331,28 @@ function ReviewSession({
     () => (skippedSet.size ? breakdown.queue.filter((c) => !skippedSet.has(c.id)) : breakdown.queue),
     [breakdown.queue, skippedSet],
   );
+
+  const waitingLearning = useMemo(() => {
+    let count = 0;
+    let soonestDueAt = Infinity;
+    const cutoff = now + 20 * 60 * 1000;
+    for (let i = 0; i < scopeCards.length; i++) {
+      const c = scopeCards[i];
+      if (c.suspended || isBuriedToday(c, scopeTodayCounts.todayStr)) continue;
+      if ((c.state === 'learning' || c.state === 'relearning') && c.dueAt > cutoff) {
+        count++;
+        if (c.dueAt < soonestDueAt) soonestDueAt = c.dueAt;
+      }
+    }
+    return { count, soonestDueAt };
+  }, [scopeCards, now, scopeTodayCounts.todayStr]);
+
+  // Atualiza automaticamente se restarem cards em aprendizagem com passo > 20 min
+  useEffect(() => {
+    if (activeQueue.length > 0 || waitingLearning.count === 0) return;
+    const id = window.setInterval(() => setNow(Date.now()), 15000);
+    return () => window.clearInterval(id);
+  }, [activeQueue.length, waitingLearning.count]);
 
   const queueCounts = useMemo(() => {
     let n = 0;
@@ -2316,8 +2372,9 @@ function ReviewSession({
   }
 
   const currentCard = activeQueue[0] ?? null;
+  // Usa exatamente a mesma resolução por baralho que store.reviewFlashcard para manter prévia e agendamento 100% idênticos
   const currentCardSettings = useMemo(
-    () => (currentCard ? resolveDeckFlashcardSettings(fcSettings, currentCard.subjectId || '_none') : fcSettings),
+    () => (currentCard ? resolveDeckFlashcardSettings(fcSettings, currentCard.subjectId || NO_SUBJECT) : fcSettings),
     [fcSettings, currentCard],
   );
   const previews = useMemo(
@@ -2331,6 +2388,9 @@ function ReviewSession({
   useEffect(() => {
     setRevealed(false);
     cardShownAtRef.current = Date.now();
+  }, [currentCard?.id]);
+
+  useEffect(() => {
     const subjectsList = useStore.getState().data.subjects;
     const resolved = resolveFlashcardStudyContext(currentCard, subjectsList, scopeFallbackSubjectId).subjectId;
     if (resolved) {
@@ -2357,7 +2417,7 @@ function ReviewSession({
     runCardTransition('next', () => {
       const snap = onReview(cardId, rating, elapsed);
       if (snap) {
-        setUndoStack((prev) => [...prev.slice(-19), { kind: 'review', snap }]);
+        setUndoStack((prev) => [...prev.slice(-19), { kind: 'review', snap, rating }]);
         setSessionDone((n) => n + 1);
         if (rating >= 2) setSessionRight((n) => n + 1);
         setRevealed(false);
@@ -2394,6 +2454,7 @@ function ReviewSession({
       onUndo(last.snap);
       setUndoStack((prev) => prev.slice(0, -1));
       setSessionDone((n) => Math.max(0, n - 1));
+      if (last.rating >= 2) setSessionRight((n) => Math.max(0, n - 1));
       setRevealed(false);
       setNow(Date.now());
     });
@@ -2423,7 +2484,7 @@ function ReviewSession({
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('.kb-row.recording, .kb-capture-pad.recording')) return;
       const t = e.target as HTMLElement | null;
-      if (shouldIgnoreViewShortcut(t, { blockWhenDrawerOpen: true })) return;
+      if (shouldIgnoreViewShortcut(t, { blockWhenDrawerOpen: true, allowSearchDrawer: true })) return;
       if (t?.closest?.('.ui-select-trigger, [role="combobox"], [role="listbox"], [role="menu"]')) return;
 
       if (matchesKeybinding('fc-rev:undo', e, keybindings)) {
@@ -2494,7 +2555,7 @@ function ReviewSession({
     const onWheel = (e: WheelEvent) => {
       if (!currentCard) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup() || hasOpenFlashcardDrawer()) return;
+      if (hasOpenBlockingOverlay() || hasOpenBlockingPopup() || hasOpenFlashcardEditorDrawer()) return;
       const t = e.target as HTMLElement | null;
       if (t?.closest('.fc-drawer, .web-ai-widget, .tasks-pad')) return;
       if (e.deltaY === 0) return;
@@ -2539,8 +2600,90 @@ function ReviewSession({
     return count;
   }, [allCards, currentCard]);
 
+  const handleReviewContextMenu = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
+    const sel = window.getSelection();
+    const selectedText =
+      sel && !sel.isCollapsed
+        ? sel.toString().replace(/\s+/g, ' ').trim()
+        : '';
+    e.preventDefault();
+    e.stopPropagation();
+    const ctxParts = [deckLabel, topic?.title || headerLabel].filter(Boolean);
+    const ctxLabel = ctxParts.length ? `Flashcard · ${ctxParts.join(' · ')}` : 'Flashcard';
+    const ctxTitle = deckLabel || scope.label || 'Flashcard';
+    const items: MenuItem[] = [];
+
+    if (selectedText) {
+      const short = selectedText.length > 36 ? `${selectedText.slice(0, 36)}…` : selectedText;
+      items.push(
+        {
+          label: 'Copiar',
+          icon: <Copy />,
+          shortcut: 'Ctrl+C',
+          onClick: () => {
+            navigator.clipboard?.writeText(selectedText).catch(() => {});
+            useStore.getState().notify('Trecho copiado.');
+          },
+        },
+        'sep',
+        {
+          label: 'Perguntar à IA',
+          icon: <Sparkles />,
+          tone: 'fire',
+          onClick: () => {
+            openAiWidget({
+              text: selectedText,
+              title: ctxTitle,
+              sourceLabel: ctxLabel,
+            });
+          },
+        },
+        {
+          label: 'Procurar em cards',
+          icon: <ScanSearch />,
+          tone: 'amber',
+          onClick: () => useStore.getState().searchFlashcards(selectedText),
+        },
+        'sep',
+        {
+          label: 'Pesquisar no Google',
+          icon: <Search />,
+          onClick: () => {
+            useWeb.getState().open(googleSearchUrl(selectedText), { title: `Google · ${short}` });
+            useStore.getState().go('web');
+          },
+        },
+      );
+    } else {
+      items.push(
+        {
+          label: 'Perguntar à IA',
+          icon: <Sparkles />,
+          tone: 'fire',
+          onClick: () => {
+            openAiWidget({
+              text: '',
+              title: ctxTitle,
+              sourceLabel: ctxLabel,
+            });
+          },
+        },
+        {
+          label: 'Procurar em cards',
+          icon: <ScanSearch />,
+          tone: 'amber',
+          onClick: () => useStore.getState().searchFlashcards(''),
+        },
+      );
+    }
+
+    cardCtxMenu.open(e, items);
+  };
+
   return (
-    <div className="fc-review-shell">
+    <div className="fc-review-shell" onContextMenu={handleReviewContextMenu}>
       <div className="fc-review-top">
         <div className="fc-review-meta">
           <button type="button" className="btn sm" onClick={onExit}>
@@ -2595,7 +2738,9 @@ function ReviewSession({
           <p>
             {skippedRemaining > 0
               ? <>Você pulou <b>{skippedRemaining}</b> {skippedRemaining === 1 ? 'card' : 'cards'} nesta sessão de <b>{scope.label}</b>. Pode revisá-los agora ou deixar para depois.</>
-              : <>Você zerou os flashcards pendentes de <b>{scope.label}</b> por hoje. O algoritmo FSRS já agendou cada card para o momento ideal antes do esquecimento.</>}
+              : waitingLearning.count > 0
+                ? <>Todos os cards imediatos de <b>{scope.label}</b> foram concluídos. Há <b>{waitingLearning.count}</b> {waitingLearning.count === 1 ? 'card em aprendizagem aguardando' : 'cards em aprendizagem aguardando'} o próximo passo (próximo em {formatIntervalPt(Math.max(60_000, waitingLearning.soonestDueAt - now))}).</>
+                : <>Você zerou os flashcards pendentes de <b>{scope.label}</b> por hoje. O algoritmo FSRS já agendou cada card para o momento ideal antes do esquecimento.</>}
           </p>
           {sessionDone > 0 && (
             <div className="fc-done-stats num">
@@ -2763,88 +2908,6 @@ function ReviewSession({
           onUpdateCard(currentCard.id, { [field]: nextHtml });
         };
 
-        const handleCardContextMenu = (e: React.MouseEvent) => {
-          const target = e.target as HTMLElement | null;
-          if (target?.closest('button, input, textarea, select')) return;
-          const sel = window.getSelection();
-          const selectedText =
-            sel && !sel.isCollapsed && cardStageRef.current?.contains(sel.anchorNode)
-              ? sel.toString().replace(/\s+/g, ' ').trim()
-              : '';
-          e.preventDefault();
-          e.stopPropagation();
-          const ctxParts = [deckLabel, topic?.title || headerLabel].filter(Boolean);
-          const ctxLabel = ctxParts.length ? `Flashcard · ${ctxParts.join(' · ')}` : 'Flashcard';
-          const ctxTitle = deckLabel || scope.label || 'Flashcard';
-          const items: MenuItem[] = [];
-
-          if (selectedText) {
-            const short = selectedText.length > 36 ? `${selectedText.slice(0, 36)}…` : selectedText;
-            items.push(
-              {
-                label: 'Copiar',
-                icon: <Copy />,
-                shortcut: 'Ctrl+C',
-                onClick: () => {
-                  navigator.clipboard?.writeText(selectedText).catch(() => {});
-                  useStore.getState().notify('Trecho copiado.');
-                },
-              },
-              'sep',
-              {
-                label: 'Perguntar à IA',
-                icon: <Sparkles />,
-                tone: 'fire',
-                onClick: () => {
-                  openAiWidget({
-                    text: selectedText,
-                    title: ctxTitle,
-                    sourceLabel: ctxLabel,
-                  });
-                },
-              },
-              {
-                label: 'Procurar em cards',
-                icon: <ScanSearch />,
-                tone: 'amber',
-                onClick: () => useStore.getState().searchFlashcards(selectedText),
-              },
-              'sep',
-              {
-                label: 'Pesquisar no Google',
-                icon: <Search />,
-                onClick: () => {
-                  useWeb.getState().open(googleSearchUrl(selectedText), { title: `Google · ${short}` });
-                  useStore.getState().go('web');
-                },
-              },
-            );
-          } else {
-            items.push(
-              {
-                label: 'Perguntar à IA',
-                icon: <Sparkles />,
-                tone: 'fire',
-                onClick: () => {
-                  openAiWidget({
-                    text: '',
-                    title: ctxTitle,
-                    sourceLabel: ctxLabel,
-                  });
-                },
-              },
-              {
-                label: 'Procurar em cards',
-                icon: <ScanSearch />,
-                tone: 'amber',
-                onClick: () => useStore.getState().searchFlashcards(''),
-              },
-            );
-          }
-
-          cardCtxMenu.open(e, items);
-        };
-
         const transitionCls =
           cardPhase === 'leaving-next'
             ? ' leaving-next'
@@ -2863,7 +2926,6 @@ function ReviewSession({
               key={`${currentCard.id}-${transitionSeq}`}
               className={`fc-card-stage${isPaper ? ' paper' : ''}${revealed ? ' revealed' : ''}${hasPocketAnswer ? ' has-pocket' : ''}${transitionCls}`}
               style={paperCardVars}
-              onContextMenu={handleCardContextMenu}
             >
               <div className="fc-card-kicker">
                 <div className="fc-card-kicker-left">

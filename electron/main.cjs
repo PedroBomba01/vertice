@@ -27,9 +27,12 @@ let timerReady = false;
 let timerDismissed = false;
 let timerPos = null;
 let timerBlurCheck = null;
+let timerHideTimeout = null;
+let timerOverlayShown = false;
 let timerState = { running: false, enabled: true, clock: '25:00', progress: 0, mode: 'focus', label: 'Foco', theme: 'dark', lastMinute: false };
-const TIMER_W = 252;
-const TIMER_H = 74;
+const TIMER_W = 256;
+const TIMER_H = 82;
+const TIMER_ANIM_MS = 260;
 
 const boundsFile = () => path.join(dataDir(), 'janela.json');
 function loadBounds() {
@@ -91,6 +94,9 @@ function createWindow() {
   win.on('close', () => {
     keepBounds();
     clearTimeout(timerBlurCheck);
+    clearTimeout(timerHideTimeout);
+    timerHideTimeout = null;
+    timerOverlayShown = false;
     if (timerWin && !timerWin.isDestroyed()) timerWin.destroy();
     timerWin = null;
     timerReady = false;
@@ -162,8 +168,49 @@ function shouldShowTimerOverlay(forceAway = false) {
   return true;
 }
 
-function hideTimerOverlay() {
-  if (timerWin && !timerWin.isDestroyed() && timerWin.isVisible()) timerWin.hide();
+function showTimerOverlay(tw) {
+  clearTimeout(timerHideTimeout);
+  timerHideTimeout = null;
+  if (!tw || tw.isDestroyed() || !timerReady) return;
+  tw.webContents.send('timer:state', timerState);
+  if (!tw.isVisible()) {
+    const p = getTimerPosition();
+    tw.setPosition(p.x, p.y, false);
+    tw.webContents.send('timer:visibility', false);
+    tw.showInactive();
+  }
+  if (!timerOverlayShown) {
+    timerOverlayShown = true;
+    tw.webContents.send('timer:visibility', true);
+  }
+}
+
+function hideTimerOverlay(immediate = false) {
+  if (!immediate && !timerOverlayShown && timerHideTimeout) return;
+  clearTimeout(timerHideTimeout);
+  timerHideTimeout = null;
+  if (!timerWin || timerWin.isDestroyed()) {
+    timerOverlayShown = false;
+    return;
+  }
+  if (!timerWin.isVisible()) {
+    timerOverlayShown = false;
+    return;
+  }
+  if (immediate || !timerReady) {
+    timerOverlayShown = false;
+    if (timerReady) timerWin.webContents.send('timer:visibility', false);
+    timerWin.hide();
+    return;
+  }
+  timerOverlayShown = false;
+  timerWin.webContents.send('timer:visibility', false);
+  timerHideTimeout = setTimeout(() => {
+    timerHideTimeout = null;
+    if (!timerOverlayShown && timerWin && !timerWin.isDestroyed() && timerWin.isVisible()) {
+      timerWin.hide();
+    }
+  }, TIMER_ANIM_MS);
 }
 
 function ensureTimerWindow() {
@@ -202,6 +249,9 @@ function ensureTimerWindow() {
     timerPos = { x, y };
   });
   timerWin.on('closed', () => {
+    clearTimeout(timerHideTimeout);
+    timerHideTimeout = null;
+    timerOverlayShown = false;
     timerWin = null;
     timerReady = false;
   });
@@ -210,9 +260,7 @@ function ensureTimerWindow() {
     if (!timerWin || timerWin.isDestroyed()) return;
     timerWin.webContents.send('timer:state', timerState);
     if (shouldShowTimerOverlay()) {
-      const p = getTimerPosition();
-      timerWin.setPosition(p.x, p.y, false);
-      timerWin.showInactive();
+      showTimerOverlay(timerWin);
     }
   });
   timerWin.loadFile(path.join(__dirname, 'timer.html'));
@@ -221,17 +269,12 @@ function ensureTimerWindow() {
 
 function syncTimerVisibility(forceAway = false) {
   if (!shouldShowTimerOverlay(forceAway)) {
-    hideTimerOverlay();
+    hideTimerOverlay(false);
     return;
   }
   const tw = ensureTimerWindow();
   if (timerReady && tw && !tw.isDestroyed()) {
-    tw.webContents.send('timer:state', timerState);
-    if (!tw.isVisible()) {
-      const p = getTimerPosition();
-      tw.setPosition(p.x, p.y, false);
-      tw.showInactive();
-    }
+    showTimerOverlay(tw);
   }
 }
 
@@ -317,15 +360,14 @@ function attachContextMenu(contents) {
 
     const selected = p.selectionText ? p.selectionText.trim() : '';
     const pageMeta = () => ({ url: contents.getURL(), title: contents.getTitle() });
-    const askAiSpec = isWebview
-      ? {
-          spec: { label: 'Perguntar à IA', icon: 'ai', tone: 'fire' },
-          click: () => host && !host.isDestroyed() && host.send('web:askAi', {
-            text: selected.slice(0, 4000),
-            ...pageMeta(),
-          }),
-        }
-      : null;
+    const askAiSpec = {
+      spec: { label: 'Perguntar à IA', icon: 'ai', tone: 'fire' },
+      click: () => host && !host.isDestroyed() && host.send('web:askAi', {
+        text: selected.slice(0, 4000),
+        fromWebview: isWebview,
+        ...(isWebview ? pageMeta() : {}),
+      }),
+    };
     const createFlashcardSpec = isWebview
       ? {
           spec: { label: 'Criar flashcard', icon: 'flashcard', tone: 'amber' },
@@ -335,15 +377,13 @@ function attachContextMenu(contents) {
           }),
         }
       : null;
-    const searchCardsSpec = isWebview
-      ? {
-          spec: { label: 'Procurar em cards', icon: 'searchCards', tone: 'amber' },
-          click: () => host && !host.isDestroyed() && host.send('web:searchCards', {
-            text: selected.slice(0, 4000),
-            ...pageMeta(),
-          }),
-        }
-      : null;
+    const searchCardsSpec = {
+      spec: { label: 'Procurar em cards', icon: 'searchCards', tone: 'amber' },
+      click: () => host && !host.isDestroyed() && host.send('web:searchCards', {
+        text: selected.slice(0, 4000),
+        ...(isWebview ? pageMeta() : {}),
+      }),
+    };
     const snipFlashcardSpec = isWebview
       ? {
           spec: { label: 'Recortar print para flashcard', icon: 'snip', tone: 'water' },
@@ -414,19 +454,17 @@ function attachContextMenu(contents) {
       if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
-      if (isWebview) {
-        pushSep();
-        pushItem(
-          { label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, icon: 'search' },
-          () => host && !host.isDestroyed() && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }),
-        );
-      }
+      pushSep();
+      pushItem(
+        { label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, icon: 'search' },
+        () => host && !host.isDestroyed() && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }),
+      );
     } else if (imageFlashcardSpec) {
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
       if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       pushItem(imageFlashcardSpec.spec, imageFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
-    } else if (isWebview) {
+    } else {
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
       if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
@@ -1759,22 +1797,40 @@ const AI_SYSTEM_INSTRUCTION = [
   'Quando o estudante enviar um trecho selecionado de uma página:',
   '- Explique o significado central em linguagem acessível, sem enrolação.',
   '- Destaque termos técnicos, regras, exceções ou pegadinhas comuns em provas quando fizer sentido.',
+  '- Quando o estudante enviar imagens (prints de questões, gráficos, tabelas, fórmulas ou esquemas), leia com atenção todos os detalhes visuais e responda de forma didática.',
   '- Use parágrafos curtos e tópicos objetivos (entre 100 e 220 palavras na primeira explicação, salvo se o estudante pedir mais detalhes).',
-  '- Se o trecho parecer incompleto ou ambíguo, explique com base no que está escrito e sinalize brevemente o contexto que pode estar faltando.',
+  '- Se o trecho ou imagem parecer incompleto ou ambíguo, explique com base no que está visível e sinalize brevemente o contexto que pode estar faltando.',
   '- Nunca invente artigos de lei, súmulas ou dados que não tenha certeza.',
 ].join('\n');
+
+const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+function parseInlineImages(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 4)) {
+    if (typeof item !== 'string') continue;
+    const m = DATA_URL_IMAGE_RE.exec(item.trim());
+    if (!m) continue;
+    const mimeType = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+    const data = m[2].replace(/\s+/g, '');
+    if (!data || data.length > 8_000_000) continue;
+    out.push({ mimeType, data });
+  }
+  return out;
+}
 
 let genaiModPromise = null;
 ipcMain.handle('ai:explain', async (_e, payload) => {
   const body = payload && typeof payload === 'object' ? payload : {};
   const excerpt = typeof body.excerpt === 'string' ? body.excerpt.trim().slice(0, 4000) : '';
   const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+  const images = parseInlineImages(body.images);
   const pageTitle = typeof body.pageTitle === 'string' ? body.pageTitle.trim().slice(0, 200) : '';
   const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim().slice(0, 500) : '';
   const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
 
-  if (!excerpt && !question) {
-    return { ok: false, error: 'Selecione um trecho ou escreva uma dúvida para perguntar à IA.' };
+  if (!excerpt && !question && images.length === 0) {
+    return { ok: false, error: 'Selecione um trecho, cole uma imagem ou escreva uma dúvida para perguntar à IA.' };
   }
 
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -1790,28 +1846,56 @@ ipcMain.handle('ai:explain', async (_e, payload) => {
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
 
-    const buildPrompt = (q) => {
+    const buildPrompt = (q, hasImgs) => {
       const lines = [];
       if (pageTitle) lines.push(`Página: ${pageTitle}`);
       if (pageUrl && /^https?:/i.test(pageUrl)) {
         try { lines.push(`Site: ${new URL(pageUrl).hostname}`); } catch {}
       }
       if (excerpt) lines.push('', 'Trecho selecionado:', '"""', excerpt, '"""');
-      lines.push('', q || 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.');
+      const fallbackPrompt = hasImgs
+        ? (excerpt
+            ? 'Explique este trecho e a imagem enviada de forma clara e objetiva para quem está estudando para concurso.'
+            : 'Analise a imagem enviada e explique o conteúdo de forma clara e objetiva para quem está estudando para concurso.')
+        : 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.';
+      lines.push('', q || fallbackPrompt);
       return lines.join('\n');
     };
 
     const history = rawHistory
-      .filter((t) => t && (t.role === 'user' || t.role === 'model') && typeof t.text === 'string' && t.text.trim())
-      .map((t) => ({ role: t.role, parts: [{ text: t.text.trim().slice(0, 4000) }] }));
+      .map((t) => {
+        if (!t || (t.role !== 'user' && t.role !== 'model')) return null;
+        const text = typeof t.text === 'string' ? t.text.trim().slice(0, 4000) : '';
+        const imgs = t.role === 'user' ? parseInlineImages(t.images) : [];
+        if (!text && imgs.length === 0) return null;
+        const parts = [];
+        for (const img of imgs) parts.push({ inlineData: img });
+        parts.push({ text: text || 'Analise a imagem enviada.' });
+        return { role: t.role, parts };
+      })
+      .filter(Boolean);
 
-    const contents = history.length > 0
-      ? [
-          { role: 'user', parts: [{ text: buildPrompt('') }] },
-          ...history,
-          ...(question ? [{ role: 'user', parts: [{ text: question }] }] : []),
-        ]
-      : [{ role: 'user', parts: [{ text: buildPrompt(question) }] }];
+    const buildCurrentParts = (text) => {
+      const parts = [];
+      for (const img of images) parts.push({ inlineData: img });
+      parts.push({ text });
+      return parts;
+    };
+
+    let contents;
+    if (history.length > 0) {
+      contents = [];
+      if (excerpt && history[0].role === 'model') {
+        contents.push({ role: 'user', parts: [{ text: buildPrompt('', false) }] });
+      }
+      contents.push(...history);
+      if (question || images.length > 0) {
+        const curText = question || 'Analise a imagem enviada e explique de forma clara e objetiva.';
+        contents.push({ role: 'user', parts: buildCurrentParts(curText) });
+      }
+    } else {
+      contents = [{ role: 'user', parts: buildCurrentParts(buildPrompt(question, images.length > 0)) }];
+    }
 
     let lastErr = null;
     for (let attempt = 0; attempt < 3; attempt++) {

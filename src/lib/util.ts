@@ -24,7 +24,7 @@ export const dayKey = (d: Date | number = new Date()) => {
   const x = new Date(d);
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 };
-export const todayKey = () => dayKey();
+export const todayKey = (d?: Date | number) => dayKey(d);
 export const addDays = (key: string, n: number) => {
   const [y, m, d] = key.split('-').map(Number);
   return dayKey(new Date(y, m - 1, d + n));

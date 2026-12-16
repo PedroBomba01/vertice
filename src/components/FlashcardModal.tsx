@@ -1620,7 +1620,12 @@ export function FlashcardEditorModal({
 
   const handleSave = async () => {
     if (!canSave) {
-      notify(kind === 'cloze' ? 'Marque ao menos uma omissão com […] Cloze.' : 'Preencha a frente e o verso do flashcard.');
+      const clozeKey = getBindingLabel('fc-ed:cloze', keybindings);
+      notify(
+        kind === 'cloze'
+          ? (clozeKey ? `Marque ao menos uma omissão Cloze (${clozeKey}).` : 'Marque ao menos uma omissão Cloze ({{c1::...}}).')
+          : 'Preencha a frente e o verso do flashcard.',
+      );
       return;
     }
     const tags = parsedTags();
@@ -1909,30 +1914,6 @@ export function FlashcardEditorModal({
               <Table2 size={14} />
             </button>
 
-            {kind === 'cloze' && (
-              <>
-                <span className="fc-fmt-sep" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="fc-fmt-btn cloze"
-                  disabled={resolvedField !== 'front'}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    if (resolvedField === 'front') frontFieldRef.current?.wrapCloze(e.altKey);
-                  }}
-                  title={(() => {
-                    const k = getBindingLabel('fc-ed:cloze', keybindings);
-                    return k
-                      ? `Criar omissão Cloze no texto da frente (${k} · Alt para mesmo índice)`
-                      : 'Criar omissão Cloze no texto da frente';
-                  })()}
-                  aria-label="Criar omissão Cloze"
-                >
-                  […]
-                </button>
-              </>
-            )}
-
             <span className="fc-fmt-sep" aria-hidden="true" />
 
             <button
@@ -2104,7 +2085,12 @@ export function FlashcardEditorModal({
                 onFmtChange={setToolbarFmt}
                 placeholder={
                   kind === 'cloze'
-                    ? 'Digite a frase, selecione a palavra-chave e aperte Ctrl+Shift+C para criar a lacuna {{c1::...}}.'
+                    ? (() => {
+                        const k = getBindingLabel('fc-ed:cloze', keybindings);
+                        return k
+                          ? `Digite a frase, selecione a palavra-chave e aperte ${k} para criar a lacuna {{c1::...}}.`
+                          : 'Digite a frase usando {{c1::palavra}} para criar uma omissão Cloze.';
+                      })()
                     : 'Pergunta objetiva, trecho ou print (Ctrl+V para colar imagem)…'
                 }
               />

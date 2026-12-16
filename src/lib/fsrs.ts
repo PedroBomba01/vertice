@@ -525,13 +525,31 @@ function nextRecallStability(d: number, s: number, r: number, rating: FlashcardR
 }
 
 function nextForgetStability(d: number, s: number, r: number): number {
-  const sMin = s / Math.exp(FSRS_W[17] * FSRS_W[18]);
+  const safeD = clampFloat(d, 1, 10);
+  const safeS = Math.max(0.1, s);
+  const sMin = safeS / Math.exp(FSRS_W[17] * FSRS_W[18]);
   const sNew =
     FSRS_W[11] *
-    Math.pow(d, -FSRS_W[12]) *
-    (Math.pow(s + 1, FSRS_W[13]) - 1) *
+    Math.pow(safeD, -FSRS_W[12]) *
+    (Math.pow(safeS + 1, FSRS_W[13]) - 1) *
     Math.exp((1 - r) * FSRS_W[14]);
   return Math.max(0.1, Math.min(sNew, sMin));
+}
+
+export function calendarDaysBetween(fromTs: number, toTs: number): number {
+  if (!Number.isFinite(fromTs) || !Number.isFinite(toTs) || toTs <= fromTs) return 0;
+  const a = new Date(fromTs);
+  const b = new Date(toTs);
+  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
+  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
+  return Math.max(0, Math.round((utcB - utcA) / MS_DAY));
+}
+
+function addLocalDaysStartMs(ts: number, days: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() + Math.max(1, Math.round(days)));
+  return d.getTime();
 }
 
 export interface ScheduleOutcome {
@@ -550,14 +568,12 @@ export interface ScheduleOutcome {
 }
 
 export function formatIntervalPt(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '1 min';
   const mins = Math.max(1, Math.round(ms / MS_MIN));
   if (mins < 60) return `${mins} min`;
-  const hours = mins / 60;
-  if (hours < 24) {
-    const h = Math.round(hours);
-    return h === 1 ? '1 h' : `${h} h`;
-  }
-  const days = Math.round(ms / MS_DAY);
+  const h = Math.round(mins / 60);
+  if (h < 24) return h === 1 ? '1 h' : `${h} h`;
+  const days = Math.max(1, Math.round(ms / MS_DAY));
   if (days < 30) return days === 1 ? '1 dia' : `${days} dias`;
   if (days < 365) {
     const months = days / 30;
@@ -579,18 +595,20 @@ export function scheduleCard(
   const learnSteps = parseStepsMinutes(cfg.learningSteps, [1, 10]);
   const relearnSteps = parseStepsMinutes(cfg.relearningSteps, [10]);
 
-  const elapsedDays = card.lastReviewAt ? Math.max(0, (now - card.lastReviewAt) / MS_DAY) : 0;
+  const rawElapsedDays = card.lastReviewAt ? Math.max(0, (now - card.lastReviewAt) / MS_DAY) : 0;
+  const calendarDays = card.lastReviewAt ? calendarDaysBetween(card.lastReviewAt, now) : 0;
   const curState: FlashcardState = card.state || 'new';
-  const curStep = card.step ?? 0;
+  const curStep = Math.max(0, Math.floor(card.step ?? 0));
 
   let nextState: FlashcardState = curState;
-  let stability = card.stability || 0;
-  let difficulty = card.difficulty || 0;
+  let stability = Number.isFinite(card.stability) && card.stability > 0 ? card.stability : 0;
+  let difficulty = Number.isFinite(card.difficulty) && card.difficulty >= 1 ? clampFloat(card.difficulty, 1, 10) : 0;
   let reps = (card.reps || 0) + 1;
   let lapses = card.lapses || 0;
   let step = 0;
   let intervalMs = MS_MIN;
   let scheduledDays = 0;
+  let dueAt = now + MS_MIN;
 
   if (curState === 'new') {
     stability = initStability(rating);
@@ -600,87 +618,129 @@ export function scheduleCard(
       nextState = 'learning';
       step = 0;
       intervalMs = learnSteps[0] * MS_MIN;
+      dueAt = now + intervalMs;
     } else if (rating === 2) {
       nextState = 'learning';
       step = 0;
       const hardMin = learnSteps.length >= 2 ? (learnSteps[0] + learnSteps[1]) / 2 : learnSteps[0] * 1.5;
       intervalMs = Math.max(1, Math.round(hardMin)) * MS_MIN;
+      dueAt = now + intervalMs;
     } else if (rating === 3) {
       if (learnSteps.length > 1) {
         nextState = 'learning';
         step = 1;
         intervalMs = learnSteps[1] * MS_MIN;
+        dueAt = now + intervalMs;
       } else {
         nextState = 'review';
         scheduledDays = nextIntervalDays(stability, cfg.desiredRetention);
         intervalMs = scheduledDays * MS_DAY;
+        dueAt = addLocalDaysStartMs(now, scheduledDays);
       }
     } else {
-      // Easy graduates immediately
+      // Easy gradua imediatamente (estritamente maior que Bom se Bom também graduar)
       nextState = 'review';
-      scheduledDays = Math.max(1, nextIntervalDays(stability, cfg.desiredRetention));
+      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention);
+      const minEasyDays = learnSteps.length <= 1
+        ? nextIntervalDays(initStability(3), cfg.desiredRetention) + 1
+        : 1;
+      scheduledDays = clampInt(Math.max(minEasyDays, rawEasyDays), 1, MAX_INTERVAL_DAYS);
       intervalMs = scheduledDays * MS_DAY;
+      dueAt = addLocalDaysStartMs(now, scheduledDays);
     }
   } else if (curState === 'learning' || curState === 'relearning') {
     const steps = curState === 'learning' ? learnSteps : relearnSteps;
-    stability = shortTermStability(Math.max(0.1, stability), rating);
-    difficulty = nextDifficulty(difficulty || initDifficulty(3), rating);
+    const curS = Math.max(0.1, stability || initStability(3));
+    const curD = difficulty || initDifficulty(3);
+    const sameDay = !card.lastReviewAt || calendarDays === 0;
+    const computeStepStability = (rRating: FlashcardRating): number => {
+      if (sameDay) return shortTermStability(curS, rRating);
+      const r = retrievability(calendarDays, curS);
+      return rRating === 1 ? nextForgetStability(curD, curS, r) : nextRecallStability(curD, curS, r, rRating);
+    };
+
+    stability = computeStepStability(rating);
+    difficulty = nextDifficulty(curD, rating);
 
     if (rating === 1) {
       nextState = curState;
       step = 0;
       intervalMs = steps[0] * MS_MIN;
+      dueAt = now + intervalMs;
     } else if (rating === 2) {
       nextState = curState;
       step = Math.min(curStep, steps.length - 1);
       const curMin = steps[step] ?? steps[0];
-      const nextMin = steps[step + 1];
-      const hardMin = nextMin ? (curMin + nextMin) / 2 : curMin * 1.5;
+      let hardMin: number;
+      if (steps.length === 1) {
+        hardMin = curMin * 1.5;
+      } else if (step === 0) {
+        hardMin = (steps[0] + steps[1]) / 2;
+      } else {
+        hardMin = curMin;
+      }
       intervalMs = Math.max(1, Math.round(hardMin)) * MS_MIN;
+      dueAt = now + intervalMs;
     } else if (rating === 3) {
       const nextStepIdx = curStep + 1;
       if (nextStepIdx < steps.length) {
         nextState = curState;
         step = nextStepIdx;
         intervalMs = steps[nextStepIdx] * MS_MIN;
+        dueAt = now + intervalMs;
       } else {
         nextState = 'review';
         scheduledDays = nextIntervalDays(stability, cfg.desiredRetention);
         intervalMs = scheduledDays * MS_DAY;
+        dueAt = addLocalDaysStartMs(now, scheduledDays);
       }
     } else {
       nextState = 'review';
-      const goodDays = nextIntervalDays(stability, cfg.desiredRetention);
-      const easyS = shortTermStability(stability, 4);
-      scheduledDays = Math.max(goodDays + 1, nextIntervalDays(easyS, cfg.desiredRetention));
+      const goodGraduates = curStep + 1 >= steps.length;
+      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention);
+      if (goodGraduates) {
+        const sGood = computeStepStability(3);
+        const goodDays = nextIntervalDays(sGood, cfg.desiredRetention);
+        scheduledDays = clampInt(Math.max(goodDays + 1, rawEasyDays), 1, MAX_INTERVAL_DAYS);
+      } else {
+        scheduledDays = clampInt(Math.max(1, rawEasyDays), 1, MAX_INTERVAL_DAYS);
+      }
       intervalMs = scheduledDays * MS_DAY;
+      dueAt = addLocalDaysStartMs(now, scheduledDays);
     }
   } else {
     // curState === 'review'
-    const r = retrievability(elapsedDays, Math.max(0.1, stability));
-    const sameDay = elapsedDays < 1;
+    const curS = Math.max(0.1, stability || Math.max(1, card.scheduledDays || initStability(3)));
+    const curD = difficulty || initDifficulty(3);
+    const sameDay = Boolean(card.lastReviewAt) && calendarDays === 0;
+    const elapsedForFsrs = sameDay
+      ? rawElapsedDays
+      : Math.max(1, card.lastReviewAt ? calendarDays : (card.scheduledDays || 1));
+    const r = retrievability(elapsedForFsrs, curS);
 
     if (rating === 1) {
       lapses += 1;
-      difficulty = nextDifficulty(difficulty || initDifficulty(3), 1);
-      stability = sameDay ? shortTermStability(stability, 1) : nextForgetStability(difficulty, stability, r);
+      // FSRS-5: nextForgetStability usa a dificuldade atual (antes da atualização)
+      stability = sameDay ? shortTermStability(curS, 1) : nextForgetStability(curD, curS, r);
+      difficulty = nextDifficulty(curD, 1);
       nextState = 'relearning';
       step = 0;
       intervalMs = relearnSteps[0] * MS_MIN;
+      dueAt = now + intervalMs;
     } else {
-      const nextD = nextDifficulty(difficulty || initDifficulty(3), rating);
-      const sHard = sameDay ? shortTermStability(stability, 2) : nextRecallStability(difficulty, stability, r, 2);
-      const sGood = sameDay ? shortTermStability(stability, 3) : nextRecallStability(difficulty, stability, r, 3);
-      const sEasy = sameDay ? shortTermStability(stability, 4) : nextRecallStability(difficulty, stability, r, 4);
+      const nextD = nextDifficulty(curD, rating);
+      const sHard = sameDay ? shortTermStability(curS, 2) : nextRecallStability(curD, curS, r, 2);
+      const sGood = sameDay ? shortTermStability(curS, 3) : nextRecallStability(curD, curS, r, 3);
+      const sEasy = sameDay ? shortTermStability(curS, 4) : nextRecallStability(curD, curS, r, 4);
 
       let hardDays = nextIntervalDays(sHard, cfg.desiredRetention);
       let goodDays = nextIntervalDays(sGood, cfg.desiredRetention);
       let easyDays = nextIntervalDays(sEasy, cfg.desiredRetention);
 
       // Garantir ordenação estrita dos intervalos (padrão Anki FSRS)
-      hardDays = Math.min(hardDays, goodDays);
-      goodDays = Math.max(goodDays, hardDays + (hardDays === goodDays ? 1 : 0));
-      easyDays = Math.max(easyDays, goodDays + 1);
+      hardDays = clampInt(Math.min(hardDays, goodDays), 1, MAX_INTERVAL_DAYS);
+      goodDays = clampInt(Math.max(goodDays, hardDays + 1), 1, MAX_INTERVAL_DAYS);
+      easyDays = clampInt(Math.max(easyDays, goodDays + 1), 1, MAX_INTERVAL_DAYS);
 
       difficulty = nextD;
       nextState = 'review';
@@ -695,15 +755,16 @@ export function scheduleCard(
         scheduledDays = easyDays;
       }
       intervalMs = scheduledDays * MS_DAY;
+      dueAt = addLocalDaysStartMs(now, scheduledDays);
     }
   }
 
   return {
     state: nextState,
-    dueAt: now + intervalMs,
+    dueAt,
     stability: Number(stability.toFixed(4)),
     difficulty: Number(difficulty.toFixed(4)),
-    elapsedDays: Number(elapsedDays.toFixed(3)),
+    elapsedDays: Number(rawElapsedDays.toFixed(3)),
     scheduledDays,
     reps,
     lapses,
@@ -740,7 +801,9 @@ export interface DueBreakdown {
 }
 
 export function isBuriedToday(card: Flashcard, today = todayKey()): boolean {
-  return Boolean(card.buriedUntil && card.buriedUntil >= today);
+  // buriedUntil guarda a data em que o card volta a ficar disponível (ex.: amanhã),
+  // portanto fica enterrado somente enquanto today < buriedUntil.
+  return Boolean(card.buriedUntil && card.buriedUntil > today);
 }
 
 export interface TodayLogCounts {
@@ -751,7 +814,15 @@ export interface TodayLogCounts {
   todayStr: string;
 }
 
-export function countTodayLogs(logs: FlashcardReviewLog[], now = Date.now()): TodayLogCounts {
+export interface TodayLogIndex {
+  all: TodayLogCounts;
+  byDeck: Map<string, { newDoneToday: number; reviewDoneToday: number }>;
+  startOfTodayMs: number;
+  endOfTodayMs: number;
+  todayStr: string;
+}
+
+export function indexTodayLogsByDeck(logs: FlashcardReviewLog[], now = Date.now()): TodayLogIndex {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
   const startOfTodayMs = start.getTime();
@@ -762,13 +833,60 @@ export function countTodayLogs(logs: FlashcardReviewLog[], now = Date.now()): To
 
   let newDoneToday = 0;
   let reviewDoneToday = 0;
+  const byDeck = new Map<string, { newDoneToday: number; reviewDoneToday: number }>();
+
   for (let i = 0; i < logs.length; i++) {
     const log = logs[i];
     if (log.reviewedAt < startOfTodayMs || log.reviewedAt > endOfTodayMs) continue;
-    if (log.prevState === 'new') newDoneToday++;
-    else if (log.prevState === 'review') reviewDoneToday++;
+    const isNew = log.prevState === 'new';
+    const isRev = log.prevState === 'review';
+    if (!isNew && !isRev) continue;
+    if (isNew) newDoneToday++;
+    else reviewDoneToday++;
+
+    const key = log.subjectId || '_none';
+    let entry = byDeck.get(key);
+    if (!entry) {
+      entry = { newDoneToday: 0, reviewDoneToday: 0 };
+      byDeck.set(key, entry);
+    }
+    if (isNew) entry.newDoneToday++;
+    else entry.reviewDoneToday++;
   }
-  return { newDoneToday, reviewDoneToday, startOfTodayMs, endOfTodayMs, todayStr };
+
+  return {
+    all: { newDoneToday, reviewDoneToday, startOfTodayMs, endOfTodayMs, todayStr },
+    byDeck,
+    startOfTodayMs,
+    endOfTodayMs,
+    todayStr,
+  };
+}
+
+export function todayCountsForDecks(index: TodayLogIndex, deckIds: Iterable<string>): TodayLogCounts {
+  let newDoneToday = 0;
+  let reviewDoneToday = 0;
+  const seen = new Set<string>();
+  for (const id of deckIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const entry = index.byDeck.get(id);
+    if (entry) {
+      newDoneToday += entry.newDoneToday;
+      reviewDoneToday += entry.reviewDoneToday;
+    }
+  }
+  return {
+    newDoneToday,
+    reviewDoneToday,
+    startOfTodayMs: index.startOfTodayMs,
+    endOfTodayMs: index.endOfTodayMs,
+    todayStr: index.todayStr,
+  };
+}
+
+export function countTodayLogs(logs: FlashcardReviewLog[], now = Date.now()): TodayLogCounts {
+  return indexTodayLogsByDeck(logs, now).all;
 }
 
 export interface ReviewOrderMaps {
@@ -911,7 +1029,7 @@ export function buildReviewQueue(
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
     if (c.suspended) continue;
-    if (c.buriedUntil && c.buriedUntil >= today) continue;
+    if (isBuriedToday(c, today)) continue;
 
     if (c.state === 'learning' || c.state === 'relearning') {
       if (c.dueAt <= now) learning.push(c);

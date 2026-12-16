@@ -5,6 +5,7 @@ import type { Task } from '../lib/types';
 import { addDays, dayKey, inkHex, relDay, shortDate, todayKey } from '../lib/util';
 import { Check, Empty, Select, inkVar } from '../components/ui';
 import { ask } from '../lib/confirm';
+import { getBindingLabel } from '../lib/keybindings';
 
 type Filter = 'hoje' | 'semana' | 'todas' | 'feitas';
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
@@ -52,8 +53,11 @@ export default function Tasks() {
   const tasksOpen = useStore((s) => s.tasksOpen);
   const tasks = useStore((s) => s.data.tasks);
   const subjects = useStore((s) => s.data.subjects);
+  const keybindings = useStore((s) => s.data.settings.keybindings);
+  const minuteTick = useStore((s) => Math.floor(s.now / 60000));
   const { addTask, toggleTasks } = useStore.getState();
-  const today = todayKey();
+  const today = useMemo(() => todayKey(minuteTick * 60000), [minuteTick]);
+  const tasksShortcut = getBindingLabel('nav:tarefas', keybindings);
 
   const [rect, setRect] = useState<PadRect>(loadRect);
   const [interacting, setInteracting] = useState(false);
@@ -281,7 +285,7 @@ export default function Tasks() {
               className="icon-btn sm"
               onClick={() => toggleTasks(false)}
               aria-label="Fechar tarefas"
-              title="Fechar (Ctrl 7)"
+              title={tasksShortcut ? `Fechar (${tasksShortcut})` : 'Fechar'}
             >
               <X />
             </button>

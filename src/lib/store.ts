@@ -649,7 +649,8 @@ export const useStore = create<State>((set, get) => {
       const data = { ...mergeWithEmpty(d), timer: undefined };
       const localVideoPaths = (data.videos || []).filter((v) => v.kind === 'local').map((v) => v.source);
       if (localVideoPaths.length) bridge.videoRegister(localVideoPaths);
-      set({
+      audio.stopRadio();
+      set((s) => ({
         data,
         subjectId: data.subjects[0]?.id ?? null,
         topicId: null,
@@ -664,8 +665,21 @@ export const useStore = create<State>((set, get) => {
         summaryJump: null,
         summaryScrolls: {},
         summaryDraft: null,
+        flashcardSearch: null,
+        flashcardReviewActive: false,
+        manualSessionOpen: false,
+        commandOpen: false,
+        sound: {
+          ...s.sound,
+          stationId: null,
+          status: 'idle',
+          playlistId: null,
+          trackId: null,
+          trackPlaying: false,
+          showVideo: false,
+        },
         timer: freshTimer(data.subjects[0]?.id),
-      });
+      }));
       persistNow(data);
     },
 
@@ -1597,30 +1611,38 @@ export const useStore = create<State>((set, get) => {
         const list = d.flashcards || [];
         const target = list.find((c) => c.id === id);
         if (!target) return d;
+        const nextKind = patch.kind ?? target.kind;
         const nextHeader = patch.header !== undefined ? (patch.header.trim() || undefined) : target.header;
         const nextFront = patch.front !== undefined ? sanitizeFlashcardHtml(patch.front).trim() : target.front;
         const nextBack = patch.back !== undefined ? sanitizeFlashcardHtml(patch.back).trim() : target.back;
         const nextExtra = patch.extra !== undefined ? (sanitizeFlashcardHtml(patch.extra).trim() || undefined) : target.extra;
         const nextTags = patch.tags !== undefined ? (patch.tags.map((t) => t.trim()).filter(Boolean) || undefined) : target.tags;
-        const shouldSyncNote = target.kind === 'cloze' && (patch.header !== undefined || patch.front !== undefined || patch.extra !== undefined || patch.subjectId !== undefined || patch.topicId !== undefined || patch.tags !== undefined);
+        const shouldSyncNote =
+          target.kind === 'cloze' &&
+          nextKind === 'cloze' &&
+          (patch.header !== undefined || patch.front !== undefined || patch.extra !== undefined || patch.subjectId !== undefined || patch.topicId !== undefined || patch.tags !== undefined);
         const siblingIds = shouldSyncNote
           ? new Set(list.filter((c) => c.id !== id && isSameClozeNote(c, target)).map((c) => c.id))
           : new Set<string>();
         const noteCardIds = new Set<string>([id, ...siblingIds]);
-        const indices = target.kind === 'cloze' && patch.front !== undefined ? extractClozeIndices(nextFront) : [];
-        const resolvedNoteId = target.kind === 'cloze'
+        const indices = nextKind === 'cloze' && (patch.front !== undefined || patch.kind === 'cloze')
+          ? extractClozeIndices(nextFront)
+          : [];
+        const resolvedNoteId = nextKind === 'cloze'
           ? (target.noteId || (siblingIds.size > 0 || indices.length > 1 ? uid() : undefined))
-          : target.noteId;
+          : undefined;
 
         let updated = list.map((c) => {
           if (c.id === id) {
             return {
               ...c,
               ...patch,
+              kind: nextKind,
               noteId: resolvedNoteId,
+              clozeIndex: nextKind === 'cloze' ? (c.clozeIndex ?? indices[0] ?? 1) : undefined,
               header: nextHeader,
               front: nextFront,
-              back: (patch.kind ?? c.kind) === 'cloze' ? '' : nextBack,
+              back: nextKind === 'cloze' ? '' : nextBack,
               extra: nextExtra,
               tags: nextTags && nextTags.length ? nextTags : undefined,
               updatedAt: now,
@@ -1643,7 +1665,7 @@ export const useStore = create<State>((set, get) => {
         });
 
         // Sincroniza omissões Cloze: remove cards de índices retirados (ex.: c4) e cria os novos
-        if (target.kind === 'cloze' && patch.front !== undefined && indices.length > 0) {
+        if (nextKind === 'cloze' && indices.length > 0) {
           const validIndices = new Set(indices);
           const hasAnyKept = updated.some((c) => noteCardIds.has(c.id) && validIndices.has(c.clozeIndex || 1));
 
@@ -1753,7 +1775,13 @@ export const useStore = create<State>((set, get) => {
               updatedAt: now,
             };
           }
-          if (fcSettings.burySiblings && card.noteId && c.noteId === card.noteId && !c.suspended && c.buriedUntil !== buryDate) {
+          if (
+            fcSettings.burySiblings &&
+            c.id !== id &&
+            ((card.noteId && c.noteId === card.noteId) || isSameClozeNote(c, card)) &&
+            !c.suspended &&
+            c.buriedUntil !== buryDate
+          ) {
             buriedSiblingIds.push(c.id);
             return { ...c, buriedUntil: buryDate };
           }

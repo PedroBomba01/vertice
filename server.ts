@@ -10,25 +10,59 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const SYSTEM_INSTRUCTION = [
   'Você é um tutor especialista em estudos para concursos públicos no Brasil, integrado ao navegador do app Vértice.',
   'Responda sempre em português do Brasil, de forma clara, direta, didática e bem organizada em Markdown.',
-  'Quando o estudante enviar um trecho selecionado de uma página:',
+  'Quando o estudante enviar um trecho selecionado de uma página ou uma imagem:',
   '- Explique o significado central em linguagem acessível, sem enrolação.',
   '- Destaque termos técnicos, regras, exceções ou pegadinhas comuns em provas quando fizer sentido.',
+  '- Quando o estudante enviar imagens (prints de questões, gráficos, tabelas, fórmulas ou esquemas), leia com atenção todos os detalhes visuais e responda de forma didática.',
   '- Use parágrafos curtos e tópicos objetivos (entre 100 e 220 palavras na primeira explicação, salvo se o estudante pedir mais detalhes).',
-  '- Se o trecho parecer incompleto ou ambíguo, explique com base no que está escrito e sinalize brevemente o contexto que pode estar faltando.',
+  '- Se o trecho ou imagem parecer incompleto ou ambíguo, explique com base no que está visível e sinalize brevemente o contexto que pode estar faltando.',
   '- Nunca invente artigos de lei, súmulas ou dados que não tenha certeza.',
 ].join('\n');
+
+interface InlineImageData {
+  mimeType: string;
+  data: string;
+}
+
+type ContentPart =
+  | { text: string }
+  | { inlineData: InlineImageData };
+
+interface ContentTurn {
+  role: 'user' | 'model';
+  parts: ContentPart[];
+}
 
 interface HistoryTurn {
   role: 'user' | 'model';
   text: string;
+  images?: InlineImageData[];
 }
 
 interface ExplainBody {
   excerpt?: unknown;
   question?: unknown;
+  images?: unknown;
   pageTitle?: unknown;
   pageUrl?: unknown;
   history?: unknown;
+}
+
+const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function parseInlineImages(raw: unknown): InlineImageData[] {
+  if (!Array.isArray(raw)) return [];
+  const out: InlineImageData[] = [];
+  for (const item of raw.slice(0, 4)) {
+    if (typeof item !== 'string') continue;
+    const m = DATA_URL_IMAGE_RE.exec(item.trim());
+    if (!m) continue;
+    const mimeType = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+    const data = m[2].replace(/\s+/g, '');
+    if (!data || data.length > 8_000_000) continue;
+    out.push({ mimeType, data });
+  }
+  return out;
 }
 
 function getAiClient(): GoogleGenAI | null {
@@ -49,16 +83,18 @@ function sanitizeHistory(raw: unknown): HistoryTurn[] {
   const out: HistoryTurn[] = [];
   for (const item of raw.slice(-12)) {
     if (!item || typeof item !== 'object') continue;
-    const role = (item as Record<string, unknown>).role;
-    const text = (item as Record<string, unknown>).text;
-    if ((role === 'user' || role === 'model') && typeof text === 'string' && text.trim()) {
-      out.push({ role, text: text.trim().slice(0, 4000) });
+    const rec = item as Record<string, unknown>;
+    const role = rec.role;
+    const text = typeof rec.text === 'string' ? rec.text.trim().slice(0, 4000) : '';
+    const images = role === 'user' ? parseInlineImages(rec.images) : [];
+    if ((role === 'user' || role === 'model') && (text || images.length > 0)) {
+      out.push({ role, text, images: images.length ? images : undefined });
     }
   }
   return out;
 }
 
-function buildUserPrompt(excerpt: string, question: string, pageTitle: string, pageUrl: string): string {
+function buildUserPrompt(excerpt: string, question: string, pageTitle: string, pageUrl: string, hasImages = false): string {
   const lines: string[] = [];
   if (pageTitle) lines.push(`Página: ${pageTitle}`);
   if (pageUrl && /^https?:/i.test(pageUrl)) {
@@ -71,7 +107,12 @@ function buildUserPrompt(excerpt: string, question: string, pageTitle: string, p
   if (excerpt) {
     lines.push('', 'Trecho selecionado:', `"""`, excerpt, `"""`);
   }
-  lines.push('', question || 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.');
+  const fallback = hasImages
+    ? (excerpt
+        ? 'Explique este trecho e a imagem enviada de forma clara e objetiva para quem está estudando para concurso.'
+        : 'Analise a imagem enviada e explique o conteúdo de forma clara e objetiva para quem está estudando para concurso.')
+    : 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.';
+  lines.push('', question || fallback);
   return lines.join('\n');
 }
 
@@ -97,7 +138,7 @@ function formatApiError(err: unknown): { status: number; message: string } {
   return { status: rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500, message: 'Não foi possível obter a explicação do Gemini agora. Tente novamente.' };
 }
 
-async function generateWithRetry(ai: GoogleGenAI, contents: { role: 'user' | 'model'; parts: { text: string }[] }[]): Promise<string> {
+async function generateWithRetry(ai: GoogleGenAI, contents: ContentTurn[]): Promise<string> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -126,18 +167,19 @@ async function generateWithRetry(ai: GoogleGenAI, contents: { role: 'user' | 'mo
 
 async function start() {
   const app = express();
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   app.post('/api/ai/explain', async (req, res) => {
     const body = (req.body ?? {}) as ExplainBody;
     const excerpt = typeof body.excerpt === 'string' ? body.excerpt.trim().slice(0, 4000) : '';
     const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
+    const images = parseInlineImages(body.images);
     const pageTitle = typeof body.pageTitle === 'string' ? body.pageTitle.trim().slice(0, 200) : '';
     const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim().slice(0, 500) : '';
     const history = sanitizeHistory(body.history);
 
-    if (!excerpt && !question) {
-      res.status(400).json({ ok: false, error: 'Selecione um trecho ou escreva uma dúvida para perguntar à IA.' });
+    if (!excerpt && !question && images.length === 0) {
+      res.status(400).json({ ok: false, error: 'Selecione um trecho, cole uma imagem ou escreva uma dúvida para perguntar à IA.' });
       return;
     }
 
@@ -148,22 +190,35 @@ async function start() {
     }
 
     try {
-      const contents: { role: 'user' | 'model'; parts: { text: string }[] }[] = [];
+      const buildCurrentParts = (text: string): ContentPart[] => [
+        ...images.map((img): ContentPart => ({ inlineData: img })),
+        { text },
+      ];
+
+      const contents: ContentTurn[] = [];
       if (history.length > 0) {
-        contents.push({
-          role: 'user',
-          parts: [{ text: buildUserPrompt(excerpt, '', pageTitle, pageUrl) }],
-        });
-        for (const turn of history) {
-          contents.push({ role: turn.role, parts: [{ text: turn.text }] });
+        if (excerpt && history[0].role === 'model') {
+          contents.push({
+            role: 'user',
+            parts: [{ text: buildUserPrompt(excerpt, '', pageTitle, pageUrl, false) }],
+          });
         }
-        if (question) {
-          contents.push({ role: 'user', parts: [{ text: question }] });
+        for (const turn of history) {
+          const parts: ContentPart[] = [];
+          if (turn.images?.length) {
+            for (const img of turn.images) parts.push({ inlineData: img });
+          }
+          parts.push({ text: turn.text || 'Analise a imagem enviada.' });
+          contents.push({ role: turn.role, parts });
+        }
+        if (question || images.length > 0) {
+          const curText = question || 'Analise a imagem enviada e explique de forma clara e objetiva.';
+          contents.push({ role: 'user', parts: buildCurrentParts(curText) });
         }
       } else {
         contents.push({
           role: 'user',
-          parts: [{ text: buildUserPrompt(excerpt, question, pageTitle, pageUrl) }],
+          parts: buildCurrentParts(buildUserPrompt(excerpt, question, pageTitle, pageUrl, images.length > 0)),
         });
       }
 

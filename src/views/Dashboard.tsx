@@ -32,10 +32,12 @@ export default function Dashboard() {
   const summaries = useStore((s) => s.data.summaries) || [];
   const lastStudied = useStore((s) => s.data.lastStudied);
   const { go, selectSubject, openTopic, openPdf, openSummary, setCourseTab, updateTask, toggleTasks } = useStore.getState();
-  const today = todayKey();
+  const minuteTick = useStore((s) => Math.floor(s.now / 60000));
+  const nowMs = minuteTick * 60000 + 59999;
+  const today = useMemo(() => todayKey(nowMs), [nowMs]);
   const dueFlashcards = useMemo(
-    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards),
-    [flashcards, flashcardLogs, settings.flashcards],
+    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards, nowMs),
+    [flashcards, flashcardLogs, settings.flashcards, nowMs],
   );
 
   const [rangeDays, setRangeDays] = useState<RangeDays>(loadSavedRange);

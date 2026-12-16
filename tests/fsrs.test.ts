@@ -5,6 +5,7 @@ import {
   buildDailyReviewSeries,
   buildDeckHierarchy,
   buildReviewQueue,
+  calendarDaysBetween,
   canDropDeck,
   clampFlashcardImageWidth,
   createInitialFlashcardFields,
@@ -16,6 +17,8 @@ import {
   formatIntervalPt,
   groupFlashcardsForBrowse,
   hasFlashcardContent,
+  indexTodayLogsByDeck,
+  isBuriedToday,
   isSafeFlashcardImageDataUrl,
   markdownToFlashcardHtml,
   moveDeckInLayout,
@@ -34,9 +37,11 @@ import {
   sanitizeDeckLayout,
   sanitizeFlashcardHtml,
   scheduleCard,
+  todayCountsForDecks,
   tomorrowKey,
   updateFlashcardImageWidthInHtml,
 } from '../src/lib/fsrs';
+import { dayKey } from '../src/lib/util';
 import JSZip from 'jszip';
 import initSqlJs from 'sql.js';
 import {
@@ -1275,5 +1280,223 @@ describe('fila aleatória multi-baralho ("Revisar agora") e detecção automáti
     assert.equal(clearedSubj, 'Anulação, sumula-473');
   });
 });
+
+describe('auditoria FSRS-5 e regras Anki', () => {
+  it('respeita invariantes matemáticas do FSRS-5 (R(S,S)=0.9, lapso com dificuldade pré-atualização e ordenação estrita)', () => {
+    // R(S, S) deve ser exatamente 0.9 pela curva de esquecimento do FSRS-5 (DECAY=-0.5, FACTOR=19/81)
+    assert.ok(Math.abs(retrievability(10, 10) - 0.9) < 1e-9);
+    assert.ok(Math.abs(retrievability(36.5, 36.5) - 0.9) < 1e-9);
+    assert.equal(retrievability(0, 10), 1);
+
+    // Card em revisão com S=20, D=5, revisado exatamente após 20 dias (R=0.9)
+    const lastAt = new Date(2026, 6, 1, 14, 0, 0).getTime();
+    const reviewAt = new Date(2026, 6, 21, 14, 0, 0).getTime();
+    const card = makeCard({
+      state: 'review',
+      stability: 20,
+      difficulty: 5,
+      scheduledDays: 20,
+      reps: 4,
+      lapses: 0,
+      lastReviewAt: lastAt,
+      dueAt: reviewAt,
+    });
+
+    const p = previewRatings(card, reviewAt);
+    // Ordenação estrita dos intervalos em revisão
+    assert.equal(p[1].state, 'relearning');
+    assert.equal(p[1].lapses, 1);
+    assert.equal(p[2].state, 'review');
+    assert.equal(p[3].state, 'review');
+    assert.equal(p[4].state, 'review');
+    assert.ok(p[2].scheduledDays < p[3].scheduledDays);
+    assert.ok(p[3].scheduledDays < p[4].scheduledDays);
+    assert.ok(p[3].stability > card.stability);
+    assert.ok(p[4].stability > p[3].stability);
+
+    // Verifica que nextForgetStability usa D pré-atualização (curD = 5) conforme FSRS-5 oficial:
+    // sNew = w11 * 5^(-w12) * ((20+1)^w13 - 1) * exp((1 - 0.9) * w14)
+    const w = [
+      0.40255, 1.18385, 3.173, 15.69105,
+      7.1949, 0.5345, 1.4604, 0.0046,
+      1.54575, 0.1192, 1.01925, 1.9395,
+      0.11, 0.29605, 2.2698, 0.2315,
+      2.9898, 0.51655, 0.6621,
+    ];
+    const expectedForgetS = Math.min(
+      w[11] * Math.pow(5, -w[12]) * (Math.pow(21, w[13]) - 1) * Math.exp(0.1 * w[14]),
+      20 / Math.exp(w[17] * w[18]),
+    );
+    assert.ok(Math.abs(p[1].stability - expectedForgetS) < 0.01);
+  });
+
+  it('trata revisão à noite seguida da manhã seguinte (< 24h) como dia seguinte e revisão no mesmo dia como curto prazo', () => {
+    const lateNight = new Date(2026, 6, 15, 23, 30, 0).getTime();
+    const nextMorning = new Date(2026, 6, 16, 8, 0, 0).getTime(); // apenas 8h30 depois, mas dia civil seguinte
+    const sameDayLater = new Date(2026, 6, 15, 23, 50, 0).getTime(); // mesmo dia civil
+
+    assert.equal(calendarDaysBetween(lateNight, nextMorning), 1);
+    assert.equal(calendarDaysBetween(lateNight, sameDayLater), 0);
+
+    const card = makeCard({
+      state: 'review',
+      stability: 3.173,
+      difficulty: 5.5,
+      scheduledDays: 1,
+      reps: 2,
+      lastReviewAt: lateNight,
+      dueAt: new Date(2026, 6, 16, 0, 0, 0).getTime(),
+    });
+
+    const morningHard = scheduleCard(card, 2, nextMorning);
+    const morningGood = scheduleCard(card, 3, nextMorning);
+    const morningEasy = scheduleCard(card, 4, nextMorning);
+    // Na manhã seguinte (1 dia de calendário), deve usar nextRecallStability (cresce estabilidade no Bom/Fácil e mantém ordem estrita)
+    assert.ok(morningGood.stability > card.stability);
+    assert.ok(morningHard.stability > card.stability);
+    assert.ok(morningHard.scheduledDays < morningGood.scheduledDays);
+    assert.ok(morningGood.scheduledDays < morningEasy.scheduledDays);
+
+    // Revisão no mesmo dia civil usa shortTermStability (no Difícil, w17*(2-3+w18) < 0 reduz ligeiramente S)
+    const sameDayHard = scheduleCard(card, 2, sameDayLater);
+    assert.ok(sameDayHard.stability < card.stability);
+  });
+
+  it('não aplica shortTermStability duas vezes no Fácil em aprendizagem/reaprendizagem e trata card atrasado de outro dia', () => {
+    const start = new Date(2026, 6, 15, 10, 0, 0).getTime();
+    const learningCard = makeCard({
+      state: 'learning',
+      step: 1, // último passo de '1 10' -> Bom e Fácil ambos graduam
+      stability: 3.173,
+      difficulty: 5.28,
+      reps: 1,
+      lastReviewAt: start,
+      dueAt: start + 10 * 60 * 1000,
+    });
+
+    const reviewAt = start + 10 * 60 * 1000;
+    const good = scheduleCard(learningCard, 3, reviewAt);
+    const easy = scheduleCard(learningCard, 4, reviewAt);
+
+    assert.equal(good.state, 'review');
+    assert.equal(easy.state, 'review');
+    assert.ok(easy.scheduledDays > good.scheduledDays);
+    // Estabilidade salva do Fácil deve corresponder a uma única aplicação de shortTermStability (não dobrada)
+    const expectedSingleEasyS = 3.173 * Math.exp(0.51655 * (4 - 3 + 0.6621));
+    assert.ok(Math.abs(easy.stability - expectedSingleEasyS) < 0.01);
+    assert.equal(
+      easy.scheduledDays,
+      Math.max(good.scheduledDays + 1, nextIntervalDays(easy.stability, DEFAULT_FLASHCARD_SETTINGS.desiredRetention)),
+    );
+
+    // Card deixado em aprendizagem ontem e revisado hoje (calendarDays >= 1) usa estabilidade de longo prazo
+    const twoDaysLater = new Date(2026, 6, 17, 10, 0, 0).getTime();
+    const overdueGood = scheduleCard(learningCard, 3, twoDaysLater);
+    assert.equal(overdueGood.state, 'review');
+    assert.ok(overdueGood.stability > good.stability);
+  });
+
+  it('segue as regras do Anki para o botão Difícil nos passos de aprendizagem e alinha dueAt ao início do dia', () => {
+    // 1 passo ('10'): Difícil = 10 * 1.5 = 15 min
+    const singleStepCard = makeCard({ state: 'learning', step: 0, stability: 1, difficulty: 5, lastReviewAt: NOW });
+    const hardSingle = scheduleCard(singleStepCard, 2, NOW + 60_000, { learningSteps: '10' });
+    assert.equal(hardSingle.intervalMs, 15 * 60 * 1000);
+
+    // 2+ passos ('1 10 30'): no passo 0, Difícil = média (1+10)/2 = 6 min; no passo 1, repete o passo atual (10 min)
+    const step0Hard = scheduleCard(singleStepCard, 2, NOW + 60_000, { learningSteps: '1 10 30' });
+    assert.equal(step0Hard.intervalMs, 6 * 60 * 1000);
+
+    const step1Card = makeCard({ state: 'learning', step: 1, stability: 2, difficulty: 5, lastReviewAt: NOW });
+    const step1Hard = scheduleCard(step1Card, 2, NOW + 60_000, { learningSteps: '1 10 30' });
+    assert.equal(step1Hard.intervalMs, 10 * 60 * 1000);
+
+    // Graduação para revisão alinha dueAt para 00:00 local do dia alvo
+    const graduated = scheduleCard(makeCard(), 4, NOW);
+    const dueDate = new Date(graduated.dueAt);
+    assert.equal(dueDate.getHours(), 0);
+    assert.equal(dueDate.getMinutes(), 0);
+    assert.equal(calendarDaysBetween(NOW, graduated.dueAt), graduated.scheduledDays);
+  });
+
+  it('resiste a dados corrompidos de stability/difficulty sem gerar NaN ou Infinity', () => {
+    const corrupted = makeCard({
+      state: 'review',
+      stability: Number.NaN,
+      difficulty: -99,
+      scheduledDays: 0,
+      lastReviewAt: NOW - 3 * DAY_MS,
+    });
+    for (const r of [1, 2, 3, 4] as const) {
+      const out = scheduleCard(corrupted, r, NOW);
+      assert.ok(Number.isFinite(out.stability) && out.stability >= 0.1);
+      assert.ok(Number.isFinite(out.difficulty) && out.difficulty >= 1 && out.difficulty <= 10);
+      assert.ok(Number.isFinite(out.dueAt) && out.dueAt > 0);
+    }
+  });
+
+  it('enterra irmãos Cloze apenas no dia atual e libera automaticamente no dia seguinte', () => {
+    const today = dayKey(NOW);
+    const tomorrow = tomorrowKey(NOW);
+    const sibling = makeCard({ id: 'fc-sib', buriedUntil: tomorrow });
+
+    assert.equal(isBuriedToday(sibling, today), true);
+    assert.equal(isBuriedToday(sibling, tomorrow), false);
+    assert.equal(isBuriedToday(sibling, dayKey(NOW + 2 * DAY_MS)), false);
+  });
+
+  it('isola limites diários por baralho e agrega subárvores sem bloquear outros baralhos', () => {
+    const logs: FlashcardReviewLog[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `log-a-${i}`,
+      cardId: `card-a-${i}`,
+      subjectId: 'deck-a',
+      rating: 3,
+      prevState: 'new',
+      nextState: 'learning',
+      reviewedAt: NOW - 1000 * (i + 1),
+      elapsedDays: 0,
+      scheduledDays: 0,
+      durationMs: 3000,
+    }));
+    logs.push({
+      id: 'log-child-1',
+      cardId: 'card-child-1',
+      subjectId: 'deck-a-child',
+      rating: 3,
+      prevState: 'review',
+      nextState: 'review',
+      reviewedAt: NOW - 500,
+      elapsedDays: 2,
+      scheduledDays: 5,
+      durationMs: 4000,
+    });
+
+    const idx = indexTodayLogsByDeck(logs, NOW);
+    const countsA = todayCountsForDecks(idx, ['deck-a']);
+    const countsB = todayCountsForDecks(idx, ['deck-b']);
+    const countsParentTree = todayCountsForDecks(idx, ['deck-a', 'deck-a-child', 'deck-a']);
+
+    assert.equal(countsA.newDoneToday, 20);
+    assert.equal(countsB.newDoneToday, 0);
+    assert.equal(countsParentTree.newDoneToday, 20);
+    assert.equal(countsParentTree.reviewDoneToday, 1);
+
+    // Baralho B ainda tem cota cheia de novos mesmo após Baralho A atingir 20 novos hoje
+    const deckBCards = [
+      makeCard({ id: 'b-1', subjectId: 'deck-b' }),
+      makeCard({ id: 'b-2', subjectId: 'deck-b' }),
+    ];
+    const queueB = buildReviewQueue(deckBCards, [], { dailyNewLimit: 20 }, NOW, countsB);
+    assert.equal(queueB.newCount, 2);
+  });
+
+  it('formata intervalos limítrofes sem mostrar "24 h" nem quebrar com valores inválidos', () => {
+    assert.equal(formatIntervalPt(23.6 * 60 * 60 * 1000), '1 dia');
+    assert.equal(formatIntervalPt(24 * 60 * 60 * 1000), '1 dia');
+    assert.equal(formatIntervalPt(0), '1 min');
+    assert.equal(formatIntervalPt(Number.NaN), '1 min');
+    assert.equal(formatIntervalPt(-5000), '1 min');
+  });
+});
+
 
 

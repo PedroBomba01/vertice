@@ -154,15 +154,16 @@ let audio: HTMLAudioElement | null = null;
 let radioListener: (s: RadioStatus) => void = () => {};
 let currentUrls: string[] = [];
 let urlIndex = 0;
+let playSeq = 0;
 
 export function onRadioStatus(fn: (s: RadioStatus) => void) { radioListener = fn; }
 
-function tryNextUrl() {
-  if (!audio || !currentUrls.length) return;
+function tryNextUrl(seq: number) {
+  if (seq !== playSeq || !audio || !currentUrls.length) return;
   urlIndex++;
   if (urlIndex < currentUrls.length) {
     audio.src = currentUrls[urlIndex];
-    audio.play().catch(() => tryNextUrl());
+    audio.play().catch(() => tryNextUrl(seq));
   } else {
     radioListener('error');
   }
@@ -174,22 +175,24 @@ function ensureAudio() {
   audio.preload = 'none';
   (audio as any).referrerPolicy = 'no-referrer';
   audio.setAttribute('referrerpolicy', 'no-referrer');
-  audio.addEventListener('playing', () => radioListener('playing'));
-  audio.addEventListener('waiting', () => radioListener('loading'));
-  audio.addEventListener('error', () => { if (currentUrls.length) tryNextUrl(); });
+  audio.addEventListener('playing', () => { if (currentUrls.length) radioListener('playing'); });
+  audio.addEventListener('waiting', () => { if (currentUrls.length) radioListener('loading'); });
+  audio.addEventListener('error', () => { if (currentUrls.length) tryNextUrl(playSeq); });
   return audio;
 }
 
 export function playRadio(urls: string[], volume: number) {
   const a = ensureAudio();
+  const seq = ++playSeq;
   currentUrls = urls; urlIndex = 0;
   a.src = urls[0];
   a.volume = volume;
   radioListener('loading');
-  a.play().catch(() => tryNextUrl());
+  a.play().catch(() => tryNextUrl(seq));
 }
 export function pauseRadio() {
   if (!audio) return;
+  playSeq++;
   currentUrls = [];
   audio.pause();
   audio.removeAttribute('src');
@@ -198,6 +201,7 @@ export function pauseRadio() {
 }
 export function stopRadio() {
   if (!audio) return;
+  playSeq++;
   currentUrls = [];
   audio.pause();
   audio.removeAttribute('src');

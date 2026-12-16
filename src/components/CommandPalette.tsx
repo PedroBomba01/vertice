@@ -8,8 +8,6 @@ import { resolveEffectiveSidebarCollapsed, useStore } from '../lib/store';
 import { usePresence } from '../lib/motion';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { stripHtmlToText } from '../lib/fsrs';
-import { SessionModal } from './SessionModal';
-import { todayKey } from '../lib/util';
 
 interface CommandItem {
   id: string;
@@ -43,7 +41,6 @@ export default function CommandPalette() {
 
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
-  const [logOpen, setLogOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -70,7 +67,7 @@ export default function CommandPalette() {
         id: 'act:new-flashcard',
         group: 'Ações rápidas',
         title: 'Novo flashcard',
-        subtitle: 'Criar card com cores automáticas ou IA',
+        subtitle: 'Criar cartão Básico ou Cloze com atalhos',
         icon: <Plus size={15} />,
         keywords: 'novo flashcard criar card anki cloze revisao',
         run: () => { close(); openFlashcardModal(); },
@@ -82,7 +79,7 @@ export default function CommandPalette() {
         subtitle: 'Adicionar sessão fora do cronômetro',
         icon: <Clock size={15} />,
         keywords: 'registrar estudo manual sessao tempo horas minutos foco',
-        run: () => { close(); setLogOpen(true); },
+        run: () => { close(); st.setManualSessionOpen(true); },
       },
       {
         id: 'act:sidebar',
@@ -388,15 +385,13 @@ export default function CommandPalette() {
     activeEl?.scrollIntoView({ block: 'nearest' });
   }, [idx, open]);
 
-  if (!mounted && !logOpen) return null;
+  if (!mounted) return null;
 
   return (
-    <>
-      {mounted && (
-        <div
-          className={`overlay cmd-overlay${closing ? ' closing' : ''}`}
-          onMouseDown={(e) => e.target === e.currentTarget && close()}
-        >
+    <div
+      className={`overlay cmd-overlay${closing ? ' closing' : ''}`}
+      onMouseDown={(e) => e.target === e.currentTarget && close()}
+    >
           <div
             className={`cmd-box${closing ? ' closing' : ''}`}
             role="dialog"
@@ -467,8 +462,5 @@ export default function CommandPalette() {
             </div>
           </div>
         </div>
-      )}
-      {logOpen && <SessionModal defaultDate={todayKey()} onClose={() => setLogOpen(false)} />}
-    </>
   );
 }

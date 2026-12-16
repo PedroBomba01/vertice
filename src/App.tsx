@@ -411,16 +411,6 @@ export default function App() {
       <div className="side-shell" aria-hidden={effectiveSidebarCollapsed || undefined}>
         <Sidebar />
       </div>
-      <button
-        type="button"
-        className={`side-reopen${effectiveSidebarCollapsed ? ' show' : ''}`}
-        onClick={() => useStore.getState().toggleSidebar(false)}
-        aria-label="Abrir barra lateral"
-        title={sidebarHint ? `Abrir barra lateral (${sidebarHint})` : 'Abrir barra lateral'}
-        tabIndex={effectiveSidebarCollapsed ? 0 : -1}
-      >
-        <PanelLeftOpen size={15} />
-      </button>
       <div className="main-wrap">
         <Guard key={view}>
         {view === 'pdf' && <Pdfs />}
@@ -440,6 +430,17 @@ export default function App() {
         </Guard>
         <Browser visible={view === 'web'} />
       </div>
+      <button
+        type="button"
+        className={`side-reopen${effectiveSidebarCollapsed ? ' show' : ''}`}
+        onClick={() => useStore.getState().toggleSidebar(false)}
+        aria-label="Abrir barra lateral"
+        title={sidebarHint ? `Abrir barra lateral (${sidebarHint})` : 'Abrir barra lateral'}
+        tabIndex={effectiveSidebarCollapsed ? 0 : -1}
+      >
+        <PanelLeftOpen size={15} />
+      </button>
+      <CollapsedTimer visible={effectiveSidebarCollapsed && timer.running && view !== 'foco'} />
       <Tasks />
       <CommandPalette />
       {manualSessionOpen && <SessionModal onClose={() => useStore.getState().setManualSessionOpen(false)} />}
@@ -474,9 +475,10 @@ function Sidebar() {
   const { start, pause, playStation, toggleStationPlay, setRadioVolume, playTrack, toggleTrackPlay, nextTrack, prevTrack, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
+  const minuteTick = Math.floor(now / 60000);
   const dueFlashcardsCount = useMemo(
-    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards).totalDue,
-    [flashcards, flashcardLogs, settings.flashcards],
+    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards, minuteTick * 60000 + 59999).totalDue,
+    [flashcards, flashcardLogs, settings.flashcards, minuteTick],
   );
 
   const elapsed = timerTotalElapsed(timer, now);
@@ -723,12 +725,70 @@ function Sidebar() {
             title="Reconhecida automaticamente ao estudar (clique para ajustar manualmente)"
             options={[
               { value: '', label: 'Sem matéria' },
+              ...(timer.subjectId === ANKI_SUBJECT_ID ? [{ value: ANKI_SUBJECT_ID, label: 'Anki', dotColor: 'var(--water)' }] : []),
               ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
             ]}
           />
         </div>
       </div>
     </aside>
+  );
+}
+
+function CollapsedTimer({ visible }: { visible: boolean }) {
+  const timer = useStore((s) => s.timer);
+  const now = useStore((s) => s.now);
+  const subjects = useStore((s) => s.data.subjects);
+  const { pause, go } = useStore.getState();
+
+  const elapsed = timerTotalElapsed(timer, now);
+  const clock = fmtStopwatch(elapsed);
+  const activeSubject = timer.subjectId && timer.subjectId !== ANKI_SUBJECT_ID
+    ? subjects.find((s) => s.id === timer.subjectId)
+    : undefined;
+  const label = timer.subjectId === ANKI_SUBJECT_ID
+    ? 'Anki'
+    : activeSubject?.name || 'Cronômetro';
+
+  // Congela o texto exibido durante a animação de saída para evitar saltos visuais ao pausar ou zerar
+  const lastSnapRef = useRef({ clock, label });
+  if (visible) {
+    lastSnapRef.current = { clock, label };
+  }
+  const display = visible ? { clock, label } : lastSnapRef.current;
+
+  return (
+    <div
+      className={`side-timer-float${visible ? ' show' : ''}`}
+      role="region"
+      aria-label="Cronômetro em andamento"
+      aria-hidden={!visible || undefined}
+    >
+      <span className="stf-dot" aria-hidden="true" />
+      <button
+        type="button"
+        className="stf-info"
+        onClick={() => go('foco')}
+        title={`${display.label} — abrir cronômetro e histórico`}
+        tabIndex={visible ? 0 : -1}
+      >
+        <span className="stf-clock num">{display.clock}</span>
+        <span className="stf-label">{display.label}</span>
+      </button>
+      <button
+        type="button"
+        className="icon-btn sm stf-pause"
+        onClick={(e) => {
+          e.stopPropagation();
+          pause();
+        }}
+        aria-label="Pausar cronômetro"
+        title="Pausar cronômetro"
+        tabIndex={visible ? 0 : -1}
+      >
+        <Pause size={14} />
+      </button>
+    </div>
   );
 }
 

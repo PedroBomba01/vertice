@@ -21,7 +21,7 @@ export interface SummaryAssetFile { relPath: string; dataUrl: string }
 export interface SummaryImportResult { markdown: string; fileName: string; assets: SummaryAssetFile[] }
 export interface SummaryBatchImportItem extends SummaryImportResult { folderName?: string }
 export interface SummaryBatchImportResult { sourceName: string; items: SummaryBatchImportItem[] }
-export interface WebAskAiPayload { text: string; url?: string; title?: string }
+export interface WebAskAiPayload { text: string; url?: string; title?: string; fromWebview?: boolean }
 export interface WebSearchCardsPayload { text: string; url?: string; title?: string }
 export interface WebFlashcardPayload { text?: string; imageDataUrl?: string; url?: string; title?: string }
 export interface WebSnipPayload { url?: string; title?: string }
@@ -58,10 +58,11 @@ export interface NativeContextMenuPayload {
   y: number;
   items: NativeContextMenuItem[];
 }
-export interface AiExplainTurn { role: 'user' | 'model'; text: string }
+export interface AiExplainTurn { role: 'user' | 'model'; text: string; images?: string[] }
 export interface AiExplainRequest {
   excerpt: string;
   question?: string;
+  images?: string[];
   pageTitle?: string;
   pageUrl?: string;
   history?: AiExplainTurn[];

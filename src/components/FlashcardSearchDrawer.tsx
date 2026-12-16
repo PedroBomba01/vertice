@@ -196,12 +196,15 @@ function FlashcardSearchDrawer({
     clearFcDrawerLayout('search');
   }, []);
 
-  // Fecha com Esc quando não houver overlay ou popup por cima
+  // Fecha com Esc quando não houver overlay, popup ou widget de IA ativo por cima
   useEffect(() => {
     if (closing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (hasOpenBlockingOverlay() || hasOpenBlockingPopup()) return;
+      if (document.querySelector('.fc-latex-pop, .fc-table-pop, .fc-tag-sugs')) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest?.('.web-ai-widget')) return;
       e.preventDefault();
       e.stopPropagation();
       onClose();

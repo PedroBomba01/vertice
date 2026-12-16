@@ -10,10 +10,12 @@ import {
 import {
   BLOCKING_OVERLAY_SELECTOR,
   BLOCKING_POPUP_SELECTOR,
+  FLASHCARD_EDITOR_DRAWER_SELECTOR,
   FLOATING_PANEL_SELECTOR,
   hasOpenBlockingOverlay,
   hasOpenBlockingPopup,
   hasOpenFlashcardDrawer,
+  hasOpenFlashcardEditorDrawer,
   isInsideFloatingPanel,
   isInteractiveControlTarget,
   isTextInputTarget,
@@ -172,6 +174,38 @@ describe('uiGuards (atalhos, menus, modais e gaveta de flashcard)', () => {
     assert.equal(
       shouldIgnoreViewShortcut(makeTarget('DIV'), { doc: docDrawer, blockWhenDrawerOpen: false }),
       false,
+    );
+
+    // Com apenas "Procurar em cards" aberto (sem editor), atalhos da revisão funcionam fora de campos de texto
+    const docSearchOnly = makeDoc(['.fc-drawer:not(.closing)']);
+    assert.equal(hasOpenFlashcardEditorDrawer(docSearchOnly), false);
+    assert.equal(
+      shouldIgnoreViewShortcut(makeTarget('DIV'), {
+        doc: docSearchOnly,
+        blockWhenDrawerOpen: true,
+        allowSearchDrawer: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldIgnoreViewShortcut(makeTarget('INPUT'), {
+        doc: docSearchOnly,
+        blockWhenDrawerOpen: true,
+        allowSearchDrawer: true,
+      }),
+      true,
+    );
+
+    // Quando o editor de flashcards também está aberto, bloqueia atalhos da revisão
+    const docWithEditor = makeDoc(['.fc-drawer:not(.closing)', FLASHCARD_EDITOR_DRAWER_SELECTOR]);
+    assert.equal(hasOpenFlashcardEditorDrawer(docWithEditor), true);
+    assert.equal(
+      shouldIgnoreViewShortcut(makeTarget('DIV'), {
+        doc: docWithEditor,
+        blockWhenDrawerOpen: true,
+        allowSearchDrawer: true,
+      }),
+      true,
     );
   });
 

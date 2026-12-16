@@ -25,9 +25,10 @@ export default function Focus() {
   const clockParts = clockStr.split(':');
   const isLongClock = clockParts.length === 3;
   const subject = subjects.find((s) => s.id === timer.subjectId);
-  const selectedId = subject?.id;
-  const selectedLabel = subject?.name;
-  const today = todayKey();
+  const isAnkiSubject = timer.subjectId === ANKI_SUBJECT_ID;
+  const selectedId = isAnkiSubject ? ANKI_SUBJECT_ID : subject?.id;
+  const selectedLabel = isAnkiSubject ? 'Anki' : subject?.name;
+  const today = todayKey(now);
   const todays = sessions.filter((s) => dayKey(s.start) === today);
   const todayMin = todays.reduce((a, b) => a + b.minutes, 0);
   const subjMin = selectedId ? todays.filter((s) => s.subjectId === selectedId).reduce((a, b) => a + b.minutes, 0) : 0;
@@ -59,6 +60,7 @@ export default function Focus() {
                 ariaLabel="Matéria atual"
                 options={[
                   { value: '', label: 'Sem matéria' },
+                  ...(isAnkiSubject ? [{ value: ANKI_SUBJECT_ID, label: 'Anki', dotColor: 'var(--water)' }] : []),
                   ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
                 ]}
               />
@@ -641,25 +643,29 @@ function AddYoutubeModal({ playlistId, onClose }: { playlistId: string; onClose:
   const save = async (close: () => void) => {
     if (!ids.length || busy) return;
     setBusy(true);
-    const tracks: Omit<PlaylistTrack, 'id'>[] = [];
-    for (const id of ids) {
-      let title = ids.length === 1 && customTitle.trim() ? customTitle.trim() : '';
-      if (!title) {
-        const meta = await bridge.youtubeMeta(id);
-        title = meta || `Vídeo ${id}`;
+    try {
+      const tracks: Omit<PlaylistTrack, 'id'>[] = [];
+      for (const id of ids) {
+        let title = ids.length === 1 && customTitle.trim() ? customTitle.trim() : '';
+        if (!title) {
+          let meta: string | null = null;
+          try { meta = await bridge.youtubeMeta(id); } catch { meta = null; }
+          title = meta || `Vídeo ${id}`;
+        }
+        tracks.push({
+          kind: 'youtube',
+          title,
+          source: id,
+          url: `https://www.youtube.com/watch?v=${id}`,
+        });
       }
-      tracks.push({
-        kind: 'youtube',
-        title,
-        source: id,
-        url: `https://www.youtube.com/watch?v=${id}`,
-      });
+      const st = useStore.getState();
+      st.addPlaylistTracks(playlistId, tracks);
+      st.notify(tracks.length === 1 ? 'Vídeo adicionado à playlist.' : `${tracks.length} vídeos adicionados à playlist.`);
+      close();
+    } finally {
+      setBusy(false);
     }
-    const st = useStore.getState();
-    st.addPlaylistTracks(playlistId, tracks);
-    st.notify(tracks.length === 1 ? 'Vídeo adicionado à playlist.' : `${tracks.length} vídeos adicionados à playlist.`);
-    setBusy(false);
-    close();
   };
 
   return (

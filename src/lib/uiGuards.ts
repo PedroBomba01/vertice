@@ -6,6 +6,11 @@ export const BLOCKING_POPUP_SELECTOR =
 export const FLOATING_PANEL_SELECTOR =
   '.fc-drawer:not(.closing), .web-ai-widget:not(.closing), .tasks-pad:not(.closing)';
 
+export const FLASHCARD_EDITOR_DRAWER_SELECTOR = '.fc-drawer:not(.fc-search-drawer):not(.closing)';
+
+export const BLOCKING_FLOATING_PANEL_FOR_SEARCH_SELECTOR =
+  '.fc-drawer:not(.fc-search-drawer):not(.closing), .web-ai-widget:not(.closing), .tasks-pad:not(.closing)';
+
 export interface TargetLike {
   tagName?: string;
   isContentEditable?: boolean;
@@ -67,6 +72,11 @@ export function hasOpenFlashcardDrawer(doc?: QueryDocLike | null): boolean {
   return Boolean(d?.querySelector('.fc-drawer:not(.closing)'));
 }
 
+export function hasOpenFlashcardEditorDrawer(doc?: QueryDocLike | null): boolean {
+  const d = resolveDoc(doc);
+  return Boolean(d?.querySelector(FLASHCARD_EDITOR_DRAWER_SELECTOR));
+}
+
 export function isTopModalOverlay(overlayEl: unknown, doc?: QueryDocLike | null): boolean {
   const d = resolveDoc(doc);
   if (!d || !overlayEl) return false;
@@ -82,13 +92,24 @@ export function shouldIgnoreViewShortcut(
   options?: {
     doc?: QueryDocLike | null;
     blockWhenDrawerOpen?: boolean;
+    allowSearchDrawer?: boolean;
     blockOnInteractiveControls?: boolean;
   },
 ): boolean {
   const doc = resolveDoc(options?.doc);
   if (hasOpenBlockingOverlay(doc) || hasOpenBlockingPopup(doc)) return true;
-  if (options?.blockWhenDrawerOpen && hasOpenFlashcardDrawer(doc)) return true;
-  if (isInsideFloatingPanel(target)) return true;
+  if (options?.blockWhenDrawerOpen) {
+    const blockedByDrawer = options.allowSearchDrawer
+      ? hasOpenFlashcardEditorDrawer(doc)
+      : hasOpenFlashcardDrawer(doc);
+    if (blockedByDrawer) return true;
+  }
+  if (options?.allowSearchDrawer) {
+    const el = asTargetLike(target);
+    if (el?.closest?.(BLOCKING_FLOATING_PANEL_FOR_SEARCH_SELECTOR)) return true;
+  } else if (isInsideFloatingPanel(target)) {
+    return true;
+  }
   if (options?.blockOnInteractiveControls) {
     return isInteractiveControlTarget(target);
   }

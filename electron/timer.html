@@ -39,7 +39,7 @@
       user-select: none;
       -webkit-font-smoothing: antialiased;
     }
-    body { padding: 4px; }
+    body { padding: 8px 6px 10px; }
     .card {
       position: relative;
       width: 100%;
@@ -56,8 +56,24 @@
       overflow: hidden;
       -webkit-app-region: drag;
       cursor: grab;
+      opacity: 0;
+      transform: translate3d(0, 10px, 0) scale(0.95);
+      transform-origin: bottom center;
+      will-change: opacity, transform;
+      pointer-events: none;
+      transition:
+        opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+        transform 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .card.visible {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+      pointer-events: auto;
     }
     .card:active { cursor: grabbing; }
+    @media (prefers-reduced-motion: reduce) {
+      .card { transition-duration: 0.01ms !important; }
+    }
     .dot {
       width: 8px;
       height: 8px;
@@ -175,13 +191,41 @@
       card.classList.toggle('last', s.mode === 'focus' && !!s.lastMinute);
     }
 
+    let showRaf = 0;
+    function applyVisibility(visible) {
+      cancelAnimationFrame(showRaf);
+      if (visible) {
+        void card.offsetWidth;
+        showRaf = requestAnimationFrame(() => {
+          showRaf = requestAnimationFrame(() => {
+            card.classList.add('visible');
+          });
+        });
+      } else {
+        card.classList.remove('visible');
+      }
+    }
+
     if (window.timerOverlay) {
       window.timerOverlay.onState(applyState);
-      document.getElementById('btn-pause').addEventListener('click', () => window.timerOverlay.pause());
-      document.getElementById('btn-open').addEventListener('click', () => window.timerOverlay.focusApp());
-      document.getElementById('btn-close').addEventListener('click', () => window.timerOverlay.dismiss());
+      if (window.timerOverlay.onVisibility) {
+        window.timerOverlay.onVisibility(applyVisibility);
+      }
+      document.getElementById('btn-pause').addEventListener('click', () => {
+        applyVisibility(false);
+        window.timerOverlay.pause();
+      });
+      document.getElementById('btn-open').addEventListener('click', () => {
+        applyVisibility(false);
+        window.timerOverlay.focusApp();
+      });
+      document.getElementById('btn-close').addEventListener('click', () => {
+        applyVisibility(false);
+        window.timerOverlay.dismiss();
+      });
       card.addEventListener('dblclick', (e) => {
         if (e.target && e.target.closest && e.target.closest('.acts')) return;
+        applyVisibility(false);
         window.timerOverlay.focusApp();
       });
     }
