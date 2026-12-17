@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Pencil, Search, Trash2, X } from 'lucide-react';
+import { normalizeTagPath } from '../lib/fsrs';
+
+export { normalizeTagPath };
 
 export interface FilterSelectOption {
   value: string;
@@ -16,22 +19,15 @@ export interface TagTreeNode {
   children: TagTreeNode[];
 }
 
-export function normalizeTagPath(raw: string): string {
-  return raw
-    .split('::')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .join('::');
-}
-
 export function matchesTagPath(cardTags: string[], selectedPath: string): boolean {
   if (selectedPath === 'all') return true;
   const target = normalizeTagPath(selectedPath);
   if (!target) return true;
-  const prefix = `${target}::`;
+  const targetLower = target.toLowerCase();
+  const prefixLower = `${targetLower}::`;
   for (let i = 0; i < cardTags.length; i++) {
-    const norm = normalizeTagPath(cardTags[i]);
-    if (norm === target || norm.startsWith(prefix)) return true;
+    const normLower = normalizeTagPath(cardTags[i]).toLowerCase();
+    if (normLower === targetLower || normLower.startsWith(prefixLower)) return true;
   }
   return false;
 }
@@ -80,28 +76,33 @@ export function buildTagTree(groups: readonly { tags: string[] }[]): TagTreeNode
       if (parts.length === 0) continue;
 
       let parentMap = rootMap;
-      let path = '';
+      let displayPath = '';
+      let pathKey = '';
       for (let k = 0; k < parts.length; k++) {
         const seg = parts[k];
-        path = k === 0 ? seg : `${path}::${seg}`;
-        let node = parentMap.get(seg);
+        const segKey = seg.toLowerCase();
+        pathKey = k === 0 ? segKey : `${pathKey}::${segKey}`;
+        let node = parentMap.get(segKey);
         if (!node) {
+          displayPath = k === 0 ? seg : `${displayPath}::${seg}`;
           node = {
             segment: seg,
-            fullPath: path,
+            fullPath: displayPath,
             count: 0,
             childrenMap: new Map(),
           };
-          parentMap.set(seg, node);
-          allNodes.set(path, node);
+          parentMap.set(segKey, node);
+          allNodes.set(pathKey, node);
+        } else {
+          displayPath = node.fullPath;
         }
-        seenInGroup.add(path);
+        seenInGroup.add(pathKey);
         parentMap = node.childrenMap;
       }
     }
 
-    for (const p of seenInGroup) {
-      const node = allNodes.get(p);
+    for (const key of seenInGroup) {
+      const node = allNodes.get(key);
       if (node) node.count += 1;
     }
   }
@@ -306,6 +307,8 @@ export function TagTreePopover({
   onChange,
   tree,
   totalCount,
+  onRenameTag,
+  onDeleteTag,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
@@ -313,6 +316,8 @@ export function TagTreePopover({
   onChange: (next: string) => void;
   tree: TagTreeNode[];
   totalCount: number;
+  onRenameTag?: (node: TagTreeNode) => void;
+  onDeleteTag?: (node: TagTreeNode) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -383,9 +388,11 @@ export function TagTreePopover({
     nodes.map((node) => {
       const hasChildren = node.children.length > 0;
       const isExpanded = Boolean(query) || expanded.has(node.fullPath);
-      const isSelected = value === node.fullPath;
+      const valueLower = value.toLowerCase();
+      const nodeLower = node.fullPath.toLowerCase();
+      const isSelected = isFiltered && valueLower === nodeLower;
       const isAncestorOfSelected =
-        isFiltered && !isSelected && value.startsWith(`${node.fullPath}::`);
+        isFiltered && !isSelected && valueLower.startsWith(`${nodeLower}::`);
 
       return (
         <div key={node.fullPath} className="fc-tag-tree-branch">
@@ -426,6 +433,40 @@ export function TagTreePopover({
               <span className="fc-filter-opt-count num">{node.count}</span>
               {isSelected && <Check size={13} className="fc-filter-opt-check" aria-hidden="true" />}
             </button>
+            {(onRenameTag || onDeleteTag) && (
+              <span className="fc-tag-tree-actions">
+                {onRenameTag && (
+                  <button
+                    type="button"
+                    className="fc-tag-tree-act"
+                    title={`Renomear tag #${node.fullPath}`}
+                    aria-label={`Renomear tag ${node.fullPath}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChange(false);
+                      onRenameTag(node);
+                    }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                )}
+                {onDeleteTag && (
+                  <button
+                    type="button"
+                    className="fc-tag-tree-act danger"
+                    title={`Excluir tag #${node.fullPath}`}
+                    aria-label={`Excluir tag ${node.fullPath}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChange(false);
+                      onDeleteTag(node);
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </span>
+            )}
           </div>
           {hasChildren && isExpanded && (
             <div className="fc-tag-tree-children">

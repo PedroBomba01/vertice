@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Flashcard, FlashcardKind, FlashcardSource } from './types';
+import type { Flashcard, FlashcardKind, FlashcardOcclusion, FlashcardSource } from './types';
 
 export interface FlashcardDraft {
   editCard?: Flashcard;
@@ -7,6 +7,7 @@ export interface FlashcardDraft {
   front?: string;
   back?: string;
   extra?: string;
+  occlusion?: FlashcardOcclusion;
   subjectId?: string;
   topicId?: string;
   tags?: string[];
@@ -35,6 +36,7 @@ function hasDraftPayload(draft?: FlashcardDraft): boolean {
     || draft.front
     || draft.back
     || draft.extra
+    || draft.occlusion
     || draft.aiSourceText
     || draft.source
     || (draft.tags && draft.tags.length > 0),

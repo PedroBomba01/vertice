@@ -339,13 +339,18 @@ export default function CommandPalette() {
       const sName = fc.subjectId ? subjectNameById.get(fc.subjectId) : undefined;
       const frontTxt = stripHtmlToText(fc.front);
       const backTxt = stripHtmlToText(fc.back);
+      const occLabels = fc.kind === 'occlusion' && fc.occlusion?.masks?.length
+        ? fc.occlusion.masks.map((m) => m.label || '').filter(Boolean).join(' · ')
+        : '';
+      const rawTitle = frontTxt || fc.header || occLabels || (fc.kind === 'occlusion' ? 'Oclusão de imagem' : 'Flashcard');
+      const kindLbl = fc.kind === 'occlusion' ? 'Imagem' : fc.kind === 'cloze' ? 'Cloze' : 'Básico';
       items.push({
         id: `fc:${fc.id}`,
         group: 'Flashcards',
-        title: frontTxt.length > 96 ? `${frontTxt.slice(0, 96)}…` : frontTxt,
-        subtitle: [sName, fc.kind === 'cloze' ? 'Cloze' : 'Básico'].filter(Boolean).join(' · '),
+        title: rawTitle.length > 96 ? `${rawTitle.slice(0, 96)}…` : rawTitle,
+        subtitle: [sName, kindLbl].filter(Boolean).join(' · '),
         icon: <Layers size={15} />,
-        keywords: `${frontTxt} ${backTxt} ${sName || ''} ${(fc.tags || []).join(' ')}`,
+        keywords: `${frontTxt} ${backTxt} ${occLabels} ${fc.header || ''} ${kindLbl} ${sName || ''} ${(fc.tags || []).join(' ')}`,
         run: () => { close(); openFlashcardModal({ editCard: fc }); },
       });
     }

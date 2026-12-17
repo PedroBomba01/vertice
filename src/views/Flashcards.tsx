@@ -39,7 +39,9 @@ import {
   SkipForward,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useStore, type FlashcardUndoSnapshot } from '../lib/store';
 import { closeFlashcardModal, openFlashcardModal, useFlashcardDraft } from '../lib/flashcardDraft';
@@ -71,8 +73,12 @@ import {
   groupFlashcardsForBrowse,
   indexTodayLogsByDeck,
   isBuriedToday,
-  isSameClozeNote,
+  isSameMultiCardNote,
+  normalizeTagPath,
+  parseTagInput,
   previewRatings,
+  removeTagPathFromList,
+  renameTagPathInList,
   renderAllClozesHtml,
   renderClozeHtml,
   renderFlashcardHtml,
@@ -90,6 +96,7 @@ import { Collapse, Empty, Mark, Modal, Toggle, useMenu, type MenuItem } from '..
 import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
 import { FlashcardImageResizer } from '../components/FlashcardImageResizer';
+import { ImageOcclusionView } from '../components/ImageOcclusion';
 import {
   detectStudyContextFromWebSignals,
   resolveFlashcardStudyContext,
@@ -102,6 +109,7 @@ import {
   matchesTagPath,
   TagTreePopover,
   type FilterSelectOption,
+  type TagTreeNode,
 } from '../components/FlashcardFilterPopovers';
 import {
   hasOpenBlockingOverlay,
@@ -258,6 +266,9 @@ export default function Flashcards({
     resetFlashcardProgress,
     resetFlashcardsBatch,
     moveFlashcardsDeck,
+    renameFlashcardTag,
+    removeFlashcardTag,
+    updateFlashcardsTagsBatch,
     updateFlashcard,
     reviewFlashcard,
     restoreFlashcardSnapshot,
@@ -281,6 +292,8 @@ export default function Flashcards({
   const [transferModal, setTransferModal] = useState<{ tab: 'import' | 'export'; scope?: string } | null>(null);
   const [openMenuDeckId, setOpenMenuDeckId] = useState<string | null>(null);
   const [renameDeck, setRenameDeck] = useState<{ id: string; name: string } | null>(null);
+  const [renameTagTarget, setRenameTagTarget] = useState<TagTreeNode | null>(null);
+  const [bulkTagsOpen, setBulkTagsOpen] = useState(false);
   const [settingsDeck, setSettingsDeck] = useState<{ id: string; name: string } | null>(null);
   const [deckDrag, setDeckDrag] = useState<{
     fromId: string;
@@ -578,6 +591,23 @@ export default function Flashcards({
   const browseGroups = useMemo(() => groupFlashcardsForBrowse(scopedCards), [scopedCards]);
 
   const tagTree = useMemo(() => buildTagTree(browseGroups), [browseGroups]);
+  const allTagPaths = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const walk = (nodes: TagTreeNode[]) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const key = n.fullPath.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          out.push(n.fullPath);
+        }
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(tagTree);
+    return out;
+  }, [tagTree]);
 
   const subjectFilterOptions = useMemo<FilterSelectOption[]>(() => {
     const countsByDeck = new Map<string, number>();
@@ -784,7 +814,11 @@ export default function Flashcards({
           }}
           onDeleteCloze={(card) => {
             removeClozeCard(card.id);
-            notify(`Omissão c${card.clozeIndex || 1} removida.`);
+            notify(
+              card.kind === 'occlusion'
+                ? `Grupo #${card.clozeIndex || 1} removido.`
+                : `Omissão c${card.clozeIndex || 1} removida.`,
+            );
           }}
           onChangeFontScale={(fontScale) => updateFlashcardSettings({ fontScale })}
           onChangeCardStyle={(cardStyle) => updateFlashcardSettings({ cardStyle })}
@@ -1264,7 +1298,52 @@ export default function Flashcards({
                     onChange={(val) => startTransition(() => setFilterTag(val))}
                     tree={tagTree}
                     totalCount={browseGroups.length}
+                    onRenameTag={(node) => setRenameTagTarget(node)}
+                    onDeleteTag={async (node) => {
+                      const hasChildren = node.children.length > 0;
+                      const cardsLabel = node.count === 1 ? '1 card' : `${node.count} cards`;
+                      const ok = await ask(
+                        `Excluir a tag #${node.fullPath}?`,
+                        {
+                          text: hasChildren
+                            ? `A tag e todas as suas subtags serão removidas de ${cardsLabel}. Os cards não serão apagados.`
+                            : `A tag será removida de ${cardsLabel}. Os cards não serão apagados.`,
+                          action: 'Excluir tag',
+                          danger: true,
+                        },
+                      );
+                      if (!ok) return;
+                      const scopeIds = scopeSubjectId || scopeTopicId ? scopedCards.map((c) => c.id) : undefined;
+                      const updated = removeFlashcardTag(node.fullPath, scopeIds);
+                      if (filterTag !== 'all' && removeTagPathFromList([filterTag], node.fullPath).changed) {
+                        setFilterTag('all');
+                      }
+                      notify(
+                        updated > 0
+                          ? `Tag #${node.fullPath} removida de ${updated} ${updated === 1 ? 'cartão' : 'cartões'}.`
+                          : `Tag #${node.fullPath} removida.`,
+                      );
+                    }}
                   />
+                )}
+                {filteredBrowse.length > 0 && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={
+                      filteredBrowse.length === 1
+                        ? 'Editar tags do card filtrado'
+                        : `Editar tags dos ${filteredBrowse.length} cards filtrados`
+                    }
+                    aria-label={
+                      filteredBrowse.length === 1
+                        ? 'Editar tags do card filtrado'
+                        : `Editar tags de ${filteredBrowse.length} cards filtrados`
+                    }
+                    onClick={() => setBulkTagsOpen(true)}
+                  >
+                    <Tag size={15} />
+                  </button>
                 )}
                 {filteredBrowse.length > 0 && (() => {
                   const willReactivate = filterState === 'suspended' || filteredSuspendStats.activeIds.length === 0;
@@ -1390,6 +1469,18 @@ export default function Flashcards({
                         onDeleteSingleCloze={async (card) => {
                           const idx = card.clozeIndex || 1;
                           const remaining = group.cards.length - 1;
+                          if (card.kind === 'occlusion') {
+                            const ok = await ask(`Excluir apenas o grupo #${idx}?`, {
+                              text: `As máscaras do grupo #${idx} serão retiradas, mantendo ${remaining === 1 ? 'o outro grupo' : `os outros ${remaining} grupos`} desta imagem.`,
+                              action: `Excluir #${idx}`,
+                              danger: true,
+                            });
+                            if (ok) {
+                              removeClozeCard(card.id);
+                              notify(`Grupo #${idx} removido.`);
+                            }
+                            return;
+                          }
                           const terms = extractClozeTerms(card.front, idx);
                           const joined = terms.join(' · ');
                           const snippet = joined ? ` (“${joined.slice(0, 64)}${joined.length > 64 ? '…' : ''}”)` : '';
@@ -1458,6 +1549,58 @@ export default function Flashcards({
               notify('Baralho renomeado.');
             }
             setRenameDeck(null);
+          }}
+        />
+      )}
+
+      {renameTagTarget && (
+        <TagRenameModal
+          node={renameTagTarget}
+          existingPaths={allTagPaths}
+          onClose={() => setRenameTagTarget(null)}
+          onSave={(rawNextPath) => {
+            const cleanNext = normalizeTagPath(rawNextPath);
+            if (!cleanNext) return;
+            const oldPath = renameTagTarget.fullPath;
+            if (cleanNext === oldPath) {
+              setRenameTagTarget(null);
+              return;
+            }
+            const scopeIds = scopeSubjectId || scopeTopicId ? scopedCards.map((c) => c.id) : undefined;
+            const updated = renameFlashcardTag(oldPath, cleanNext, scopeIds);
+            if (filterTag !== 'all') {
+              const nextFilter = renameTagPathInList([filterTag], oldPath, cleanNext);
+              if (nextFilter.changed && nextFilter.nextTags?.[0]) {
+                setFilterTag(nextFilter.nextTags[0]);
+              }
+            }
+            notify(
+              updated > 0
+                ? `Tag renomeada para #${cleanNext} (${updated} ${updated === 1 ? 'cartão atualizado' : 'cartões atualizados'}).`
+                : `Tag atualizada para #${cleanNext}.`,
+            );
+            setRenameTagTarget(null);
+          }}
+        />
+      )}
+
+      {bulkTagsOpen && filteredBrowse.length > 0 && (
+        <BulkTagsModal
+          groups={filteredBrowse}
+          allTagPaths={allTagPaths}
+          onClose={() => setBulkTagsOpen(false)}
+          onApply={(opts) => {
+            const ids: string[] = [];
+            for (const g of filteredBrowse) {
+              for (const c of g.cards) ids.push(c.id);
+            }
+            const updated = updateFlashcardsTagsBatch(ids, opts);
+            notify(
+              updated > 0
+                ? `Tags atualizadas em ${updated} ${updated === 1 ? 'cartão' : 'cartões'}.`
+                : 'Nenhuma alteração nas tags dos cards filtrados.',
+            );
+            setBulkTagsOpen(false);
           }}
         />
       )}
@@ -1767,10 +1910,29 @@ const BrowseRow = memo(function BrowseRow({
     >
       <ChevronRight size={15} className="fc-list-chev" aria-hidden="true" />
       <div className="fc-list-content">
-        <div
-          className="fc-rich fc-list-front"
-          dangerouslySetInnerHTML={{ __html: frontHtml }}
-        />
+        {group.kind === 'occlusion' && c.occlusion ? (
+          <div className="fc-list-occ">
+            {frontHtml ? (
+              <div
+                className="fc-rich fc-list-front"
+                dangerouslySetInnerHTML={{ __html: frontHtml }}
+              />
+            ) : (
+              <div className="fc-list-front fc-list-occ-fallback">
+                Oclusão de imagem · {clozeCount === 1 ? '1 máscara' : `${clozeCount} grupos`}
+              </div>
+            )}
+            <ImageOcclusionView
+              occlusion={c.occlusion}
+              variant={expanded ? 'browse' : 'thumb'}
+            />
+          </div>
+        ) : (
+          <div
+            className="fc-rich fc-list-front"
+            dangerouslySetInnerHTML={{ __html: frontHtml }}
+          />
+        )}
         {expanded && (
           <>
             {backHtml && (
@@ -1785,20 +1947,36 @@ const BrowseRow = memo(function BrowseRow({
                 <div className="fc-rich" dangerouslySetInnerHTML={{ __html: extraHtml }} />
               </div>
             )}
-            {group.kind === 'cloze' && group.cards.length > 1 && (
+            {(group.kind === 'cloze' || group.kind === 'occlusion') && group.cards.length > 1 && (
               <div className="fc-cloze-cards" onClick={(e) => e.stopPropagation()}>
                 <div className="fc-cloze-cards-head">
-                  <span>Omissões desta nota ({group.cards.length})</span>
+                  <span>
+                    {group.kind === 'occlusion'
+                      ? `Máscaras desta imagem (${group.cards.length})`
+                      : `Omissões desta nota (${group.cards.length})`}
+                  </span>
                 </div>
                 <div className="fc-cloze-cards-list">
                   {group.cards.map((card) => {
                     const idx = card.clozeIndex || 1;
-                    const terms = extractClozeTerms(card.front, idx);
-                    const termText = terms.length > 0 ? terms.join(' · ') : `Omissão c${idx}`;
+                    const isOcc = group.kind === 'occlusion';
+                    let termText: string;
+                    if (isOcc) {
+                      const masksInGroup = (card.occlusion?.masks || []).filter((m) => m.group === idx);
+                      const labels = masksInGroup.map((m) => m.label).filter(Boolean) as string[];
+                      termText = labels.length
+                        ? labels.join(' · ')
+                        : masksInGroup.length > 1
+                          ? `Grupo #${idx} (${masksInGroup.length} caixas)`
+                          : `Máscara #${idx}`;
+                    } else {
+                      const terms = extractClozeTerms(card.front, idx);
+                      termText = terms.length > 0 ? terms.join(' · ') : `Omissão c${idx}`;
+                    }
                     const cst = cardStateLabel(card);
                     return (
                       <div key={card.id} className={`fc-cloze-subrow${card.suspended ? ' suspended' : ''}`}>
-                        <span className="fc-cloze-idx num">c{idx}</span>
+                        <span className="fc-cloze-idx num">{isOcc ? `#${idx}` : `c${idx}`}</span>
                         <span
                           className="fc-cloze-term"
                           title={termText}
@@ -1818,8 +1996,8 @@ const BrowseRow = memo(function BrowseRow({
                             type="button"
                             className="icon-btn sm"
                             onClick={() => onToggleSuspendSingle(card)}
-                            title={card.suspended ? `Reativar apenas c${idx}` : `Suspender apenas c${idx}`}
-                            aria-label={card.suspended ? `Reativar c${idx}` : `Suspender c${idx}`}
+                            title={card.suspended ? `Reativar apenas ${isOcc ? `#${idx}` : `c${idx}`}` : `Suspender apenas ${isOcc ? `#${idx}` : `c${idx}`}`}
+                            aria-label={card.suspended ? `Reativar ${isOcc ? `#${idx}` : `c${idx}`}` : `Suspender ${isOcc ? `#${idx}` : `c${idx}`}`}
                           >
                             {card.suspended ? <PlayCircle size={13} /> : <PauseCircle size={13} />}
                           </button>
@@ -1827,8 +2005,8 @@ const BrowseRow = memo(function BrowseRow({
                             type="button"
                             className="icon-btn sm fc-cloze-del"
                             onClick={() => onDeleteSingleCloze(card)}
-                            title={`Excluir apenas c${idx}`}
-                            aria-label={`Excluir apenas c${idx}`}
+                            title={`Excluir apenas ${isOcc ? `#${idx}` : `c${idx}`}`}
+                            aria-label={`Excluir apenas ${isOcc ? `#${idx}` : `c${idx}`}`}
                           >
                             <Trash2 size={13} />
                           </button>
@@ -1848,6 +2026,15 @@ const BrowseRow = memo(function BrowseRow({
                   <span className="dot">·</span>
                   <span>
                     {clozeCount > 1 ? `Cloze · ${clozeCount} omissões` : `Cloze · c${group.clozeIndices[0] || 1}`}
+                  </span>
+                </>
+              )}
+              {group.kind === 'occlusion' && (
+                <>
+                  <span className="dot">·</span>
+                  <span>
+                    {clozeCount > 1 ? `Imagem · ${clozeCount} grupos` : 'Imagem · 1 máscara'}
+                    {c.occlusion?.mode === 'hide-one' ? ' · ocultar um' : ' · ocultar tudo'}
                   </span>
                 </>
               )}
@@ -2007,6 +2194,260 @@ function DeckRenameModal({
             ? 'Cria ou vincula uma matéria e move os cards sem matéria para ela.'
             : 'Atualiza o nome do baralho e da matéria correspondente.'}
         </p>
+      </div>
+    </Modal>
+  );
+}
+
+function TagRenameModal({
+  node,
+  existingPaths,
+  onClose,
+  onSave,
+}: {
+  node: TagTreeNode;
+  existingPaths: string[];
+  onClose: () => void;
+  onSave: (nextPath: string) => void;
+}) {
+  const [value, setValue] = useState(node.fullPath);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setTimeout(() => {
+      const inp = inputRef.current;
+      if (!inp) return;
+      inp.focus();
+      const lastSep = node.fullPath.lastIndexOf('::');
+      if (lastSep >= 0) {
+        inp.setSelectionRange(lastSep + 2, node.fullPath.length);
+      } else {
+        inp.select();
+      }
+    }, 20);
+  }, [node.fullPath]);
+
+  const normalized = normalizeTagPath(value);
+  const changed = Boolean(normalized && normalized !== node.fullPath);
+  const willMerge = useMemo(() => {
+    if (!normalized) return false;
+    const normLower = normalized.toLowerCase();
+    const origLower = node.fullPath.toLowerCase();
+    if (normLower === origLower) return false;
+    return existingPaths.some((p) => p.toLowerCase() === normLower);
+  }, [normalized, node.fullPath, existingPaths]);
+  const hasChildren = node.children.length > 0;
+  const countLabel = node.count === 1 ? '1 card' : `${node.count} cards`;
+
+  return (
+    <Modal
+      title="Renomear tag"
+      onClose={onClose}
+      footer={(closeModal) => (
+        <>
+          <button type="button" className="btn ghost" onClick={closeModal}>Cancelar</button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!changed}
+            onClick={() => onSave(normalized)}
+          >
+            {willMerge ? 'Mesclar tag' : 'Renomear tag'}
+          </button>
+        </>
+      )}
+    >
+      <div className="fc-field-wrap">
+        <div className="fc-field-head">
+          <label>Nome ou caminho da tag</label>
+        </div>
+        <input
+          ref={inputRef}
+          className="field"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && changed) onSave(normalized);
+          }}
+          placeholder="Ex.: Direito Administrativo::Atos"
+        />
+        <p className="fc-tag-modal-hint">
+          {hasChildren
+            ? `Atualiza ${countLabel} e todas as subtags dentro de #${node.fullPath}. Use "::" para organizar em subníveis.`
+            : `Atualiza ${countLabel}. Use "::" para mover para outro grupo de tags.`}
+        </p>
+        {willMerge && (
+          <p className="fc-tag-modal-warn">
+            A tag #{normalized} já existe — os cards serão mesclados sem duplicar tags.
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function BulkTagsModal({
+  groups,
+  allTagPaths,
+  onClose,
+  onApply,
+}: {
+  groups: BrowseCardGroup[];
+  allTagPaths: string[];
+  onClose: () => void;
+  onApply: (opts: { add?: string[]; remove?: string[] }) => void;
+}) {
+  const [addText, setAddText] = useState('');
+  const [toRemove, setToRemove] = useState<string[]>([]);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setTimeout(() => inputRef.current?.focus(), 20);
+  }, []);
+
+  const presentTags = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (let i = 0; i < groups.length; i++) {
+      const seen = new Set<string>();
+      for (const raw of groups[i].tags) {
+        const norm = normalizeTagPath(raw);
+        if (!norm) continue;
+        const key = norm.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const cur = counts.get(key);
+        if (cur) cur.count += 1;
+        else counts.set(key, { label: norm, count: 1 });
+      }
+    }
+    return Array.from(counts.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label, 'pt-BR', { sensitivity: 'base' }),
+    );
+  }, [groups]);
+
+  const parsedAdd = useMemo(() => parseTagInput(addText), [addText]);
+  const addLowerSet = useMemo(() => new Set(parsedAdd.map((t) => t.toLowerCase())), [parsedAdd]);
+  const removeLowerSet = useMemo(() => new Set(toRemove.map((t) => t.toLowerCase())), [toRemove]);
+
+  const quickSuggestions = useMemo(() => {
+    const universal = new Set(
+      presentTags.filter((item) => item.count === groups.length).map((item) => item.label.toLowerCase()),
+    );
+    return allTagPaths
+      .filter((t) => {
+        const lower = t.toLowerCase();
+        return !universal.has(lower) && !addLowerSet.has(lower);
+      })
+      .slice(0, 10);
+  }, [allTagPaths, presentTags, groups.length, addLowerSet]);
+
+  const toggleRemove = (tag: string) => {
+    const lower = tag.toLowerCase();
+    setToRemove((prev) =>
+      prev.some((t) => t.toLowerCase() === lower)
+        ? prev.filter((t) => t.toLowerCase() !== lower)
+        : [...prev, tag],
+    );
+  };
+
+  const appendAddTag = (tag: string) => {
+    const trimmed = addText.trim();
+    const sep = trimmed && !trimmed.endsWith(',') && !trimmed.endsWith(';') ? ', ' : '';
+    setAddText(`${trimmed}${sep}${tag}`);
+    inputRef.current?.focus();
+  };
+
+  const canApply = parsedAdd.length > 0 || toRemove.length > 0;
+  const countLabel = groups.length === 1 ? '1 card filtrado' : `${groups.length} cards filtrados`;
+
+  const submit = () => {
+    if (!canApply) return;
+    onApply({
+      add: parsedAdd.length ? parsedAdd : undefined,
+      remove: toRemove.length ? toRemove : undefined,
+    });
+  };
+
+  return (
+    <Modal
+      title="Editar tags em lote"
+      onClose={onClose}
+      footer={(closeModal) => (
+        <>
+          <button type="button" className="btn ghost" onClick={closeModal}>Cancelar</button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!canApply}
+            onClick={submit}
+          >
+            Aplicar alterações
+          </button>
+        </>
+      )}
+    >
+      <div className="fc-bulk-tags-body">
+        <p className="fc-tag-modal-hint">
+          As alterações abaixo serão aplicadas em <strong>{countLabel}</strong>.
+        </p>
+
+        <div className="fc-field-wrap">
+          <div className="fc-field-head">
+            <label>Adicionar tags (separadas por vírgula)</label>
+          </div>
+          <input
+            ref={inputRef}
+            className="field"
+            value={addText}
+            onChange={(e) => setAddText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && canApply) submit();
+            }}
+            placeholder="Ex.: revisao-final, Direito::Atos"
+          />
+          {quickSuggestions.length > 0 && (
+            <div className="fc-bulk-tag-chips" aria-label="Sugestões de tags existentes">
+              {quickSuggestions.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className="fc-bulk-tag-chip sug"
+                  onClick={() => appendAddTag(tag)}
+                  title={`Adicionar #${tag}`}
+                >
+                  <span>+ #{tag}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {presentTags.length > 0 && (
+          <div className="fc-field-wrap">
+            <div className="fc-field-head">
+              <label>Tags atuais (clique para remover)</label>
+            </div>
+            <div className="fc-bulk-tag-chips" role="group" aria-label="Remover tags dos cards filtrados">
+              {presentTags.map((item) => {
+                const marked = removeLowerSet.has(item.label.toLowerCase());
+                return (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className={`fc-bulk-tag-chip${marked ? ' removing' : ''}`}
+                    aria-pressed={marked}
+                    onClick={() => toggleRemove(item.label)}
+                    title={marked ? `Manter #${item.label}` : `Remover #${item.label}`}
+                  >
+                    <span>#{item.label}</span>
+                    {groups.length > 1 && <span className="fc-bulk-tag-cnt num">{item.count}</span>}
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -2591,11 +3032,11 @@ function ReviewSession({
   const topic = subj && currentCard?.topicId ? subj.topics.find((t) => t.id === currentCard.topicId) : undefined;
   const headerLabel = currentCard?.header && currentCard.header !== topic?.title ? currentCard.header : undefined;
   const currentSiblingsCount = useMemo(() => {
-    if (!currentCard || currentCard.kind !== 'cloze') return 0;
+    if (!currentCard || (currentCard.kind !== 'cloze' && currentCard.kind !== 'occlusion')) return 0;
     let count = 0;
     for (let i = 0; i < allCards.length; i++) {
       const c = allCards[i];
-      if (c.id === currentCard.id || isSameClozeNote(c, currentCard)) count++;
+      if (c.id === currentCard.id || isSameMultiCardNote(c, currentCard)) count++;
     }
     return count;
   }, [allCards, currentCard]);
@@ -2850,17 +3291,26 @@ function ReviewSession({
                 type="button"
                 className="icon-btn sm fc-cloze-del"
                 onClick={async () => {
-                  if (currentCard.kind === 'cloze' && currentSiblingsCount > 1) {
+                  if ((currentCard.kind === 'cloze' || currentCard.kind === 'occlusion') && currentSiblingsCount > 1) {
                     const idx = currentCard.clozeIndex || 1;
                     const remaining = currentSiblingsCount - 1;
-                    const terms = extractClozeTerms(currentCard.front, idx);
-                    const joined = terms.join(' · ');
-                    const snippet = joined ? ` (“${joined.slice(0, 64)}${joined.length > 64 ? '…' : ''}”)` : '';
-                    const ok = await ask(`Excluir apenas a omissão c${idx}?`, {
-                      text: `O cartão c${idx}${snippet} será retirado e o texto continuará normal ${remaining === 1 ? 'na outra omissão' : `nas outras ${remaining} omissões`} desta nota.`,
-                      action: `Excluir c${idx}`,
-                      danger: true,
-                    });
+                    let ok: boolean;
+                    if (currentCard.kind === 'occlusion') {
+                      ok = await ask(`Excluir apenas o grupo #${idx}?`, {
+                        text: `O cartão do grupo #${idx} será retirado, mantendo ${remaining === 1 ? 'o outro grupo' : `os outros ${remaining} grupos`} desta imagem.`,
+                        action: `Excluir #${idx}`,
+                        danger: true,
+                      });
+                    } else {
+                      const terms = extractClozeTerms(currentCard.front, idx);
+                      const joined = terms.join(' · ');
+                      const snippet = joined ? ` (“${joined.slice(0, 64)}${joined.length > 64 ? '…' : ''}”)` : '';
+                      ok = await ask(`Excluir apenas a omissão c${idx}?`, {
+                        text: `O cartão c${idx}${snippet} será retirado e o texto continuará normal ${remaining === 1 ? 'na outra omissão' : `nas outras ${remaining} omissões`} desta nota.`,
+                        action: `Excluir c${idx}`,
+                        danger: true,
+                      });
+                    }
                     if (ok) {
                       onDeleteCloze(currentCard);
                       setRevealed(false);
@@ -2880,13 +3330,13 @@ function ReviewSession({
                   }
                 }}
                 title={
-                  currentCard.kind === 'cloze' && currentSiblingsCount > 1
-                    ? `Excluir apenas c${currentCard.clozeIndex || 1}`
+                  (currentCard.kind === 'cloze' || currentCard.kind === 'occlusion') && currentSiblingsCount > 1
+                    ? `Excluir apenas ${currentCard.kind === 'occlusion' ? `#${currentCard.clozeIndex || 1}` : `c${currentCard.clozeIndex || 1}`}`
                     : 'Excluir este flashcard'
                 }
                 aria-label={
-                  currentCard.kind === 'cloze' && currentSiblingsCount > 1
-                    ? `Excluir apenas c${currentCard.clozeIndex || 1}`
+                  (currentCard.kind === 'cloze' || currentCard.kind === 'occlusion') && currentSiblingsCount > 1
+                    ? `Excluir apenas ${currentCard.kind === 'occlusion' ? `#${currentCard.clozeIndex || 1}` : `c${currentCard.clozeIndex || 1}`}`
                     : 'Excluir flashcard'
                 }
               >
@@ -2947,7 +3397,23 @@ function ReviewSession({
               </div>
 
               <div className="fc-card-body">
-                {currentCard.kind === 'cloze' ? (
+                {currentCard.kind === 'occlusion' && currentCard.occlusion ? (
+                  <div className="fc-front occlusion">
+                    {currentCard.front && (
+                      <div
+                        className="fc-rich fc-occ-prompt"
+                        data-fc-field="front"
+                        dangerouslySetInnerHTML={{ __html: renderInteractiveFlashcardHtml(currentCard.front) }}
+                      />
+                    )}
+                    <ImageOcclusionView
+                      occlusion={currentCard.occlusion}
+                      activeGroup={currentCard.clozeIndex || 1}
+                      revealed={revealed}
+                      variant="review"
+                    />
+                  </div>
+                ) : currentCard.kind === 'cloze' ? (
                   <div
                     className="fc-rich fc-front cloze"
                     data-fc-field="front"
@@ -3001,7 +3467,7 @@ function ReviewSession({
                         />
                       )}
                       {currentCard.extra && (
-                        <div className={`fc-extra${currentCard.kind === 'cloze' ? ' standalone' : ''}`}>
+                        <div className={`fc-extra${currentCard.kind !== 'basic' ? ' standalone' : ''}`}>
                           <span className="fc-extra-label">Observações</span>
                           <div
                             className="fc-rich"

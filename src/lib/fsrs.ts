@@ -6,12 +6,15 @@ import type {
   FlashcardDeckLayoutNode,
   FlashcardDeckOverride,
   FlashcardFormatColor,
+  FlashcardOcclusion,
   FlashcardRating,
   FlashcardReviewLog,
   FlashcardSettings,
   FlashcardState,
+  OcclusionMask,
 } from './types';
 import { addDays, dayKey, todayKey } from './util';
+import { unwrapInlineWrappersAroundLists } from './richList';
 
 export const FC_FONT_SCALE_MIN = 0.6;
 export const FC_FONT_SCALE_MAX = 2.2;
@@ -1288,6 +1291,67 @@ export function extractClozeTerms(html: string, targetIndex: number): string[] {
   return terms;
 }
 
+export function sanitizeFlashcardOcclusion(
+  raw?: FlashcardOcclusion | null,
+): FlashcardOcclusion | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const image = typeof raw.image === 'string' ? raw.image.trim() : '';
+  if (!isSafeFlashcardImageDataUrl(image)) return undefined;
+  const mode = raw.mode === 'hide-one' ? 'hide-one' : 'hide-all';
+  const rawMasks = Array.isArray(raw.masks) ? raw.masks : [];
+  const masks: OcclusionMask[] = [];
+  for (let i = 0; i < rawMasks.length; i++) {
+    const m = rawMasks[i];
+    if (!m || typeof m !== 'object') continue;
+    const x = clampFloat(Number(m.x), 0, 0.99);
+    const y = clampFloat(Number(m.y), 0, 0.99);
+    const w = clampFloat(Number(m.w), 0.01, 1 - x);
+    const h = clampFloat(Number(m.h), 0.01, 1 - y);
+    const group = clampInt(Number(m.group) || 1, 1, 50);
+    const id = typeof m.id === 'string' && m.id.trim() ? m.id.trim().slice(0, 48) : `m${i + 1}`;
+    const label = typeof m.label === 'string' && m.label.trim() ? m.label.trim().slice(0, 80) : undefined;
+    masks.push({
+      id,
+      x: Number(x.toFixed(4)),
+      y: Number(y.toFixed(4)),
+      w: Number(w.toFixed(4)),
+      h: Number(h.toFixed(4)),
+      group,
+      ...(label ? { label } : {}),
+    });
+  }
+  const imageWidthPct =
+    typeof raw.imageWidthPct === 'number' && Number.isFinite(raw.imageWidthPct)
+      ? clampInt(raw.imageWidthPct, 25, 100)
+      : undefined;
+  return {
+    image,
+    mode,
+    masks,
+    ...(imageWidthPct !== undefined ? { imageWidthPct } : {}),
+  };
+}
+
+export function extractOcclusionGroups(occlusion?: FlashcardOcclusion | null): number[] {
+  if (!occlusion || !Array.isArray(occlusion.masks)) return [];
+  const set = new Set<number>();
+  for (let i = 0; i < occlusion.masks.length; i++) {
+    const g = Math.round(Number(occlusion.masks[i]?.group));
+    if (Number.isFinite(g) && g >= 1 && g <= 50) set.add(g);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+export function removeOcclusionGroupFromData(
+  occlusion: FlashcardOcclusion,
+  targetGroup: number,
+): FlashcardOcclusion {
+  return {
+    ...occlusion,
+    masks: occlusion.masks.filter((m) => m.group !== targetGroup),
+  };
+}
+
 export function isSameClozeNote(a: Flashcard, b: Flashcard): boolean {
   if (a.kind !== 'cloze' || b.kind !== 'cloze') return false;
   if (a.noteId && b.noteId) return a.noteId === b.noteId;
@@ -1299,9 +1363,26 @@ export function isSameClozeNote(a: Flashcard, b: Flashcard): boolean {
   );
 }
 
+export function isSameOcclusionNote(a: Flashcard, b: Flashcard): boolean {
+  if (a.kind !== 'occlusion' || b.kind !== 'occlusion') return false;
+  if (a.noteId && b.noteId) return a.noteId === b.noteId;
+  if (a.noteId || b.noteId) return false;
+  return (
+    (a.subjectId || '') === (b.subjectId || '') &&
+    (a.header || '') === (b.header || '') &&
+    a.front === b.front &&
+    (a.occlusion?.image || '') === (b.occlusion?.image || '')
+  );
+}
+
+export function isSameMultiCardNote(a: Flashcard, b: Flashcard): boolean {
+  return isSameClozeNote(a, b) || isSameOcclusionNote(a, b);
+}
+
 /**
- * Remove apenas o cartão Cloze indicado (ex.: c4), desfazendo {{c4::...}} no texto
- * dos cartões irmãos restantes para que permaneçam intactos sem ressuscitar o c4.
+ * Remove apenas o cartão Cloze ou grupo de Oclusão de imagem indicado (ex.: c4 / #2),
+ * limpando o índice/máscara correspondente nos cartões irmãos restantes para que
+ * permaneçam intactos sem ressuscitar o item excluído.
  */
 export function removeClozeCardFromList(
   cards: Flashcard[],
@@ -1310,6 +1391,29 @@ export function removeClozeCardFromList(
 ): Flashcard[] {
   const target = cards.find((c) => c.id === cardId);
   if (!target) return cards;
+  if (target.kind === 'occlusion') {
+    const targetGroup = target.clozeIndex || 1;
+    const nextOcc = target.occlusion
+      ? removeOcclusionGroupFromData(target.occlusion, targetGroup)
+      : undefined;
+    const out: Flashcard[] = [];
+    for (let i = 0; i < cards.length; i++) {
+      const c = cards[i];
+      if (c.id === cardId) continue;
+      if (isSameOcclusionNote(c, target)) {
+        if ((c.clozeIndex || 1) === targetGroup) continue;
+        if (!nextOcc || nextOcc.masks.length === 0) continue;
+        out.push({
+          ...c,
+          occlusion: nextOcc,
+          updatedAt: now,
+        });
+      } else {
+        out.push(c);
+      }
+    }
+    return out;
+  }
   if (target.kind !== 'cloze') {
     return cards.filter((c) => c.id !== cardId);
   }
@@ -1776,7 +1880,7 @@ function cacheSet(map: Map<string, string>, key: string, value: string) {
 }
 
 function sanitizeFlashcardHtmlInternal(raw: string, keepImgIdx: boolean): string {
-  const protectedRaw = protectMathAngleBrackets(raw);
+  const protectedRaw = protectMathAngleBrackets(unwrapInlineWrappersAroundLists(raw));
   let out: string;
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
     const purified = DOMPurify.sanitize(protectedRaw, {
@@ -1926,15 +2030,17 @@ export interface BrowseCardGroup {
 
 export function groupFlashcardsForBrowse(cards: Flashcard[]): BrowseCardGroup[] {
   const groups: BrowseCardGroup[] = [];
-  const clozeMap = new Map<string, BrowseCardGroup>();
+  const multiMap = new Map<string, BrowseCardGroup>();
 
   for (let i = 0; i < cards.length; i++) {
     const c = cards[i];
-    if (c.kind === 'cloze') {
+    if (c.kind === 'cloze' || c.kind === 'occlusion') {
       const gKey = c.noteId
-        ? `note:${c.noteId}`
-        : `cloze:${c.subjectId || ''}:${c.header || ''}:${c.front}`;
-      const existing = clozeMap.get(gKey);
+        ? `${c.kind}:note:${c.noteId}`
+        : c.kind === 'occlusion'
+          ? `occ:${c.id}`
+          : `cloze:${c.subjectId || ''}:${c.header || ''}:${c.front}`;
+      const existing = multiMap.get(gKey);
       if (existing) {
         existing.cards.push(c);
         const idx = c.clozeIndex || 1;
@@ -1952,19 +2058,24 @@ export function groupFlashcardsForBrowse(cards: Flashcard[]): BrowseCardGroup[] 
         continue;
       }
 
-      const cleanFront = stripHtmlToText(replaceClozes(c.front, (m) => m.answer));
+      const cleanFront = c.kind === 'cloze'
+        ? stripHtmlToText(replaceClozes(c.front, (m) => m.answer))
+        : stripHtmlToText(c.front);
+      const occLabels = c.kind === 'occlusion' && c.occlusion?.masks?.length
+        ? c.occlusion.masks.map((m) => m.label || '').filter(Boolean).join(' ')
+        : '';
       const entry: BrowseCardGroup = {
         key: gKey,
-        kind: 'cloze',
+        kind: c.kind,
         primary: c,
         cards: [c],
         clozeIndices: [c.clozeIndex || 1],
         tags: [...(c.tags || [])],
         allSuspended: Boolean(c.suspended),
         totalReps: c.reps || 0,
-        searchText: `${c.header || ''} ${cleanFront} ${stripHtmlToText(c.extra || '')} ${(c.tags || []).join(' ')}`.toLowerCase(),
+        searchText: `${c.header || ''} ${cleanFront} ${occLabels} ${stripHtmlToText(c.extra || '')} ${c.kind === 'occlusion' ? 'oclusao imagem' : ''} ${(c.tags || []).join(' ')}`.toLowerCase(),
       };
-      clozeMap.set(gKey, entry);
+      multiMap.set(gKey, entry);
       groups.push(entry);
     } else {
       groups.push({
@@ -1981,7 +2092,7 @@ export function groupFlashcardsForBrowse(cards: Flashcard[]): BrowseCardGroup[] 
     }
   }
 
-  for (const g of clozeMap.values()) {
+  for (const g of multiMap.values()) {
     if (g.cards.length > 1) {
       g.cards.sort((a, b) => (a.clozeIndex || 1) - (b.clozeIndex || 1));
       g.clozeIndices.sort((a, b) => a - b);
@@ -2026,3 +2137,159 @@ export function createInitialFlashcardFields(now = Date.now()): Pick<
     updatedAt: now,
   };
 }
+
+// =============================================================================
+// Manipulação de tags hierárquicas (separação `::` estilo Anki)
+// =============================================================================
+
+export function normalizeTagPath(raw: string): string {
+  return raw
+    .split('::')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('::');
+}
+
+export function dedupeTags(tags: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < tags.length; i++) {
+    const norm = normalizeTagPath(tags[i]);
+    if (!norm) continue;
+    const key = norm.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+  }
+  return out;
+}
+
+export function parseTagInput(raw: string): string[] {
+  if (!raw) return [];
+  return dedupeTags(raw.split(/[,;]+/));
+}
+
+export function renameTagPathInList(
+  tags: readonly string[] | undefined,
+  oldPath: string,
+  newPath: string,
+): { nextTags: string[] | undefined; changed: boolean } {
+  const oldNorm = normalizeTagPath(oldPath);
+  const newNorm = normalizeTagPath(newPath);
+  if (!tags || tags.length === 0 || !oldNorm || !newNorm || oldNorm === newNorm) {
+    return { nextTags: tags && tags.length ? [...tags] : undefined, changed: false };
+  }
+
+  const oldLower = oldNorm.toLowerCase();
+  const oldPrefixLower = `${oldLower}::`;
+  let matchedAny = false;
+  const mapped: string[] = [];
+
+  for (let i = 0; i < tags.length; i++) {
+    const norm = normalizeTagPath(tags[i]);
+    if (!norm) continue;
+    const lower = norm.toLowerCase();
+    if (lower === oldLower) {
+      matchedAny = true;
+      mapped.push(newNorm);
+    } else if (lower.startsWith(oldPrefixLower)) {
+      matchedAny = true;
+      const suffix = norm.slice(oldNorm.length + 2);
+      const next = normalizeTagPath(`${newNorm}::${suffix}`);
+      if (next) mapped.push(next);
+    } else {
+      mapped.push(norm);
+    }
+  }
+
+  if (!matchedAny) {
+    return { nextTags: [...tags], changed: false };
+  }
+
+  const nextTags = dedupeTags(mapped);
+  const changed =
+    nextTags.length !== tags.length || nextTags.some((t, idx) => t !== tags[idx]);
+  return {
+    nextTags: nextTags.length ? nextTags : undefined,
+    changed,
+  };
+}
+
+export function removeTagPathFromList(
+  tags: readonly string[] | undefined,
+  targetPath: string,
+): { nextTags: string[] | undefined; changed: boolean } {
+  const targetNorm = normalizeTagPath(targetPath);
+  if (!tags || tags.length === 0 || !targetNorm) {
+    return { nextTags: tags && tags.length ? [...tags] : undefined, changed: false };
+  }
+
+  const targetLower = targetNorm.toLowerCase();
+  const prefixLower = `${targetLower}::`;
+  const kept: string[] = [];
+  let removedAny = false;
+
+  for (let i = 0; i < tags.length; i++) {
+    const raw = tags[i];
+    const norm = normalizeTagPath(raw);
+    const lower = norm.toLowerCase();
+    if (lower === targetLower || lower.startsWith(prefixLower)) {
+      removedAny = true;
+      continue;
+    }
+    if (norm) kept.push(raw);
+  }
+
+  if (!removedAny) {
+    return { nextTags: [...tags], changed: false };
+  }
+
+  return {
+    nextTags: kept.length ? kept : undefined,
+    changed: true,
+  };
+}
+
+export function applyBatchTagEdits(
+  tags: readonly string[] | undefined,
+  opts: { add?: readonly string[]; remove?: readonly string[] },
+): { nextTags: string[] | undefined; changed: boolean } {
+  const removeSet = new Set(
+    (opts.remove || []).map((t) => normalizeTagPath(t).toLowerCase()).filter(Boolean),
+  );
+  const toAdd = dedupeTags(opts.add || []);
+  const current = tags ? [...tags] : [];
+
+  if (removeSet.size === 0 && toAdd.length === 0) {
+    return { nextTags: current.length ? current : undefined, changed: false };
+  }
+
+  const next: string[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < current.length; i++) {
+    const norm = normalizeTagPath(current[i]);
+    if (!norm) continue;
+    const lower = norm.toLowerCase();
+    if (removeSet.has(lower)) continue;
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    next.push(norm);
+  }
+
+  for (let i = 0; i < toAdd.length; i++) {
+    const tag = toAdd[i];
+    const lower = tag.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    next.push(tag);
+  }
+
+  const changed =
+    next.length !== current.length || next.some((t, idx) => t !== current[idx]);
+  return {
+    nextTags: next.length ? next : undefined,
+    changed,
+  };
+}
+

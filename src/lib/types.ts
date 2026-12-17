@@ -293,9 +293,28 @@ export interface VideoLesson {
   addedAt: number;
 }
 
-export type FlashcardKind = 'basic' | 'cloze';
+export type FlashcardKind = 'basic' | 'cloze' | 'occlusion';
 export type FlashcardState = 'new' | 'learning' | 'review' | 'relearning';
 export type FlashcardRating = 1 | 2 | 3 | 4; // 1=Errei, 2=Difícil, 3=Bom, 4=Fácil
+
+export type OcclusionMode = 'hide-all' | 'hide-one';
+
+export interface OcclusionMask {
+  id: string;
+  x: number; // 0..1 (fração da largura da imagem)
+  y: number; // 0..1 (fração da altura da imagem)
+  w: number; // 0..1
+  h: number; // 0..1
+  group: number; // 1..50 (caixas com mesmo grupo revelam juntas no mesmo card)
+  label?: string; // rótulo curto opcional
+}
+
+export interface FlashcardOcclusion {
+  image: string; // data:image/(png|jpeg|jpg|webp|gif);base64,...
+  mode: OcclusionMode; // 'hide-all' (ocultar tudo, adivinhar um) | 'hide-one' (ocultar um, adivinhar um)
+  masks: OcclusionMask[];
+  imageWidthPct?: number; // largura opcional (25..100%)
+}
 
 export interface FlashcardSource {
   kind: 'pdf' | 'summary' | 'question' | 'web' | 'video' | 'manual';
@@ -307,13 +326,14 @@ export interface FlashcardSource {
 
 export interface Flashcard {
   id: string;
-  noteId?: string; // agrupa cards irmãos de uma mesma nota Cloze
-  clozeIndex?: number; // índice da omissão ativa (1, 2, 3…) quando kind === 'cloze'
+  noteId?: string; // agrupa cards irmãos de uma mesma nota Cloze ou Oclusão de imagem
+  clozeIndex?: number; // índice da omissão/grupo ativo (1, 2, 3…) quando kind === 'cloze' ou 'occlusion'
   kind: FlashcardKind;
   header?: string; // título/cabeçalho opcional exibido no topo do card
-  front: string; // HTML sanitizado (suporta <b>, <i>, <u>, <br> e {{c1::...}})
-  back: string; // HTML sanitizado (vazio em cloze; verso em básico)
+  front: string; // HTML sanitizado (suporta <b>, <i>, <u>, <br> e {{c1::...}}); legenda/pergunta opcional em occlusion
+  back: string; // HTML sanitizado (vazio em cloze/occlusion; verso em básico)
   extra?: string; // observação/bizu exibido após revelar
+  occlusion?: FlashcardOcclusion; // dados de imagem e máscaras quando kind === 'occlusion'
   subjectId?: string;
   topicId?: string;
   tags?: string[];

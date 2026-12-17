@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_FLASHCARD_SETTINGS,
+  applyBatchTagEdits,
   buildDailyReviewSeries,
   buildDeckHierarchy,
   buildReviewQueue,
@@ -10,8 +11,10 @@ import {
   clampFlashcardImageWidth,
   createInitialFlashcardFields,
   createReviewOrderMaps,
+  dedupeTags,
   extractClozeIndices,
   extractClozeTerms,
+  extractOcclusionGroups,
   flashcardColorVars,
   flashcardImageHtml,
   formatIntervalPt,
@@ -23,10 +26,15 @@ import {
   markdownToFlashcardHtml,
   moveDeckInLayout,
   nextIntervalDays,
+  normalizeTagPath,
   parseFlashcardImageWidth,
+  parseTagInput,
   previewRatings,
   removeClozeCardFromList,
   removeClozeIndexFromHtml,
+  removeOcclusionGroupFromData,
+  removeTagPathFromList,
+  renameTagPathInList,
   renderAllClozesHtml,
   renderClozeHtml,
   renderFlashcardHtml,
@@ -36,6 +44,7 @@ import {
   retrievability,
   sanitizeDeckLayout,
   sanitizeFlashcardHtml,
+  sanitizeFlashcardOcclusion,
   scheduleCard,
   todayCountsForDecks,
   tomorrowKey,
@@ -60,6 +69,7 @@ import {
   hasMatchingAutoTag,
   syncTagTextWithStudyTarget,
 } from '../src/lib/studyDetect';
+import { unwrapInlineWrappersAroundLists } from '../src/lib/richList';
 import type { Flashcard, FlashcardReviewLog, Subject } from '../src/lib/types';
 
 const NOW = new Date(2026, 6, 15, 10, 0, 0).getTime();
@@ -1496,7 +1506,169 @@ describe('auditoria FSRS-5 e regras Anki', () => {
     assert.equal(formatIntervalPt(Number.NaN), '1 min');
     assert.equal(formatIntervalPt(-5000), '1 min');
   });
+
+  it('sanitiza oclusão de imagem, agrupa irmãos no Explorar, remove grupo isolado e preserva no ciclo JSON', () => {
+    const validImg = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    // Rejeita URL insegura
+    assert.equal(
+      sanitizeFlashcardOcclusion({
+        image: 'javascript:alert(1)',
+        mode: 'hide-all',
+        masks: [{ id: 'a', x: 0.1, y: 0.1, w: 0.2, h: 0.2, group: 1 }],
+      }),
+      undefined,
+    );
+
+    // Clampa coordenadas fora da imagem e normaliza grupos
+    const clean = sanitizeFlashcardOcclusion({
+      image: validImg,
+      mode: 'hide-one',
+      masks: [
+        { id: 'm1', x: -0.2, y: 0.1, w: 0.3, h: 0.2, group: 1, label: 'Classe A' },
+        { id: 'm2', x: 0.85, y: 0.85, w: 0.4, h: 0.4, group: 2, label: 'Classe B' },
+        { id: 'm3', x: 0.2, y: 0.5, w: 0.2, h: 0.1, group: 2, label: 'Líquidos' },
+      ],
+    });
+    assert.ok(clean);
+    assert.equal(clean.mode, 'hide-one');
+    assert.equal(clean.masks[0].x, 0);
+    assert.ok(clean.masks[1].x + clean.masks[1].w <= 1);
+    assert.deepEqual(extractOcclusionGroups(clean), [1, 2]);
+
+    const withoutG2 = removeOcclusionGroupFromData(clean, 2);
+    assert.equal(withoutG2.masks.length, 1);
+    assert.deepEqual(extractOcclusionGroups(withoutG2), [1]);
+
+    // Agrupamento no Explorar e busca pelos rótulos das máscaras
+    const occCards: Flashcard[] = [
+      makeCard({
+        id: 'occ-2',
+        kind: 'occlusion',
+        noteId: 'occ-note-1',
+        clozeIndex: 2,
+        front: 'Classes de incêndio',
+        back: '',
+        occlusion: clean,
+        state: 'review',
+        reps: 2,
+        tags: ['combate'],
+      }),
+      makeCard({
+        id: 'occ-1',
+        kind: 'occlusion',
+        noteId: 'occ-note-1',
+        clozeIndex: 1,
+        front: 'Classes de incêndio',
+        back: '',
+        occlusion: clean,
+        state: 'learning',
+        reps: 1,
+        tags: ['combate'],
+      }),
+    ];
+
+    const grouped = groupFlashcardsForBrowse(occCards);
+    assert.equal(grouped.length, 1);
+    assert.equal(grouped[0].kind, 'occlusion');
+    assert.equal(grouped[0].primary.id, 'occ-1');
+    assert.deepEqual(grouped[0].clozeIndices, [1, 2]);
+    assert.equal(grouped[0].totalReps, 3);
+    assert.ok(grouped[0].searchText.includes('classe a'));
+    assert.ok(grouped[0].searchText.includes('líquidos'));
+
+    // Remover apenas o grupo #2 preserva o grupo #1 com seu FSRS intacto e sem as máscaras do #2
+    const afterDeleteG2 = removeClozeCardFromList(occCards, 'occ-2', NOW + 1000);
+    assert.equal(afterDeleteG2.length, 1);
+    assert.equal(afterDeleteG2[0].id, 'occ-1');
+    assert.equal(afterDeleteG2[0].state, 'learning');
+    assert.equal(afterDeleteG2[0].occlusion?.masks.length, 1);
+    assert.deepEqual(extractOcclusionGroups(afterDeleteG2[0].occlusion), [1]);
+
+    // Exportação e importação JSON deduplicam irmãos e preservam máscaras
+    const json = exportFlashcardsToJson(occCards);
+    const reimported = parseAnkiImport(json);
+    assert.equal(reimported.format, 'json');
+    assert.equal(reimported.cards.length, 1);
+    assert.equal(reimported.cards[0].kind, 'occlusion');
+    assert.equal(reimported.cards[0].occlusion?.mode, 'hide-one');
+    assert.equal(reimported.cards[0].occlusion?.masks.length, 3);
+  });
+
+  it('renomeia, mescla, remove e edita tags hierárquicas (::) em lote sem duplicar nem afetar tags parecidas', () => {
+    assert.equal(normalizeTagPath('  Direito ::  Atos :: '), 'Direito::Atos');
+    assert.deepEqual(
+      parseTagInput('Direito::Atos, direito::atos ; lei-seca,  '),
+      ['Direito::Atos', 'lei-seca'],
+    );
+    assert.deepEqual(dedupeTags(['A', 'a', 'A::B', 'A :: b']), ['A', 'A::B']);
+
+    // Renomear ramo pai atualiza a tag exata e todas as subtags em cascata, sem mexer em prefixos parecidos
+    const r1 = renameTagPathInList(
+      ['Dir', 'Dir::Art5', 'Dir::Art5::IncI', 'Direito::Atos'],
+      'Dir',
+      'Constitucional',
+    );
+    assert.equal(r1.changed, true);
+    assert.deepEqual(r1.nextTags, [
+      'Constitucional',
+      'Constitucional::Art5',
+      'Constitucional::Art5::IncI',
+      'Direito::Atos',
+    ]);
+
+    // Mesclar duas tags deduplica automaticamente
+    const rMerge = renameTagPathInList(['antiga', 'nova', 'outra'], 'antiga', 'nova');
+    assert.equal(rMerge.changed, true);
+    assert.deepEqual(rMerge.nextTags, ['nova', 'outra']);
+
+    // Alteração apenas de maiúsculas/minúsculas é detectada
+    const rCase = renameTagPathInList(['atos', 'lei'], 'atos', 'Atos');
+    assert.equal(rCase.changed, true);
+    assert.deepEqual(rCase.nextTags, ['Atos', 'lei']);
+
+    // Remover tag remove a tag e suas subtags, sem remover tags com prefixo similar
+    const del1 = removeTagPathFromList(['Dir', 'Dir::Sub', 'Direito'], 'Dir');
+    assert.equal(del1.changed, true);
+    assert.deepEqual(del1.nextTags, ['Direito']);
+
+    // Remover última tag retorna undefined
+    const delAll = removeTagPathFromList(['unica', 'unica::filha'], 'unica');
+    assert.equal(delAll.changed, true);
+    assert.equal(delAll.nextTags, undefined);
+
+    // Edição em lote: adiciona novas tags, remove selecionadas e deduplica
+    const batch = applyBatchTagEdits(['A', 'B', 'C'], {
+      add: ['b', 'D::Sub'],
+      remove: ['a'],
+    });
+    assert.equal(batch.changed, true);
+    assert.deepEqual(batch.nextTags, ['B', 'C', 'D::Sub']);
+  });
+
+  it('impede que listas fiquem envolvidas por tags inline (<u><ul>...</ul></u>) preservando sublinhado legítimo dentro de <li>', () => {
+    const broken =
+      '<b>Agregado</b> seria uma <u>licença temporária da ativa</u><br><u><ul><li><b>Diplomação × Posse:</b> diplomação habilita; <b>posse</b> investe no mandato</li></ul></u>';
+    const fixed = unwrapInlineWrappersAroundLists(broken);
+    assert.equal(
+      fixed,
+      '<b>Agregado</b> seria uma <u>licença temporária da ativa</u><br><ul><li><b>Diplomação × Posse:</b> diplomação habilita; <b>posse</b> investe no mandato</li></ul>',
+    );
+    assert.equal(sanitizeFlashcardHtml(broken), fixed);
+
+    // Texto sublinhado antes e depois da lista permanece sublinhado, mas a lista fica fora do <u>
+    const splitAround = unwrapInlineWrappersAroundLists('<u>antes<ul><li>item</li></ul>depois</u>');
+    assert.equal(splitAround, '<u>antes</u><ul><li>item</li></ul><u>depois</u>');
+
+    // Sublinhado intencional DENTRO do <li> é preservado intacto
+    const validInside = '<ul><li>Texto com <u>trecho sublinhado</u> e <b>negrito</b></li></ul>';
+    assert.equal(unwrapInlineWrappersAroundLists(validInside), validInside);
+    assert.equal(sanitizeFlashcardHtml(validInside), validInside);
+  });
 });
+
+
+
 
 
 

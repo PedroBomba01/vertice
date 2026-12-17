@@ -215,7 +215,7 @@ export function FlashcardImageResizer({
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       const img = target?.closest('img') as HTMLImageElement | null;
-      if (img && container.contains(img)) {
+      if (img && img.dataset.noResize !== '1' && container.contains(img)) {
         // Evita cursor de edição estranho ou seleção nativa do navegador sobre a imagem
         e.preventDefault();
         if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable) {
@@ -233,7 +233,7 @@ export function FlashcardImageResizer({
       if (draggingRef.current) return;
       const target = e.target as HTMLElement | null;
       const img = target?.closest('img') as HTMLImageElement | null;
-      if (!img || !container.contains(img)) return;
+      if (!img || img.dataset.noResize === '1' || !container.contains(img)) return;
       if (selectedRef.current?.img === img) {
         setHovered(null);
         return;

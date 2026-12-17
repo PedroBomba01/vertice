@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, VideoLesson, View } from './types';
+import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardOcclusion, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, VideoLesson, View } from './types';
 import { KEYBINDING_DEF_MAP, normalizeBinding, sanitizeKeybindingsMap } from './keybindings';
 import { bridge } from './bridge';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
@@ -22,7 +22,28 @@ import {
   upsertFocusSession,
   type Timer,
 } from './timer';
-import { createInitialFlashcardFields, extractClozeIndices, hasFlashcardContent, isSameClozeNote, moveDeckInLayout, removeClozeCardFromList, resolveDeckFlashcardSettings, resolveFlashcardSettings, sanitizeFlashcardHtml, scheduleCard, tomorrowKey, type DeckDropPosition } from './fsrs';
+import {
+  applyBatchTagEdits,
+  createInitialFlashcardFields,
+  dedupeTags,
+  extractClozeIndices,
+  extractOcclusionGroups,
+  hasFlashcardContent,
+  isSameClozeNote,
+  isSameMultiCardNote,
+  isSameOcclusionNote,
+  moveDeckInLayout,
+  removeClozeCardFromList,
+  removeTagPathFromList,
+  renameTagPathInList,
+  resolveDeckFlashcardSettings,
+  resolveFlashcardSettings,
+  sanitizeFlashcardHtml,
+  sanitizeFlashcardOcclusion,
+  scheduleCard,
+  tomorrowKey,
+  type DeckDropPosition,
+} from './fsrs';
 import { resolveEffectiveSidebarCollapsed, type SidebarAutoMode, type SidebarAutoOverride } from './sidebarAuto';
 
 export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed, resolveEffectiveSidebarCollapsed };
@@ -36,6 +57,7 @@ export interface FlashcardInput {
   front: string;
   back: string;
   extra?: string;
+  occlusion?: FlashcardOcclusion;
   subjectId?: string;
   topicId?: string;
   tags?: string[];
@@ -215,6 +237,9 @@ interface State {
   resetFlashcardProgress(id: string): void;
   resetFlashcardsBatch(ids: string[]): void;
   moveFlashcardsDeck(ids: string[], subjectId?: string): void;
+  renameFlashcardTag(oldPath: string, newPath: string, scopeIds?: string[]): number;
+  removeFlashcardTag(targetPath: string, scopeIds?: string[]): number;
+  updateFlashcardsTagsBatch(ids: string[], opts: { add?: string[]; remove?: string[] }): number;
   updateFlashcardSettings(patch: Partial<FlashcardSettings>): void;
   updateFlashcardDeckOverride(deckId: string, override: FlashcardDeckOverride | null): void;
   moveFlashcardDeckHierarchy(orderedIds: string[], draggedId: string, targetId: string, position: DeckDropPosition): void;
@@ -1557,8 +1582,36 @@ export const useStore = create<State>((set, get) => {
         const front = sanitizeFlashcardHtml(item.front || '').trim();
         const back = sanitizeFlashcardHtml(item.back || '').trim();
         const extra = item.extra ? sanitizeFlashcardHtml(item.extra).trim() : undefined;
+        const cleanTags = dedupeTags(item.tags || []);
+
+        if (item.kind === 'occlusion') {
+          const occ = sanitizeFlashcardOcclusion(item.occlusion);
+          const groups = extractOcclusionGroups(occ);
+          if (!occ || groups.length === 0) continue;
+          const noteId = uid();
+          for (const grp of groups) {
+            const now = baseNow + offset++;
+            created.push({
+              id: uid(),
+              noteId,
+              clozeIndex: grp,
+              kind: 'occlusion',
+              header: header || undefined,
+              front,
+              back: '',
+              extra: extra || undefined,
+              occlusion: occ,
+              subjectId: item.subjectId || undefined,
+              topicId: item.topicId || undefined,
+              tags: cleanTags.length ? cleanTags : undefined,
+              source: item.source,
+              ...createInitialFlashcardFields(now),
+            });
+          }
+          continue;
+        }
+
         if (!hasFlashcardContent(front)) continue;
-        const cleanTags = (item.tags || []).map((t) => t.trim()).filter(Boolean);
         const clozeIndices = item.kind === 'cloze' ? extractClozeIndices(front) : [];
 
         if (item.kind === 'cloze') {
@@ -1616,19 +1669,24 @@ export const useStore = create<State>((set, get) => {
         const nextFront = patch.front !== undefined ? sanitizeFlashcardHtml(patch.front).trim() : target.front;
         const nextBack = patch.back !== undefined ? sanitizeFlashcardHtml(patch.back).trim() : target.back;
         const nextExtra = patch.extra !== undefined ? (sanitizeFlashcardHtml(patch.extra).trim() || undefined) : target.extra;
-        const nextTags = patch.tags !== undefined ? (patch.tags.map((t) => t.trim()).filter(Boolean) || undefined) : target.tags;
+        const nextTags = patch.tags !== undefined ? dedupeTags(patch.tags) : target.tags;
+        const nextOcclusion = nextKind === 'occlusion'
+          ? (patch.occlusion !== undefined ? sanitizeFlashcardOcclusion(patch.occlusion) : target.occlusion)
+          : undefined;
+        const isMultiKind = nextKind === 'cloze' || nextKind === 'occlusion';
         const shouldSyncNote =
-          target.kind === 'cloze' &&
-          nextKind === 'cloze' &&
-          (patch.header !== undefined || patch.front !== undefined || patch.extra !== undefined || patch.subjectId !== undefined || patch.topicId !== undefined || patch.tags !== undefined);
+          ((target.kind === 'cloze' && nextKind === 'cloze') || (target.kind === 'occlusion' && nextKind === 'occlusion')) &&
+          (patch.header !== undefined || patch.front !== undefined || patch.extra !== undefined || patch.occlusion !== undefined || patch.subjectId !== undefined || patch.topicId !== undefined || patch.tags !== undefined);
         const siblingIds = shouldSyncNote
-          ? new Set(list.filter((c) => c.id !== id && isSameClozeNote(c, target)).map((c) => c.id))
+          ? new Set(list.filter((c) => c.id !== id && (target.kind === 'occlusion' ? isSameOcclusionNote(c, target) : isSameClozeNote(c, target))).map((c) => c.id))
           : new Set<string>();
         const noteCardIds = new Set<string>([id, ...siblingIds]);
         const indices = nextKind === 'cloze' && (patch.front !== undefined || patch.kind === 'cloze')
           ? extractClozeIndices(nextFront)
-          : [];
-        const resolvedNoteId = nextKind === 'cloze'
+          : nextKind === 'occlusion' && (patch.occlusion !== undefined || patch.kind === 'occlusion')
+            ? extractOcclusionGroups(nextOcclusion)
+            : [];
+        const resolvedNoteId = isMultiKind
           ? (target.noteId || (siblingIds.size > 0 || indices.length > 1 ? uid() : undefined))
           : undefined;
 
@@ -1639,11 +1697,12 @@ export const useStore = create<State>((set, get) => {
               ...patch,
               kind: nextKind,
               noteId: resolvedNoteId,
-              clozeIndex: nextKind === 'cloze' ? (c.clozeIndex ?? indices[0] ?? 1) : undefined,
+              clozeIndex: isMultiKind ? (c.clozeIndex ?? indices[0] ?? 1) : undefined,
               header: nextHeader,
               front: nextFront,
-              back: nextKind === 'cloze' ? '' : nextBack,
+              back: isMultiKind ? '' : nextBack,
               extra: nextExtra,
+              occlusion: nextOcclusion,
               tags: nextTags && nextTags.length ? nextTags : undefined,
               updatedAt: now,
             };
@@ -1655,6 +1714,7 @@ export const useStore = create<State>((set, get) => {
               header: nextHeader,
               front: nextFront,
               extra: nextExtra,
+              occlusion: nextKind === 'occlusion' ? nextOcclusion : c.occlusion,
               subjectId: patch.subjectId !== undefined ? patch.subjectId : c.subjectId,
               topicId: patch.topicId !== undefined ? patch.topicId : c.topicId,
               tags: nextTags && nextTags.length ? nextTags : undefined,
@@ -1664,15 +1724,15 @@ export const useStore = create<State>((set, get) => {
           return c;
         });
 
-        // Sincroniza omissões Cloze: remove cards de índices retirados (ex.: c4) e cria os novos
-        if (nextKind === 'cloze' && indices.length > 0) {
+        // Sincroniza omissões Cloze ou grupos de Oclusão: remove cards retirados e cria os novos
+        if (isMultiKind && indices.length > 0) {
           const validIndices = new Set(indices);
           const hasAnyKept = updated.some((c) => noteCardIds.has(c.id) && validIndices.has(c.clozeIndex || 1));
 
           if (hasAnyKept) {
             updated = updated.filter((c) => !noteCardIds.has(c.id) || validIndices.has(c.clozeIndex || 1));
           } else {
-            // Se todos os índices foram renomeados (ex.: c1 -> c2), preserva o card principal com o novo índice
+            // Se todos os índices/grupos foram trocados (ex.: 1 -> 2), preserva o card principal com o novo índice
             updated = updated
               .filter((c) => !noteCardIds.has(c.id) || c.id === id)
               .map((c) => (c.id === id ? { ...c, clozeIndex: indices[0] } : c));
@@ -1688,11 +1748,12 @@ export const useStore = create<State>((set, get) => {
                 id: uid(),
                 noteId: resolvedNoteId,
                 clozeIndex: idx,
-                kind: 'cloze',
+                kind: nextKind,
                 header: nextHeader,
                 front: nextFront,
                 back: '',
                 extra: nextExtra,
+                occlusion: nextKind === 'occlusion' ? nextOcclusion : undefined,
                 subjectId: patch.subjectId !== undefined ? patch.subjectId : target.subjectId,
                 topicId: patch.topicId !== undefined ? patch.topicId : target.topicId,
                 tags: nextTags && nextTags.length ? nextTags : undefined,
@@ -1778,7 +1839,7 @@ export const useStore = create<State>((set, get) => {
           if (
             fcSettings.burySiblings &&
             c.id !== id &&
-            ((card.noteId && c.noteId === card.noteId) || isSameClozeNote(c, card)) &&
+            ((card.noteId && c.noteId === card.noteId) || isSameMultiCardNote(c, card)) &&
             !c.suspended &&
             c.buriedUntil !== buryDate
           ) {
@@ -1857,6 +1918,64 @@ export const useStore = create<State>((set, get) => {
             : c,
         ),
       }));
+    },
+    renameFlashcardTag(oldPath, newPath, scopeIds) {
+      const scopeSet = scopeIds ? new Set(scopeIds) : null;
+      const now = Date.now();
+      let updatedCount = 0;
+      mut((d) => {
+        const list = d.flashcards || [];
+        let anyChanged = false;
+        const nextList = list.map((c) => {
+          if (scopeSet && !scopeSet.has(c.id)) return c;
+          const res = renameTagPathInList(c.tags, oldPath, newPath);
+          if (!res.changed) return c;
+          anyChanged = true;
+          updatedCount += 1;
+          return { ...c, tags: res.nextTags, updatedAt: now };
+        });
+        return anyChanged ? { ...d, flashcards: nextList } : d;
+      });
+      return updatedCount;
+    },
+    removeFlashcardTag(targetPath, scopeIds) {
+      const scopeSet = scopeIds ? new Set(scopeIds) : null;
+      const now = Date.now();
+      let updatedCount = 0;
+      mut((d) => {
+        const list = d.flashcards || [];
+        let anyChanged = false;
+        const nextList = list.map((c) => {
+          if (scopeSet && !scopeSet.has(c.id)) return c;
+          const res = removeTagPathFromList(c.tags, targetPath);
+          if (!res.changed) return c;
+          anyChanged = true;
+          updatedCount += 1;
+          return { ...c, tags: res.nextTags, updatedAt: now };
+        });
+        return anyChanged ? { ...d, flashcards: nextList } : d;
+      });
+      return updatedCount;
+    },
+    updateFlashcardsTagsBatch(ids, opts) {
+      if (!ids.length) return 0;
+      const setIds = new Set(ids);
+      const now = Date.now();
+      let updatedCount = 0;
+      mut((d) => {
+        const list = d.flashcards || [];
+        let anyChanged = false;
+        const nextList = list.map((c) => {
+          if (!setIds.has(c.id)) return c;
+          const res = applyBatchTagEdits(c.tags, opts);
+          if (!res.changed) return c;
+          anyChanged = true;
+          updatedCount += 1;
+          return { ...c, tags: res.nextTags, updatedAt: now };
+        });
+        return anyChanged ? { ...d, flashcards: nextList } : d;
+      });
+      return updatedCount;
     },
     updateFlashcardSettings(patch) {
       mut((d) => ({

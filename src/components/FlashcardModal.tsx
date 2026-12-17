@@ -49,21 +49,30 @@ import { openAiWidget } from '../lib/aiWidget';
 import { clearFcDrawerLayout, setFcDrawerLayout, useFcDrawerLayout } from '../lib/fcDrawerLayout';
 import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
-import type { Flashcard, FlashcardKind } from '../lib/types';
+import type { Flashcard, FlashcardKind, FlashcardOcclusion } from '../lib/types';
 import {
   clampFlashcardImageWidth,
   extractClozeIndices,
   extractClozeTerms,
+  extractOcclusionGroups,
   flashcardColorVars,
   flashcardImageHtml,
   hasFlashcardContent,
+  parseTagInput,
   removeClozeIndexFromHtml,
+  removeOcclusionGroupFromData,
   renderClozeHtml,
   renderFlashcardHtml,
   resolveFlashcardSettings,
   sanitizeFlashcardHtml,
 } from '../lib/fsrs';
+import {
+  captureLineInlineContext,
+  cleanDanglingInlineBreaks,
+  repairListDomAfterCommand,
+} from '../lib/richList';
 import { FlashcardImageResizer } from './FlashcardImageResizer';
+import { ImageOcclusionEditor, ImageOcclusionView } from './ImageOcclusion';
 import { ask } from '../lib/confirm';
 import {
   buildAnkiSemanticCss,
@@ -340,7 +349,26 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     const el = ref.current;
     if (!el) return;
     if (document.activeElement !== el) el.focus();
-    document.execCommand(cmd, false);
+    const isListCmd =
+      cmd === 'insertUnorderedList' ||
+      cmd === 'insertOrderedList' ||
+      cmd === 'indent' ||
+      cmd === 'outdent';
+    if (isListCmd) {
+      const sel = window.getSelection();
+      const range = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
+      cleanDanglingInlineBreaks(el, range);
+      const refreshedSel = window.getSelection();
+      const refreshedRange =
+        refreshedSel && refreshedSel.rangeCount > 0 && el.contains(refreshedSel.anchorNode)
+          ? refreshedSel.getRangeAt(0)
+          : null;
+      const beforeCtx = captureLineInlineContext(el, refreshedRange);
+      document.execCommand(cmd, false);
+      repairListDomAfterCommand(el, beforeCtx);
+    } else {
+      document.execCommand(cmd, false);
+    }
     sync();
     refreshFmtState();
   };
@@ -350,12 +378,21 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     if (!el) return;
     if (document.activeElement !== el) el.focus();
     const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
+    cleanDanglingInlineBreaks(el, range);
+    const refreshedSel = window.getSelection();
+    const refreshedRange =
+      refreshedSel && refreshedSel.rangeCount > 0 && el.contains(refreshedSel.anchorNode)
+        ? refreshedSel.getRangeAt(0)
+        : null;
+    const beforeCtx = captureLineInlineContext(el, refreshedRange);
     const anchorEl =
-      sel && sel.rangeCount > 0
-        ? (sel.anchorNode?.nodeType === 1 ? (sel.anchorNode as HTMLElement) : sel.anchorNode?.parentElement)
+      refreshedSel && refreshedSel.rangeCount > 0
+        ? (refreshedSel.anchorNode?.nodeType === 1 ? (refreshedSel.anchorNode as HTMLElement) : refreshedSel.anchorNode?.parentElement)
         : null;
     const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
     document.execCommand('formatBlock', false, inQuote ? 'div' : 'blockquote');
+    repairListDomAfterCommand(el, beforeCtx);
     sync();
     refreshFmtState();
   };
@@ -1072,6 +1109,9 @@ export function FlashcardEditorModal({
   const [front, setFront] = useState(editing?.front ?? draft.front ?? '');
   const [back, setBack] = useState(editing?.back ?? draft.back ?? '');
   const [extra, setExtra] = useState(editing?.extra ?? draft.extra ?? '');
+  const [occlusion, setOcclusion] = useState<FlashcardOcclusion | null>(
+    editing?.occlusion ?? draft.occlusion ?? null,
+  );
   const initialTarget = useMemo(() => resolveDefaultStudyTarget(draft), // eslint-disable-next-line react-hooks/exhaustive-deps
     []);
   const initialAutoMeta = useMemo(() => {
@@ -1160,6 +1200,7 @@ export function FlashcardEditorModal({
     setFront(nextEdit?.front ?? draft.front ?? '');
     setBack(nextEdit?.back ?? draft.back ?? '');
     setExtra(nextEdit?.extra ?? draft.extra ?? '');
+    setOcclusion(nextEdit?.occlusion ?? draft.occlusion ?? null);
     setSubjectId(nextTarget.subjectId);
     setTopicId(nextTarget.topicId);
     if (nextEdit) {
@@ -1183,13 +1224,14 @@ export function FlashcardEditorModal({
   useEffect(() => {
     if (focusSeq > 0) {
       requestAnimationFrame(() => {
-        if (editing) widgetRef.current?.focus({ preventScroll: true });
+        if (editing || kind === 'occlusion') widgetRef.current?.focus({ preventScroll: true });
         else frontFieldRef.current?.focus();
       });
     }
-  }, [focusSeq, editing]);
+  }, [focusSeq, editing, kind]);
 
-  const resolvedField: EditorFieldKey = kind === 'cloze' && activeField === 'back' ? 'front' : activeField;
+  const resolvedField: EditorFieldKey =
+    (kind === 'cloze' || kind === 'occlusion') && activeField === 'back' ? 'front' : activeField;
   const getFieldHandle = (key: EditorFieldKey = resolvedField): RichFieldHandle | null => {
     if (key === 'front') return frontFieldRef.current;
     if (key === 'back') return backFieldRef.current;
@@ -1284,11 +1326,63 @@ export function FlashcardEditorModal({
   const selectedSubject = useMemo(() => subjects.find((s) => s.id === subjectId), [subjects, subjectId]);
   const colorVars = useMemo(() => flashcardColorVars(fcSettings, theme) as CSSProperties, [fcSettings, theme]);
   const clozeIndices = useMemo(() => (kind === 'cloze' ? extractClozeIndices(front) : []), [kind, front]);
+  const occlusionGroups = useMemo(() => (kind === 'occlusion' ? extractOcclusionGroups(occlusion) : []), [kind, occlusion]);
   const confirmedRemovedClozesRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     confirmedRemovedClozesRef.current = new Set();
   }, [draftId, editing?.clozeIndex]);
+
+  const switchKind = (nextKind: FlashcardKind) => {
+    if (nextKind === 'occlusion' && !occlusion) {
+      const m = front.match(/<img\b[^>]*\bsrc\s*=\s*(?:"(data:image\/[^"]+)"|'(data:image\/[^']+)')[^>]*>/i);
+      const src = m?.[1] ?? m?.[2];
+      const matchedTag = m?.[0];
+      if (matchedTag && src) {
+        setOcclusion({ image: src, mode: 'hide-all', masks: [] });
+        setFront((prev) =>
+          prev
+            .replace(matchedTag, '')
+            .replace(/^(?:<br\s*\/?>|\s)+|(?:<br\s*\/?>|\s)+$/gi, ''),
+        );
+      }
+    }
+    setKind(nextKind);
+  };
+
+  // Permite colar uma imagem direto da área de transferência (Ctrl+V) no modo Oclusão de imagem
+  useEffect(() => {
+    if (closing || snipHidden || kind !== 'occlusion') return;
+    const onPaste = async (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        occlusion?.image &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.kind === 'file' && it.type.startsWith('image/'));
+      if (!imgItem) return;
+      const blob = imgItem.getAsFile();
+      if (!blob) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dataUrl = await compressImageBlobToDataUrl(blob, 1600);
+      if (!dataUrl) {
+        notify('Não foi possível ler a imagem da área de transferência.');
+        return;
+      }
+      setOcclusion((prev) => ({
+        image: dataUrl,
+        mode: prev?.mode ?? 'hide-all',
+        masks: [],
+      }));
+    };
+    window.addEventListener('paste', onPaste, true);
+    return () => window.removeEventListener('paste', onPaste, true);
+  }, [closing, snipHidden, kind, occlusion?.image, notify]);
 
   const stripClozeIndex = async (idx: number) => {
     const terms = extractClozeTerms(front, idx);
@@ -1312,6 +1406,21 @@ export function FlashcardEditorModal({
     setFront((prev) => removeClozeIndexFromHtml(prev, idx));
   };
 
+  const stripOcclusionGroup = async (grp: number) => {
+    if (!occlusion) return;
+    const remaining = occlusionGroups.filter((n) => n !== grp).length;
+    const ok = await ask(`Excluir apenas o grupo #${grp}?`, {
+      text: remaining > 0
+        ? `As máscaras do grupo #${grp} serão removidas, mantendo ${remaining === 1 ? 'o outro grupo' : `os outros ${remaining} grupos`}.`
+        : `As máscaras do grupo #${grp} serão removidas da imagem.`,
+      action: `Excluir #${grp}`,
+      danger: true,
+    });
+    if (!ok) return;
+    confirmedRemovedClozesRef.current.add(grp);
+    setOcclusion((prev) => (prev ? removeOcclusionGroupFromData(prev, grp) : prev));
+  };
+
   const applyStudyTargetChange = (nextSubjectId: string, nextTopicId: string) => {
     const prevAuto = lastAutoTagRef.current;
     const nextAuto = buildAutoContextTag(nextSubjectId, nextTopicId, subjects);
@@ -1321,17 +1430,7 @@ export function FlashcardEditorModal({
     setTagsText((cur) => syncTagTextWithStudyTarget(cur, prevAuto, nextAuto, !editing));
   };
 
-  const parsedTags = () =>
-    tagsText
-      .split(/[,;]+/)
-      .map((t) =>
-        t
-          .split('::')
-          .map((part) => part.trim())
-          .filter(Boolean)
-          .join('::'),
-      )
-      .filter(Boolean);
+  const parsedTags = () => parseTagInput(tagsText);
 
   const tagCatalog = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1470,11 +1569,28 @@ export function FlashcardEditorModal({
   };
 
   const canSave = useMemo(() => {
+    if (kind === 'occlusion') return Boolean(occlusion?.image && occlusionGroups.length > 0);
     const hasFront = hasFlashcardContent(front);
     if (!hasFront) return false;
     if (kind === 'cloze') return clozeIndices.length > 0;
     return hasFlashcardContent(back);
-  }, [front, back, kind, clozeIndices.length]);
+  }, [front, back, kind, clozeIndices.length, occlusion?.image, occlusionGroups.length]);
+
+  const snipIntoOcclusion = () => {
+    setSnipHidden(true);
+    startScreenSnip({
+      hint: 'Arraste para recortar a imagem de oclusão',
+      onCaptured: (dataUrl) => {
+        setOcclusion((prev) => ({
+          image: dataUrl,
+          mode: prev?.mode ?? 'hide-all',
+          masks: [],
+        }));
+        setSnipHidden(false);
+      },
+      onCancel: () => setSnipHidden(false),
+    });
+  };
 
   const snipIntoField = (target: 'front' | 'back' | 'extra') => {
     setSnipHidden(true);
@@ -1531,7 +1647,8 @@ export function FlashcardEditorModal({
         if (matchesKeybinding('fc-ed:snip', e, kb)) {
           e.preventDefault();
           e.stopPropagation();
-          snipIntoField(resolvedField);
+          if (kind === 'occlusion') snipIntoOcclusion();
+          else snipIntoField(resolvedField);
           return;
         }
         if (matchesKeybinding('fc-ed:quote', e, kb)) {
@@ -1549,7 +1666,7 @@ export function FlashcardEditorModal({
         if (!editing && matchesKeybinding('fc-ed:toggle-kind', e, kb)) {
           e.preventDefault();
           e.stopPropagation();
-          setKind((k) => (k === 'basic' ? 'cloze' : 'basic'));
+          switchKind(kind === 'basic' ? 'cloze' : kind === 'cloze' ? 'occlusion' : 'basic');
           return;
         }
       }
@@ -1561,7 +1678,7 @@ export function FlashcardEditorModal({
     };
     window.addEventListener('keydown', onWinKey);
     return () => window.removeEventListener('keydown', onWinKey);
-  }, [closing, snipHidden, tablePicker, latexEditor, tagsFocused, tagSuggestions.length, onClose, resolvedField, editing]);
+  }, [closing, snipHidden, tablePicker, latexEditor, tagsFocused, tagSuggestions.length, onClose, resolvedField, editing, kind]);
 
   if (snipHidden) return null;
 
@@ -1620,6 +1737,14 @@ export function FlashcardEditorModal({
 
   const handleSave = async () => {
     if (!canSave) {
+      if (kind === 'occlusion') {
+        notify(
+          !occlusion?.image
+            ? 'Adicione uma imagem para criar a oclusão.'
+            : 'Desenhe ao menos uma máscara sobre a imagem.',
+        );
+        return;
+      }
       const clozeKey = getBindingLabel('fc-ed:cloze', keybindings);
       notify(
         kind === 'cloze'
@@ -1650,12 +1775,33 @@ export function FlashcardEditorModal({
           );
           if (!ok) return;
         }
+      } else if (editing.kind === 'occlusion' && kind === 'occlusion') {
+        const origGroups = extractOcclusionGroups(editing.occlusion);
+        const unconfirmedRemoved = origGroups.filter(
+          (grp) => !occlusionGroups.includes(grp) && !confirmedRemovedClozesRef.current.has(grp),
+        );
+        if (unconfirmedRemoved.length > 0 && origGroups.length > 1) {
+          const listLabel = unconfirmedRemoved.map((n) => `#${n}`).join(', ');
+          const single = unconfirmedRemoved.length === 1;
+          const ok = await ask(
+            single ? `Excluir o grupo ${listLabel} ao salvar?` : `Excluir os grupos ${listLabel} ao salvar?`,
+            {
+              text: single
+                ? `O cartão do grupo ${listLabel} não está mais na imagem e será removido permanentemente, mantendo os demais.`
+                : `Os cartões dos grupos ${listLabel} não estão mais na imagem e serão removidos permanentemente, mantendo os demais.`,
+              action: single ? `Excluir ${listLabel}` : 'Salvar e excluir',
+              danger: true,
+            },
+          );
+          if (!ok) return;
+        }
       }
       updateFlashcard(editing.id, {
         kind,
         front,
-        back: kind === 'cloze' ? '' : back,
+        back: kind === 'basic' ? back : '',
         extra: extra || undefined,
+        occlusion: kind === 'occlusion' ? (occlusion ?? undefined) : undefined,
         subjectId: subjectId || undefined,
         topicId: topicId || undefined,
         tags,
@@ -1668,18 +1814,26 @@ export function FlashcardEditorModal({
     const ids = addFlashcard({
       kind,
       front,
-      back: kind === 'cloze' ? '' : back,
+      back: kind === 'basic' ? back : '',
       extra: extra || undefined,
+      occlusion: kind === 'occlusion' ? (occlusion ?? undefined) : undefined,
       subjectId: subjectId || undefined,
       topicId: topicId || undefined,
       tags,
       source: draft.source,
     });
-    notify(ids.length > 1 ? `${ids.length} flashcards Cloze criados.` : 'Flashcard criado.');
+    notify(
+      ids.length > 1
+        ? kind === 'occlusion'
+          ? `${ids.length} flashcards de imagem criados.`
+          : `${ids.length} flashcards Cloze criados.`
+        : 'Flashcard criado.',
+    );
     if (keepOpen) {
       setFront('');
       setBack('');
       setExtra('');
+      setOcclusion(null);
       setActiveField('front');
       setToolbarFmt(EMPTY_FMT_STATE);
       setFormKey((k) => k + 1);
@@ -1941,12 +2095,17 @@ export function FlashcardEditorModal({
             <button
               type="button"
               className="fc-fmt-btn"
-              onMouseDown={(e) => { e.preventDefault(); snipIntoField(resolvedField); }}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                if (kind === 'occlusion') snipIntoOcclusion();
+                else snipIntoField(resolvedField);
+              }}
               title={(() => {
                 const k = getBindingLabel('fc-ed:snip', keybindings);
+                const dest = kind === 'occlusion' ? 'a Oclusão de imagem' : FIELD_LABELS[resolvedField];
                 return k
-                  ? `Tirar print da tela e inserir em ${FIELD_LABELS[resolvedField]} (${k})`
-                  : `Tirar print da tela e inserir em ${FIELD_LABELS[resolvedField]}`;
+                  ? `Tirar print da tela e inserir em ${dest} (${k})`
+                  : `Tirar print da tela e inserir em ${dest}`;
               })()}
               aria-label="Tirar print da tela"
             >
@@ -1975,7 +2134,7 @@ export function FlashcardEditorModal({
                       role="tab"
                       aria-selected={kind === 'basic'}
                       aria-pressed={kind === 'basic'}
-                      onClick={() => setKind('basic')}
+                      onClick={() => switchKind('basic')}
                     >
                       Básico
                     </button>
@@ -1984,9 +2143,18 @@ export function FlashcardEditorModal({
                       role="tab"
                       aria-selected={kind === 'cloze'}
                       aria-pressed={kind === 'cloze'}
-                      onClick={() => setKind('cloze')}
+                      onClick={() => switchKind('cloze')}
                     >
                       Cloze
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={kind === 'occlusion'}
+                      aria-pressed={kind === 'occlusion'}
+                      onClick={() => switchKind('occlusion')}
+                    >
+                      Imagem
                     </button>
                   </div>
                 )}
@@ -2007,7 +2175,7 @@ export function FlashcardEditorModal({
                     </button>
                   )}
                   <span className="fc-fmt-target" title="Campo onde a barra será aplicada">
-                    {FIELD_LABELS[resolvedField]}
+                    {kind === 'occlusion' && resolvedField === 'front' ? 'Título' : FIELD_LABELS[resolvedField]}
                   </span>
                 </div>
               </div>
@@ -2072,30 +2240,48 @@ export function FlashcardEditorModal({
             )}
 
             <div key={formKey} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {kind === 'occlusion' && (
+                <ImageOcclusionEditor
+                  value={occlusion}
+                  onChange={setOcclusion}
+                  onRequestSnip={snipIntoOcclusion}
+                  onNotify={notify}
+                />
+              )}
+
               <RichTextField
                 ref={frontFieldRef}
-                label={kind === 'cloze' ? 'Texto com omissões' : 'Frente (pergunta)'}
+                label={
+                  kind === 'occlusion'
+                    ? 'Pergunta / título (opcional)'
+                    : kind === 'cloze'
+                      ? 'Texto com omissões'
+                      : 'Frente (pergunta)'
+                }
                 value={front}
                 onChange={setFront}
                 allowCloze={kind === 'cloze'}
-                autoFocus={!editing}
+                compact={kind === 'occlusion'}
+                autoFocus={!editing && kind !== 'occlusion'}
                 onCtrlEnter={handleSave}
                 onRequestLatex={() => openLatexEditor('front')}
                 onFocusField={() => setActiveField('front')}
                 onFmtChange={setToolbarFmt}
                 placeholder={
-                  kind === 'cloze'
-                    ? (() => {
-                        const k = getBindingLabel('fc-ed:cloze', keybindings);
-                        return k
-                          ? `Digite a frase, selecione a palavra-chave e aperte ${k} para criar a lacuna {{c1::...}}.`
-                          : 'Digite a frase usando {{c1::palavra}} para criar uma omissão Cloze.';
-                      })()
-                    : 'Pergunta objetiva, trecho ou print (Ctrl+V para colar imagem)…'
+                  kind === 'occlusion'
+                    ? 'Ex.: Classes de incêndio, anatomia do coração, valores da tabela…'
+                    : kind === 'cloze'
+                      ? (() => {
+                          const k = getBindingLabel('fc-ed:cloze', keybindings);
+                          return k
+                            ? `Digite a frase, selecione a palavra-chave e aperte ${k} para criar a lacuna {{c1::...}}.`
+                            : 'Digite a frase usando {{c1::palavra}} para criar uma omissão Cloze.';
+                        })()
+                      : 'Pergunta objetiva, trecho ou print (Ctrl+V para colar imagem)…'
                 }
               />
 
-              {kind !== 'cloze' && (
+              {kind === 'basic' && (
                 <RichTextField
                   ref={backFieldRef}
                   label="Verso (resposta)"
@@ -2215,6 +2401,30 @@ export function FlashcardEditorModal({
                         onClick={() => stripClozeIndex(idx)}
                         title={`Excluir omissão c${idx} (mantém o texto)`}
                         aria-label={`Excluir omissão c${idx}`}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {kind === 'occlusion' && occlusionGroups.length > 0 && (
+              <div className="fc-cloze-bar">
+                <span className="fc-cloze-bar-lbl">
+                  {occlusionGroups.length === 1 ? '1 cartão' : `${occlusionGroups.length} cartões`}
+                </span>
+                <div className="fc-cloze-chips" role="group" aria-label="Grupos de máscaras deste card">
+                  {occlusionGroups.map((grp) => (
+                    <span key={grp} className="fc-cloze-chip num">
+                      <span className="fc-cloze-chip-lbl">#{grp}</span>
+                      <button
+                        type="button"
+                        className="fc-cloze-chip-rm"
+                        onClick={() => stripOcclusionGroup(grp)}
+                        title={`Excluir grupo #${grp}`}
+                        aria-label={`Excluir grupo #${grp}`}
                       >
                         <X size={11} />
                       </button>
@@ -2646,6 +2856,7 @@ export function AnkiTransferModal({
         front: p.front,
         back: p.back,
         extra: p.extra,
+        occlusion: p.occlusion,
         tags: p.tags,
         subjectId: sid,
         topicId: tid,
@@ -2851,7 +3062,9 @@ export function AnkiTransferModal({
                   {previewCards.map((c, idx) => (
                     <div key={idx} className="fc-import-preview-item">
                       <div className="fc-import-preview-meta">
-                        <span>{c.kind === 'cloze' ? 'Omissão (Cloze)' : 'Básico'}</span>
+                        <span>
+                          {c.kind === 'occlusion' ? 'Oclusão de imagem' : c.kind === 'cloze' ? 'Omissão (Cloze)' : 'Básico'}
+                        </span>
                         {c.deckSubject && (
                           <>
                             <span>·</span>
@@ -2871,15 +3084,27 @@ export function AnkiTransferModal({
                           </>
                         )}
                       </div>
-                      <div
-                        className="fc-rich fc-import-preview-front"
-                        dangerouslySetInnerHTML={{
-                          __html:
-                            c.kind === 'cloze'
-                              ? renderClozeHtml(c.front, extractClozeIndices(c.front)[0] || 1, true)
-                              : renderFlashcardHtml(c.front),
-                        }}
-                      />
+                      {c.kind === 'occlusion' && c.occlusion ? (
+                        <div className="fc-import-preview-occ">
+                          {c.front && (
+                            <div
+                              className="fc-rich fc-import-preview-front"
+                              dangerouslySetInnerHTML={{ __html: renderFlashcardHtml(c.front) }}
+                            />
+                          )}
+                          <ImageOcclusionView occlusion={c.occlusion} variant="thumb" />
+                        </div>
+                      ) : (
+                        <div
+                          className="fc-rich fc-import-preview-front"
+                          dangerouslySetInnerHTML={{
+                            __html:
+                              c.kind === 'cloze'
+                                ? renderClozeHtml(c.front, extractClozeIndices(c.front)[0] || 1, true)
+                                : renderFlashcardHtml(c.front),
+                          }}
+                        />
+                      )}
                       {c.kind === 'basic' && c.back && (
                         <div
                           className="fc-rich fc-import-preview-back"

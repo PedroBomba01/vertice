@@ -1,6 +1,6 @@
 {
   "name": "vertice",
-  "version": "1.1.60",
+  "version": "1.1.63",
   "description": "Vértice — estudos",
   "main": "electron/main.cjs",
   "scripts": {

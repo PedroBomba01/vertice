@@ -1,13 +1,15 @@
 import DOMPurify from 'dompurify';
-import type { Flashcard, FlashcardKind, FlashcardSettings, Subject } from './types';
+import type { Flashcard, FlashcardKind, FlashcardOcclusion, FlashcardSettings, Subject } from './types';
 import {
   extractClozeIndices,
+  extractOcclusionGroups,
   formatColorHex,
   hasFlashcardContent,
   isSafeFlashcardImageDataUrl,
   parseFlashcardImageWidth,
   protectMathAngleBrackets,
   sanitizeFlashcardHtml,
+  sanitizeFlashcardOcclusion,
   stripHtmlToText,
 } from './fsrs';
 
@@ -17,6 +19,7 @@ export interface ImportedCardDraft {
   front: string;
   back: string;
   extra?: string;
+  occlusion?: FlashcardOcclusion;
   tags: string[];
   deckPath?: string;
   deckSubject?: string;
@@ -100,7 +103,7 @@ export function exportFlashcardsToAnkiTxt(cards: Flashcard[], subjects: Subject[
   ];
 
   for (const c of cards) {
-    if (c.kind === 'cloze' && c.noteId) {
+    if ((c.kind === 'cloze' || c.kind === 'occlusion') && c.noteId) {
       if (seenNoteIds.has(c.noteId)) continue;
       seenNoteIds.add(c.noteId);
     }
@@ -114,14 +117,18 @@ export function exportFlashcardsToAnkiTxt(cards: Flashcard[], subjects: Subject[
 
     const tagSet = new Set<string>();
     if (c.kind === 'cloze') tagSet.add('cloze');
+    if (c.kind === 'occlusion') tagSet.add('oclusao');
     for (const t of c.tags || []) {
       const clean = sanitizeTag(t);
       if (clean) tagSet.add(clean);
     }
 
-    const col1 = escapeTsvField(c.front);
-    const col2 = escapeTsvField(c.kind === 'cloze' ? (c.extra || '') : c.back);
-    const col3 = escapeTsvField(c.kind === 'cloze' ? '' : (c.extra || ''));
+    const frontField = c.kind === 'occlusion' && c.occlusion?.image
+      ? `${c.front ? `${c.front}<br>` : ''}<img src="${c.occlusion.image}" alt="Oclusão">`
+      : c.front;
+    const col1 = escapeTsvField(frontField);
+    const col2 = escapeTsvField(c.kind === 'basic' ? c.back : (c.extra || ''));
+    const col3 = escapeTsvField(c.kind === 'basic' ? (c.extra || '') : '');
     const col4 = Array.from(tagSet).join(' ');
     const col5 = deckName.replace(/\t/g, ' ');
     lines.push([col1, col2, col3, col4, col5].join('\t'));
@@ -131,18 +138,37 @@ export function exportFlashcardsToAnkiTxt(cards: Flashcard[], subjects: Subject[
 }
 
 export function exportFlashcardsToJson(cards: Flashcard[]): string {
+  const seenOcclusionNotes = new Set<string>();
+  const exported: Array<{
+    kind: FlashcardKind;
+    header?: string;
+    front: string;
+    back: string;
+    extra?: string;
+    occlusion?: FlashcardOcclusion;
+    tags: string[];
+  }> = [];
+  for (const c of cards) {
+    if ((c.kind === 'cloze' || c.kind === 'occlusion') && c.noteId) {
+      const k = `${c.kind}:${c.noteId}`;
+      if (seenOcclusionNotes.has(k)) continue;
+      seenOcclusionNotes.add(k);
+    }
+    exported.push({
+      kind: c.kind,
+      header: c.header,
+      front: c.front,
+      back: c.back,
+      extra: c.extra,
+      ...(c.kind === 'occlusion' && c.occlusion ? { occlusion: c.occlusion } : {}),
+      tags: c.tags || [],
+    });
+  }
   return JSON.stringify(
     {
       format: 'vertice-flashcards-v1',
       exportedAt: Date.now(),
-      cards: cards.map((c) => ({
-        kind: c.kind,
-        header: c.header,
-        front: c.front,
-        back: c.back,
-        extra: c.extra,
-        tags: c.tags || [],
-      })),
+      cards: exported,
     },
     null,
     2,
@@ -1287,6 +1313,23 @@ export function parseAnkiImport(raw: string): ParsedAnkiImport {
           const front = normalizeAnkiHtml(String(item.front || ''), true);
           const back = normalizeAnkiHtml(String(item.back || ''), true);
           const extra = item.extra ? normalizeAnkiHtml(String(item.extra), true) : undefined;
+          if (item.kind === 'occlusion') {
+            const occ = sanitizeFlashcardOcclusion(item.occlusion);
+            if (!occ || extractOcclusionGroups(occ).length === 0) {
+              skippedCount++;
+              continue;
+            }
+            cards.push({
+              kind: 'occlusion',
+              header: typeof item.header === 'string' && item.header.trim() ? item.header.trim() : undefined,
+              front,
+              back: '',
+              extra: extra || undefined,
+              occlusion: occ,
+              tags: Array.isArray(item.tags) ? item.tags.map((t: unknown) => String(t).trim()).filter(Boolean) : [],
+            });
+            continue;
+          }
           if (!hasFlashcardContent(front)) {
             skippedCount++;
             continue;

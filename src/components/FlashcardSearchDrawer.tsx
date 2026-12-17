@@ -36,6 +36,7 @@ import {
 import type { FlashcardSource, Subject } from '../lib/types';
 import { inkHex } from '../lib/util';
 import { Select } from './ui';
+import { ImageOcclusionView } from './ImageOcclusion';
 
 const SEARCH_DRAWER_WIDTH_KEY = 'vertice-fc-search-drawer-width-v1';
 const SEARCH_DRAWER_DEFAULT_W = 480;
@@ -502,23 +503,53 @@ function FlashcardSearchDrawer({
                               : `c${group.clozeIndices[0] || 1}`}
                           </span>
                         )}
+                        {group.kind === 'occlusion' && (
+                          <span className="fc-sr-badge cloze num">
+                            {group.clozeIndices.length > 1
+                              ? `Imagem · ${group.clozeIndices.length}`
+                              : 'Imagem'}
+                          </span>
+                        )}
                         <span className={`fc-sr-badge ${badge.cls}`}>{badge.label}</span>
                       </div>
                     </div>
 
-                    <div
-                      className={`fc-rich fc-sr-front${isOpen ? ' expanded' : ''}`}
-                      onClick={() => hasMoreContent && toggleExpandedCard(group.key)}
-                      role={hasMoreContent ? 'button' : undefined}
-                      tabIndex={hasMoreContent ? 0 : undefined}
-                      onKeyDown={(e) => {
-                        if (hasMoreContent && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          toggleExpandedCard(group.key);
-                        }
-                      }}
-                      dangerouslySetInnerHTML={{ __html: frontHtml }}
-                    />
+                    {group.kind === 'occlusion' && card.occlusion ? (
+                      <div
+                        className={`fc-sr-front fc-sr-occ${isOpen ? ' expanded' : ''}`}
+                        onClick={() => hasMoreContent && toggleExpandedCard(group.key)}
+                        role={hasMoreContent ? 'button' : undefined}
+                        tabIndex={hasMoreContent ? 0 : undefined}
+                        onKeyDown={(e) => {
+                          if (hasMoreContent && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            toggleExpandedCard(group.key);
+                          }
+                        }}
+                      >
+                        {frontHtml && (
+                          <div className="fc-rich" dangerouslySetInnerHTML={{ __html: frontHtml }} />
+                        )}
+                        <ImageOcclusionView
+                          occlusion={card.occlusion}
+                          variant={isOpen ? 'browse' : 'thumb'}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`fc-rich fc-sr-front${isOpen ? ' expanded' : ''}`}
+                        onClick={() => hasMoreContent && toggleExpandedCard(group.key)}
+                        role={hasMoreContent ? 'button' : undefined}
+                        tabIndex={hasMoreContent ? 0 : undefined}
+                        onKeyDown={(e) => {
+                          if (hasMoreContent && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            toggleExpandedCard(group.key);
+                          }
+                        }}
+                        dangerouslySetInnerHTML={{ __html: frontHtml }}
+                      />
+                    )}
 
                     {isOpen && (
                       <div className="fc-sr-detail">
