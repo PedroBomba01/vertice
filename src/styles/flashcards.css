@@ -73,14 +73,29 @@
   padding-left: 2em;
   list-style-position: outside;
 }
+/* Hierarquia visual de listas não ordenadas: • → ◦ → ▪ (ciclo em níveis mais fundos) */
 .fc-rich ul { list-style-type: disc; }
+.fc-rich :is(ul, ol) ul { list-style-type: circle; }
+.fc-rich :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+.fc-rich :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: disc; }
+.fc-rich :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: circle; }
+.fc-rich :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+/* Hierarquia visual de listas ordenadas: 1. → a. → i. (ciclo em níveis mais fundos) */
 .fc-rich ol { list-style-type: decimal; }
+.fc-rich :is(ul, ol) ol { list-style-type: lower-alpha; }
+.fc-rich :is(ul, ol) :is(ul, ol) ol { list-style-type: lower-roman; }
+.fc-rich :is(ul, ol) :is(ul, ol) :is(ul, ol) ol { list-style-type: decimal; }
+.fc-rich :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ol { list-style-type: lower-alpha; }
+.fc-rich :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ol { list-style-type: lower-roman; }
 .fc-rich ul ul,
 .fc-rich ol ol,
 .fc-rich ul ol,
 .fc-rich ol ul {
   margin: 2px 0;
-  padding-left: 1.5em;
+  padding-left: 1.55em;
+}
+.fc-rich :is(ul, ol) :is(ul, ol) > li::marker {
+  color: color-mix(in srgb, currentColor 72%, transparent);
 }
 .fc-rich li { margin: 2px 0; }
 .fc-rich blockquote {

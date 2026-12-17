@@ -21,7 +21,7 @@ import {
   resolveValidSubjectId,
 } from './lib/studyDetect';
 import type { View } from './lib/types';
-import { openAiWidget } from './lib/aiWidget';
+import { openAiWidget, startSnipToAi } from './lib/aiWidget';
 import { openFlashcardModal } from './lib/flashcardDraft';
 import { startScreenSnip } from './lib/snip';
 import {
@@ -345,6 +345,7 @@ export default function App() {
       if (matchesKeybinding('action:new-flashcard', e, kb)) { prevent?.(); openFlashcardModal(); return; }
       if (matchesKeybinding('action:search-flashcards', e, kb)) { prevent?.(); st.searchFlashcards(''); return; }
       if (matchesKeybinding('action:ask-ai', e, kb)) { prevent?.(); openAiWidget({ text: '' }); return; }
+      if (matchesKeybinding('action:snip-ai', e, kb)) { prevent?.(); startSnipToAi(); return; }
       if (matchesKeybinding('action:snip', e, kb)) { prevent?.(); startScreenSnip({ hint: 'Arraste para recortar o print do flashcard' }); return; }
       if (matchesKeybinding('action:toggle-theme', e, kb)) {
         prevent?.();

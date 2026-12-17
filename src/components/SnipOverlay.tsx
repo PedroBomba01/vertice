@@ -64,7 +64,7 @@ export function SnipOverlayHost() {
     setCapturing(false);
 
     if (!dataUrl) {
-      notify('Não foi possível capturar o print agora. Você também pode colar uma imagem com Ctrl+V no editor do card.');
+      notify('Não foi possível capturar o print agora. Você também pode colar uma imagem com Ctrl+V.');
       activeReq.onCancel?.();
       return;
     }
@@ -128,7 +128,7 @@ export function SnipOverlayHost() {
     <div
       className={`snip-overlay${rect ? ' dragging' : ''}`}
       role="dialog"
-      aria-label="Recortar print para flashcard"
+      aria-label={req.hint || 'Recortar print'}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

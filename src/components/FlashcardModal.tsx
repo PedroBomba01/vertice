@@ -45,7 +45,7 @@ import {
   syncTagTextWithStudyTarget,
 } from '../lib/studyDetect';
 import { useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { clearFcDrawerLayout, setFcDrawerLayout, useFcDrawerLayout } from '../lib/fcDrawerLayout';
 import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
@@ -71,6 +71,7 @@ import {
   cleanDanglingInlineBreaks,
   repairListDomAfterCommand,
 } from '../lib/richList';
+import { buildClozeWrapPlan, finalizeClozeMarkers } from '../lib/richCloze';
 import { FlashcardImageResizer } from './FlashcardImageResizer';
 import { ImageOcclusionEditor, ImageOcclusionView } from './ImageOcclusion';
 import { ask } from '../lib/confirm';
@@ -409,18 +410,17 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     const existing = extractClozeIndices(el.innerHTML);
     const nextIdx = sameIndex && existing.length ? existing[existing.length - 1] : (existing.length ? Math.max(...existing) + 1 : 1);
 
-    // Usa cloneContents() para que document.execCommand('insertHTML') seja 1 única ação desfazível via Ctrl+Z
-    const frag = range.cloneContents();
-    const tmp = document.createElement('div');
-    tmp.appendChild(frag);
-    const rawSelected = tmp.innerHTML;
-    const leadMatch = /^(\s|&nbsp;)+/.exec(rawSelected);
-    const trailMatch = /(\s|&nbsp;)+$/.exec(rawSelected);
-    const lead = leadMatch ? leadMatch[0] : '';
-    const trail = trailMatch && (!leadMatch || trailMatch.index >= lead.length) ? trailMatch[0] : '';
-    const core = rawSelected.slice(lead.length, rawSelected.length - trail.length);
-    const wrapped = core ? `${lead}{{c${nextIdx}::${core}}}${trail}` : `{{c${nextIdx}::trecho}}`;
-    document.execCommand('insertHTML', false, wrapped);
+    // Preserva formatação inline (negrito, itálico, sublinhado etc.) dentro do Cloze
+    // mantendo {{cN:: e }} neutros e 1 única ação desfazível via Ctrl+Z.
+    const plan = buildClozeWrapPlan(el, range, nextIdx);
+    if (plan.targetNode) {
+      const replaceRange = document.createRange();
+      replaceRange.selectNode(plan.targetNode);
+      sel.removeAllRanges();
+      sel.addRange(replaceRange);
+    }
+    document.execCommand('insertHTML', false, plan.html);
+    finalizeClozeMarkers(el);
     sync();
     refreshFmtState();
   };
@@ -1963,6 +1963,18 @@ export function FlashcardEditorModal({
         onClick: () => {
           openAiWidget({
             text: selectedText,
+            title: ctxTitle,
+            sourceLabel: ctxLabel,
+          });
+        },
+      },
+      {
+        label: 'Recortar print para IA',
+        icon: <Crop />,
+        tone: 'fire',
+        onClick: () => {
+          startSnipToAi({
+            hint: 'Arraste na tela para recortar o print para a IA',
             title: ctxTitle,
             sourceLabel: ctxLabel,
           });

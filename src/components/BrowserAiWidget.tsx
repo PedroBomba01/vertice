@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { Check, Copy, ExternalLink, GripHorizontal, ImagePlus, Layers, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
+import { Check, Copy, Crop, ExternalLink, GripHorizontal, ImagePlus, Layers, Maximize2, Minimize2, RotateCw, Send, Sparkles, X } from 'lucide-react';
 import { bridge, type AiExplainTurn } from '../lib/bridge';
-import { useAiWidget } from '../lib/aiWidget';
+import { startSnipToAi, useAiWidget } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { markdownToFlashcardHtml } from '../lib/fsrs';
 import { useDelayedUnmount } from '../lib/motion';
-import { compressImageBlobToDataUrl } from '../lib/snip';
+import { compressImageBlobToDataUrl, useScreenSnip } from '../lib/snip';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { hostOf } from '../lib/util';
@@ -115,11 +115,39 @@ function renderSafeMarkdown(raw: string): string {
   });
 }
 
+const GOOGLE_AI_MODE_BASE = 'https://www.google.com/search?udm=50';
+
+interface WebFallbackInject {
+  text?: string;
+  images?: string[];
+  autoSubmit?: boolean;
+}
+
+interface WebFallbackSession {
+  id: number;
+  url: string;
+  inject?: WebFallbackInject | null;
+}
+
+function buildAiWebPrompt(excerpt: string, question?: string, hasImages?: boolean): string {
+  const ex = excerpt.trim();
+  const q = (question || '').trim();
+  if (ex && q) return `${q}\n\nTrecho:\n"""\n${ex}\n"""`;
+  if (ex) return `Explique de forma clara e objetiva para concurso:\n\n${ex}`;
+  if (q) return q;
+  if (hasImages) return 'Analise a imagem enviada e explique de forma clara e objetiva para concurso.';
+  return '';
+}
+
 function googleAiModeUrl(excerpt: string, question?: string): string {
-  const q = question
-    ? `${question}\n\nTrecho: "${excerpt.slice(0, 600)}"`
-    : `Explique de forma clara e objetiva para concurso: "${excerpt.slice(0, 650)}"`;
-  return 'https://www.google.com/search?udm=50&q=' + encodeURIComponent(q.trim());
+  const full = buildAiWebPrompt(excerpt, question, false);
+  if (!full) return GOOGLE_AI_MODE_BASE;
+  // Limite seguro para URL ao abrir em nova aba (mantém sem cortar frases curtas/médias)
+  let trimmed = full;
+  while (encodeURIComponent(trimmed).length > 1750 && trimmed.length > 200) {
+    trimmed = trimmed.slice(0, Math.floor(trimmed.length * 0.85)).trimEnd();
+  }
+  return `${GOOGLE_AI_MODE_BASE}&q=${encodeURIComponent(trimmed)}`;
 }
 
 const QUICK_PROMPTS = [
@@ -130,13 +158,17 @@ const QUICK_PROMPTS = [
 
 export default function BrowserAiWidget() {
   const request = useAiWidget((s) => s.request);
+  const pendingImagePush = useAiWidget((s) => s.pendingImagePush);
+  const clearPendingImagePush = useAiWidget((s) => s.clearPendingImagePush);
   const onClose = useAiWidget((s) => s.close);
+  const snipActive = useScreenSnip((s) => Boolean(s.request));
   const { rendered: activeRequest, closing } = useDelayedUnmount(request, 185);
 
   const [turns, setTurns] = useState<AiTurn[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [webFallbackUrl, setWebFallbackUrl] = useState<string | null>(null);
+  const [webFallback, setWebFallback] = useState<WebFallbackSession | null>(null);
+  const [webInjectState, setWebInjectState] = useState<'idle' | 'sending' | 'manual'>('idle');
   const [followUp, setFollowUp] = useState('');
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -151,10 +183,14 @@ export default function BrowserAiWidget() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const webviewRef = useRef<any>(null);
   const abortRef = useRef<AbortController | null>(null);
   const boundsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reqSeqRef = useRef(0);
   const turnSeqRef = useRef(1);
+  const webSessionSeqRef = useRef(1);
+  const injectedSessionRef = useRef<number>(0);
+  const lastInjectPayloadRef = useRef<WebFallbackInject | null>(null);
   const rectRef = useRef<WidgetRect | null>(null);
   const prevRectRef = useRef<WidgetRect | null>(null);
   rectRef.current = rect;
@@ -232,14 +268,14 @@ export default function BrowserAiWidget() {
 
   // Permite colar imagens com Ctrl+V mesmo sem o cursor dentro do campo de texto do widget
   useEffect(() => {
-    if (!activeRequest || closing) return;
+    if (!activeRequest || closing || webFallback) return;
     const onWindowPaste = (e: ClipboardEvent) => {
       if (e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       // Eventos disparados dentro do próprio widget são tratados no onPaste do React
       if (target && widgetRef.current?.contains(target)) return;
       // Não interfere ao colar em outros campos ou editores abertos (ex.: editor de flashcards ou resumos)
-      if (target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""], .fc-modal, .modal, .sum-editor')) return;
+      if (target?.closest('input, textarea, [contenteditable="true"], [contenteditable=""], .fc-modal, .modal, .sum-editor, webview')) return;
       const blobs = extractImageBlobs(e.clipboardData);
       if (!blobs.length) return;
       e.preventDefault();
@@ -247,7 +283,62 @@ export default function BrowserAiWidget() {
     };
     window.addEventListener('paste', onWindowPaste);
     return () => window.removeEventListener('paste', onWindowPaste);
-  }, [activeRequest, closing, attachImageBlobs]);
+  }, [activeRequest, closing, webFallback, attachImageBlobs]);
+
+  const runWebviewInject = useCallback(async (payload: WebFallbackInject) => {
+    const wv = webviewRef.current;
+    if (!wv || !bridge.injectAiWebview) {
+      setWebInjectState('manual');
+      return;
+    }
+    let wcId = 0;
+    try {
+      wcId = typeof wv.getWebContentsId === 'function' ? Number(wv.getWebContentsId()) : 0;
+    } catch {
+      wcId = 0;
+    }
+    if (!wcId) {
+      setWebInjectState('manual');
+      return;
+    }
+    lastInjectPayloadRef.current = payload;
+    setWebInjectState('sending');
+    try {
+      wv.focus?.();
+    } catch {}
+    const res = await bridge.injectAiWebview({
+      webContentsId: wcId,
+      text: payload.text,
+      images: payload.images,
+      autoSubmit: payload.autoSubmit,
+    });
+    if (res?.ok) {
+      setWebInjectState('idle');
+    } else {
+      setWebInjectState('manual');
+    }
+  }, []);
+
+  // Injeta texto completo e/ou imagens no Modo IA assim que o <webview> terminar de carregar
+  useEffect(() => {
+    if (!webFallback?.inject || !bridge.native) return;
+    const wv = webviewRef.current;
+    if (!wv) return;
+    const sessionId = webFallback.id;
+    const payload = webFallback.inject;
+
+    const trigger = () => {
+      if (injectedSessionRef.current === sessionId) return;
+      injectedSessionRef.current = sessionId;
+      void runWebviewInject(payload);
+    };
+
+    const onDomReady = () => trigger();
+    wv.addEventListener('dom-ready', onDomReady);
+    return () => {
+      wv.removeEventListener('dom-ready', onDomReady);
+    };
+  }, [webFallback, runWebviewInject]);
 
   const runQuery = useCallback(
     async (opts: { excerptText: string; question?: string; images?: string[]; history: AiExplainTurn[]; isInitial?: boolean }) => {
@@ -258,7 +349,8 @@ export default function BrowserAiWidget() {
 
       setLoading(true);
       setError(null);
-      setWebFallbackUrl(null);
+      setWebFallback(null);
+      setWebInjectState('idle');
 
       const res = await bridge.askAi(
         {
@@ -280,11 +372,35 @@ export default function BrowserAiWidget() {
           ...prev,
           { id: turnSeqRef.current++, role: 'model', text: res.text, isInitial: opts.isInitial },
         ]);
+      } else if (res.noKey && bridge.native && (opts.excerptText || opts.question || opts.images?.length)) {
+        // No Electron sem chave de API, abre o Modo IA do Google no widget e envia texto completo e/ou imagens
+        const hasImgs = Boolean(opts.images && opts.images.length > 0);
+        const prompt = buildAiWebPrompt(opts.excerptText, opts.question, hasImgs);
+        const canUseDirectUrl = !hasImgs && !prompt.includes('\n') && encodeURIComponent(prompt).length <= 900;
+        const nextId = ++webSessionSeqRef.current;
+        if (canUseDirectUrl) {
+          setWebFallback({
+            id: nextId,
+            url: `${GOOGLE_AI_MODE_BASE}&q=${encodeURIComponent(prompt)}`,
+            inject: null,
+          });
+          setWebInjectState('idle');
+        } else {
+          const injectPayload: WebFallbackInject = {
+            text: prompt || undefined,
+            images: hasImgs ? opts.images : undefined,
+            autoSubmit: true,
+          };
+          lastInjectPayloadRef.current = injectPayload;
+          setWebFallback({
+            id: nextId,
+            url: GOOGLE_AI_MODE_BASE,
+            inject: injectPayload,
+          });
+          setWebInjectState('sending');
+        }
       } else if (res.noKey && opts.images?.length) {
-        setError('Para enviar imagens para a IA, configure a chave da API Gemini (GEMINI_API_KEY).');
-      } else if (res.noKey && bridge.native && (opts.excerptText || opts.question)) {
-        // No Electron sem chave de API no ambiente, abre o Modo IA do Google (Gemini) dentro do próprio widget
-        setWebFallbackUrl(googleAiModeUrl(opts.excerptText || opts.question || '', opts.excerptText ? opts.question : undefined));
+        setError('Para enviar imagens para a IA nesta prévia, configure a chave da API Gemini (GEMINI_API_KEY).');
       } else {
         setError(res.error || 'Não foi possível obter a explicação do Gemini.');
       }
@@ -302,9 +418,10 @@ export default function BrowserAiWidget() {
     abortRef.current?.abort();
     setTurns([]);
     setError(null);
-    setWebFallbackUrl(null);
+    setWebFallback(null);
+    setWebInjectState('idle');
     setFollowUp('');
-    setPendingImages([]);
+    setPendingImages(request.images?.length ? request.images.slice(0, MAX_AI_IMAGES) : []);
     setDragOver(false);
     setExcerptOpen(false);
     if (request.text.trim()) {
@@ -317,6 +434,32 @@ export default function BrowserAiWidget() {
       abortRef.current?.abort();
     };
   }, [request?.id]);
+
+  // Recebe prints recortados enviados enquanto o widget já estava aberto
+  useEffect(() => {
+    if (!pendingImagePush) return;
+    const { dataUrl } = pendingImagePush;
+    clearPendingImagePush();
+    // Se o Modo IA já estiver aberto no widget, cola o print direto na conversa em andamento
+    if (webFallback && bridge.native && webviewRef.current) {
+      setTimeout(() => {
+        void runWebviewInject({ images: [dataUrl], autoSubmit: false });
+      }, 60);
+      return;
+    }
+    let truncated = false;
+    setPendingImages((prev) => {
+      if (prev.length >= MAX_AI_IMAGES) {
+        truncated = true;
+        return prev;
+      }
+      return [...prev, dataUrl];
+    });
+    if (truncated) {
+      useStore.getState().notify(`Máximo de ${MAX_AI_IMAGES} imagens por mensagem.`);
+    }
+    setTimeout(() => inputRef.current?.focus(), 40);
+  }, [pendingImagePush, clearPendingImagePush, webFallback, runWebviewInject]);
 
   // Rola para o final ao receber nova resposta
   useEffect(() => {
@@ -345,9 +488,11 @@ export default function BrowserAiWidget() {
   };
 
   const handleWidgetPaste = (e: React.ClipboardEvent) => {
+    if (e.defaultPrevented || webFallback) return;
     const blobs = extractImageBlobs(e.clipboardData);
     if (!blobs.length) return;
     e.preventDefault();
+    e.stopPropagation();
     void attachImageBlobs(blobs);
   };
 
@@ -541,7 +686,7 @@ export default function BrowserAiWidget() {
 
   return (
     <>
-      {interacting && (
+      {interacting && !snipActive && (
         <div
           className="web-ai-shield"
           style={{ cursor: interaction?.cursor }}
@@ -552,7 +697,10 @@ export default function BrowserAiWidget() {
         ref={widgetRef}
         tabIndex={-1}
         className={`web-ai-widget${interacting ? ' dragging' : ''}${boundsAnim && !interacting ? ' bounds-anim' : ''}${dragOver ? ' drag-over' : ''}${closing ? ' closing' : ''}`}
-        style={rect ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, right: 'auto' } : undefined}
+        style={{
+          ...(rect ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, right: 'auto' } : {}),
+          ...(snipActive ? { display: 'none' } : {}),
+        }}
         role="dialog"
         aria-label="Explicação da IA (Gemini)"
         onMouseDown={(e) => e.stopPropagation()}
@@ -588,6 +736,20 @@ export default function BrowserAiWidget() {
           </div>
           <div className="web-ai-head-acts">
             <GripHorizontal size={14} className="web-ai-grip" aria-hidden="true" />
+            {webFallback && (
+              <button
+                className="icon-btn sm"
+                onClick={() => startSnipToAi({
+                  url: pageUrl || undefined,
+                  title: pageTitle || undefined,
+                  sourceLabel: activeRequest?.sourceLabel,
+                })}
+                aria-label="Recortar print e colar neste chat"
+                title="Recortar print e colar neste chat"
+              >
+                <Crop size={13} />
+              </button>
+            )}
             <button
               className="icon-btn sm"
               onClick={toggleExpand}
@@ -626,21 +788,67 @@ export default function BrowserAiWidget() {
           </div>
         )}
 
-        {webFallbackUrl && bridge.native ? (
+        {webFallback && bridge.native ? (
           <div className="web-ai-webview-wrap">
-            <webview
-              key={webFallbackUrl}
-              src={webFallbackUrl}
-              className="web-ai-webview"
-              partition="persist:vertice-web"
-            />
+            {webInjectState !== 'idle' && (
+              <div className="web-ai-webview-banner" role="status">
+                {webInjectState === 'sending' ? (
+                  <>
+                    <span className="spin" />
+                    <span>Enviando conteúdo para o Modo IA…</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Copiado na área de transferência — clique no campo abaixo e aperte <b>Ctrl+V</b>.</span>
+                    <div className="web-ai-webview-banner-acts">
+                      {lastInjectPayloadRef.current && (
+                        <button
+                          type="button"
+                          className="web-ai-mini-btn"
+                          onClick={() => lastInjectPayloadRef.current && void runWebviewInject(lastInjectPayloadRef.current)}
+                        >
+                          <RotateCw size={11} />Tentar colar
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn sm"
+                        onClick={() => setWebInjectState('idle')}
+                        aria-label="Dispensar aviso"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            <div className="web-ai-webview-stage">
+              <webview
+                ref={webviewRef}
+                key={webFallback.id}
+                src={webFallback.url}
+                className="web-ai-webview"
+                partition="persist:vertice-web"
+              />
+            </div>
           </div>
         ) : (
           <>
             <div className="web-ai-body" ref={scrollRef}>
               {!excerpt && turns.length === 0 && !loading && !error && (
                 <div className="web-ai-empty">
-                  <p>Selecione qualquer trecho no app, clique com o botão direito e escolha <b>Perguntar à IA</b> — ou escreva sua dúvida e cole imagens com <b>Ctrl+V</b> abaixo.</p>
+                  <p>
+                    {pendingImages.length > 0 ? (
+                      <>
+                        {pendingImages.length === 1 ? 'Print anexado.' : `${pendingImages.length} prints anexados.`} Aperte <b>Enter</b> para enviar agora ou escreva sua pergunta abaixo.
+                      </>
+                    ) : (
+                      <>
+                        Selecione qualquer trecho no app, clique com o botão direito e escolha <b>Perguntar à IA</b> ou <b>Recortar print para IA</b> — ou escreva sua dúvida e cole imagens com <b>Ctrl+V</b> abaixo.
+                      </>
+                    )}
+                  </p>
                 </div>
               )}
 
@@ -790,12 +998,25 @@ export default function BrowserAiWidget() {
               >
                 <ImagePlus size={15} />
               </button>
+              <button
+                type="button"
+                className="web-ai-attach-btn"
+                onClick={() => startSnipToAi({
+                  url: pageUrl || undefined,
+                  title: pageTitle || undefined,
+                  sourceLabel: activeRequest?.sourceLabel,
+                })}
+                disabled={pendingImages.length >= MAX_AI_IMAGES}
+                aria-label="Recortar print para IA"
+                title="Recortar print da tela para a IA"
+              >
+                <Crop size={15} />
+              </button>
               <input
                 ref={inputRef}
                 className="web-ai-input"
                 value={followUp}
                 onChange={(e) => setFollowUp(e.target.value)}
-                onPaste={handleWidgetPaste}
                 placeholder={
                   pendingImages.length > 0
                     ? 'Opcional: escreva sua pergunta sobre a imagem…'

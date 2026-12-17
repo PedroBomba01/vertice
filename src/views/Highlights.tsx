@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Columns2, Copy, ExternalLink, FileText, Globe, Highlighter, Layers, NotebookText, RefreshCw, ScanSearch, Search, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeft, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Highlighter, Layers, NotebookText, RefreshCw, ScanSearch, Search, Sparkles, Trash2 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, extractHighlightText, loadPdf, type Note } from '../lib/pdf';
 import { useWeb, normalizeUrl } from '../lib/web';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { ask } from '../lib/confirm';
 import { googleSearchUrl, inkHex } from '../lib/util';
@@ -392,6 +392,15 @@ export default function Highlights({ embedded = false }: { embedded?: boolean } 
         tone: 'fire',
         onClick: () => openAiWidget({
           text: activeText,
+          title: entry.docTitle,
+          sourceLabel,
+        }),
+      },
+      {
+        label: 'Recortar print para IA',
+        icon: <Crop />,
+        tone: 'fire',
+        onClick: () => startSnipToAi({
           title: entry.docTitle,
           sourceLabel,
         }),

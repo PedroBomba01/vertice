@@ -277,6 +277,15 @@ export const KEYBINDING_DEFS: KeybindingDef[] = [
     forwardInWebview: true,
   },
   {
+    id: 'action:snip-ai',
+    label: 'Recortar print para IA',
+    description: 'Inicia a seleção de tela e envia o print direto para a IA.',
+    category: 'acoes',
+    scope: 'global',
+    defaultKeys: null,
+    forwardInWebview: true,
+  },
+  {
     id: 'action:snip',
     label: 'Recortar print para flashcard',
     description: 'Inicia a seleção de tela para criar flashcard com imagem.',

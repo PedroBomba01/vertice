@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLi
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { flashcardImageHtml } from '../lib/fsrs';
 import { startScreenSnip } from '../lib/snip';
@@ -343,6 +343,16 @@ export default function Browser({ visible }: { visible: boolean }) {
       });
     });
     const offSnip = bridge.onWebSnip((payload) => {
+      if (payload?.target === 'ai') {
+        startSnipToAi({
+          hint: payload?.url
+            ? 'Arraste na página para recortar o print para a IA'
+            : 'Arraste na tela para recortar o print para a IA',
+          url: payload?.url,
+          title: payload?.title || (payload?.url ? hostOf(payload.url) : undefined),
+        });
+        return;
+      }
       const src = payload?.url ? { kind: 'web' as const, url: payload.url, title: payload.title || hostOf(payload.url) } : undefined;
       startScreenSnip({
         hint: 'Arraste na página para recortar o print do flashcard',
@@ -517,6 +527,16 @@ export default function Browser({ visible }: { visible: boolean }) {
         tone: 'fire' as const,
         onClick: () => openAiWidget({
           text: selected,
+          url: tab && tab.current !== NEW ? tab.current : undefined,
+          title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
+        }),
+      },
+      {
+        label: 'Recortar print para IA',
+        icon: <Crop />,
+        tone: 'fire' as const,
+        onClick: () => startSnipToAi({
+          hint: 'Arraste na página para recortar o print para a IA',
           url: tab && tab.current !== NEW ? tab.current : undefined,
           title: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
         }),

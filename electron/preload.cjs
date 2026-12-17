@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('vertice', {
   runContextMenuAction: (menuId, actionId) => ipcRenderer.invoke('ui:contextMenuAction', { menuId, actionId }),
   captureRect: (rect) => ipcRenderer.invoke('window:captureRect', rect),
   askAi: (payload) => ipcRenderer.invoke('ai:explain', payload),
+  injectAiWebview: (payload) => ipcRenderer.invoke('ai:injectWebview', payload),
   generateFlashcards: (payload) => ipcRenderer.invoke('ai:generateFlashcards', payload),
   setTheme: (theme) => ipcRenderer.invoke('theme:set', theme),
   timerSync: (state) => ipcRenderer.send('timer:sync', state),

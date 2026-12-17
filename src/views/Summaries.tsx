@@ -42,7 +42,7 @@ import {
 import { useStore } from '../lib/store';
 import { bridge, type SummaryAssetFile, type SummaryImportResult } from '../lib/bridge';
 import { useWeb, normalizeUrl } from '../lib/web';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { flashcardImageHtml } from '../lib/fsrs';
 import { imageElementToDataUrl, startScreenSnip } from '../lib/snip';
@@ -1260,6 +1260,14 @@ export function SummaryReader({
     });
   };
 
+  const snipAiFromSummary = () => {
+    startSnipToAi({
+      hint: 'Arraste no resumo para recortar o print para a IA',
+      title: summary.title,
+      sourceLabel: summary.title,
+    });
+  };
+
   // Menu de contexto (botão direito) no conteúdo do resumo: Copiar, Perguntar à IA, Criar flashcard, Print, Pesquisar no Google
   const handleContentContextMenu = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement | null;
@@ -1297,6 +1305,12 @@ export function SummaryReader({
               sourceLabel: summary.title,
             });
           },
+        },
+        {
+          label: 'Recortar print para IA',
+          icon: <Crop />,
+          tone: 'fire',
+          onClick: snipAiFromSummary,
         },
         {
           label: 'Procurar em cards',
@@ -1365,6 +1379,12 @@ export function SummaryReader({
             },
           },
           {
+            label: 'Recortar print para IA',
+            icon: <Crop />,
+            tone: 'fire',
+            onClick: snipAiFromSummary,
+          },
+          {
             label: 'Procurar em cards',
             icon: <ScanSearch />,
             tone: 'amber',
@@ -1426,6 +1446,12 @@ export function SummaryReader({
               sourceLabel: summary.title,
             });
           },
+        },
+        {
+          label: 'Recortar print para IA',
+          icon: <Crop />,
+          tone: 'fire',
+          onClick: snipAiFromSummary,
         },
         {
           label: 'Procurar em cards',

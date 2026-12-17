@@ -51,6 +51,7 @@ import {
   updateFlashcardImageWidthInHtml,
 } from '../src/lib/fsrs';
 import { dayKey } from '../src/lib/util';
+import { buildFormattedClozeHtml } from '../src/lib/richCloze';
 import JSZip from 'jszip';
 import initSqlJs from 'sql.js';
 import {
@@ -1664,6 +1665,32 @@ describe('auditoria FSRS-5 e regras Anki', () => {
     const validInside = '<ul><li>Texto com <u>trecho sublinhado</u> e <b>negrito</b></li></ul>';
     assert.equal(unwrapInlineWrappersAroundLists(validInside), validInside);
     assert.equal(sanitizeFlashcardHtml(validInside), validInside);
+  });
+
+  it('preserva negrito, itálico e sublinhado ao criar omissão Cloze mantendo delimitadores neutros', () => {
+    // Palavra selecionada dentro de <b> mantém <b> dentro do Cloze
+    const boldCloze = buildFormattedClozeHtml('soberania', 1, [{ tag: 'b' }]);
+    assert.equal(boldCloze, '{{c1::<b>soberania</b>}}');
+
+    // Formatação aninhada (<u> dentro de <b>) com espaços externos preserva ambos na ordem certa
+    const nested = buildFormattedClozeHtml(' alistável ', 2, [{ tag: 'u' }, { tag: 'b' }]);
+    assert.equal(nested, ' {{c2::<b><u>alistável</u></b>}} ');
+
+    // Marcadores de reset protegem {{cN:: e }} contra herança de estilo no Chromium
+    const withMarkers = buildFormattedClozeHtml('afastar-se', 1, [{ tag: 'u' }], { useResetMarkers: true });
+    assert.ok(withMarkers.includes('data-cloze-marker="open"'));
+    assert.ok(withMarkers.includes('<u>afastar-se</u>'));
+    assert.ok(withMarkers.includes('data-cloze-marker="close"'));
+
+    // Round-trip: sanitização, ocultação neutra, revelação formatada e remoção do Cloze
+    const cardHtml = `A ${boldCloze} e ${nested.trim()} são regras.`;
+    assert.equal(sanitizeFlashcardHtml(cardHtml), 'A {{c1::<b>soberania</b>}} e {{c2::<b><u>alistável</u></b>}} são regras.');
+    const hiddenC1 = renderClozeHtml(cardHtml, 1, false);
+    assert.ok(hiddenC1.includes('<span class="fc-cloze blank">[…]</span>'));
+    assert.ok(!hiddenC1.includes('<b><span class="fc-cloze blank">'));
+    const revealedC1 = renderClozeHtml(cardHtml, 1, true);
+    assert.ok(revealedC1.includes('<span class="fc-cloze revealed"><b>soberania</b></span>'));
+    assert.equal(removeClozeIndexFromHtml(cardHtml, 1), 'A <b>soberania</b> e {{c2::<b><u>alistável</u></b>}} são regras.');
   });
 });
 

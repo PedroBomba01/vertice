@@ -447,6 +447,14 @@
   margin: 0 0 1em;
   padding-left: 1.45em;
 }
+.sum-md ul { list-style-type: disc; }
+.sum-md :is(ul, ol) ul { list-style-type: circle; }
+.sum-md :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+.sum-md :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: disc; }
+.sum-md ol { list-style-type: decimal; }
+.sum-md :is(ul, ol) ol { list-style-type: lower-alpha; }
+.sum-md :is(ul, ol) :is(ul, ol) ol { list-style-type: lower-roman; }
+.sum-md :is(ul, ol) :is(ul, ol) :is(ul, ol) ol { list-style-type: decimal; }
 .sum-md li {
   margin: 0.32em 0;
 }
@@ -2340,18 +2348,51 @@
   flex: 1 1 auto;
   min-height: 0;
   position: relative;
-  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  background: #0f0f0f;
+}
+.web-ai-webview-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: #141414;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.35;
+  flex: none;
+  z-index: 2;
+}
+.web-ai-webview-banner b {
+  color: var(--white);
+  font-weight: 600;
+}
+.web-ai-webview-banner-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.web-ai-webview-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  position: relative;
 }
 .web-ai-webview {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  display: flex;
   border: 0;
 }
 
 :root[data-theme='light'] .web-ai-widget,
-:root[data-theme='light'] .web-ai-body {
+:root[data-theme='light'] .web-ai-body,
+:root[data-theme='light'] .web-ai-webview-wrap {
   background: #ffffff;
 }
 :root[data-theme='light'] .web-ai-widget {
@@ -2360,8 +2401,12 @@
 }
 :root[data-theme='light'] .web-ai-head,
 :root[data-theme='light'] .web-ai-foot,
-:root[data-theme='light'] .web-ai-attach-strip {
+:root[data-theme='light'] .web-ai-attach-strip,
+:root[data-theme='light'] .web-ai-webview-banner {
   background: #f8fafc;
+}
+:root[data-theme='light'] .web-ai-webview-banner b {
+  color: #0f172a;
 }
 :root[data-theme='light'] .web-ai-attach-btn {
   background: #ffffff;

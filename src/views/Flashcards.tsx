@@ -18,6 +18,7 @@ import {
   ChevronRight,
   Copy,
   CornerUpLeft,
+  Crop,
   Download,
   ExternalLink,
   FileText,
@@ -45,7 +46,7 @@ import {
 } from 'lucide-react';
 import { useStore, type FlashcardUndoSnapshot } from '../lib/store';
 import { closeFlashcardModal, openFlashcardModal, useFlashcardDraft } from '../lib/flashcardDraft';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { bridge } from '../lib/bridge';
 import { useWeb } from '../lib/web';
 import type {
@@ -3082,6 +3083,18 @@ function ReviewSession({
           },
         },
         {
+          label: 'Recortar print para IA',
+          icon: <Crop />,
+          tone: 'fire',
+          onClick: () => {
+            startSnipToAi({
+              hint: 'Arraste no flashcard para recortar o print para a IA',
+              title: ctxTitle,
+              sourceLabel: ctxLabel,
+            });
+          },
+        },
+        {
           label: 'Procurar em cards',
           icon: <ScanSearch />,
           tone: 'amber',
@@ -3106,6 +3119,18 @@ function ReviewSession({
           onClick: () => {
             openAiWidget({
               text: '',
+              title: ctxTitle,
+              sourceLabel: ctxLabel,
+            });
+          },
+        },
+        {
+          label: 'Recortar print para IA',
+          icon: <Crop />,
+          tone: 'fire',
+          onClick: () => {
+            startSnipToAi({
+              hint: 'Arraste no flashcard para recortar o print para a IA',
               title: ctxTitle,
               sourceLabel: ctxLabel,
             });

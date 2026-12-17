@@ -8,7 +8,7 @@ import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { startScreenSnip } from '../lib/snip';
 import { googleSearchUrl, inkHex, uid } from '../lib/util';
@@ -1368,6 +1368,14 @@ export function PdfReader({
     });
   };
 
+  const snipAiFromPdf = () => {
+    startSnipToAi({
+      hint: `Arraste no PDF (p. ${page}) para recortar o print para a IA`,
+      title: doc.name,
+      sourceLabel: `${doc.name} · p. ${page}`,
+    });
+  };
+
   const onStageContextMenu = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea, select')) return;
@@ -1390,6 +1398,12 @@ export function PdfReader({
               sourceLabel: `${doc.name} · p. ${page}`,
             });
           },
+        },
+        {
+          label: 'Recortar print para IA',
+          icon: <Crop />,
+          tone: 'fire',
+          onClick: snipAiFromPdf,
         },
         {
           label: 'Procurar em cards',
@@ -1436,6 +1450,12 @@ export function PdfReader({
             sourceLabel: `${doc.name} · p. ${page}`,
           });
         },
+      },
+      {
+        label: 'Recortar print para IA',
+        icon: <Crop />,
+        tone: 'fire',
+        onClick: snipAiFromPdf,
       },
       {
         label: 'Procurar em cards',

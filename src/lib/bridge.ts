@@ -24,7 +24,7 @@ export interface SummaryBatchImportResult { sourceName: string; items: SummaryBa
 export interface WebAskAiPayload { text: string; url?: string; title?: string; fromWebview?: boolean }
 export interface WebSearchCardsPayload { text: string; url?: string; title?: string }
 export interface WebFlashcardPayload { text?: string; imageDataUrl?: string; url?: string; title?: string }
-export interface WebSnipPayload { url?: string; title?: string }
+export interface WebSnipPayload { url?: string; title?: string; target?: 'flashcard' | 'ai' }
 export type NativeContextMenuIcon =
   | 'copy'
   | 'cut'
@@ -139,6 +139,7 @@ export interface Bridge {
   runContextMenuAction(menuId: number, actionId: string): Promise<boolean>;
   captureRect(rect: CaptureRect): Promise<string | null>;
   askAi(payload: AiExplainRequest, signal?: AbortSignal): Promise<AiExplainResult>;
+  injectAiWebview?(payload: { webContentsId: number; text?: string; images?: string[]; autoSubmit?: boolean }): Promise<{ ok: boolean; submitted?: boolean; reason?: string }>;
   generateFlashcards(payload: AiFlashcardRequest, signal?: AbortSignal): Promise<AiFlashcardResult>;
   setTheme?(theme: 'dark' | 'light'): Promise<boolean>;
   timerSync?(state: TimerOverlayState): void;
@@ -696,6 +697,9 @@ const web: Bridge = {
       return { ok: false, error: 'Falha de conexão com o serviço de IA. Tente novamente.' };
     }
   },
+  async injectAiWebview() {
+    return { ok: false, reason: 'not-native' };
+  },
   async generateFlashcards(payload, signal) {
     try {
       const res = await fetch('/api/ai/flashcards', {
@@ -893,6 +897,10 @@ export const bridge: Bridge = w.vertice
       askAi: async (payload: AiExplainRequest) => {
         if (typeof w.vertice.askAi === 'function') return w.vertice.askAi(payload);
         return { ok: false, noKey: true, error: 'Recurso de IA indisponível nesta versão.' };
+      },
+      injectAiWebview: async (payload: { webContentsId: number; text?: string; images?: string[]; autoSubmit?: boolean }) => {
+        if (typeof w.vertice.injectAiWebview === 'function') return w.vertice.injectAiWebview(payload);
+        return { ok: false, reason: 'unavailable' };
       },
       generateFlashcards: async (payload: AiFlashcardRequest) => {
         if (typeof w.vertice.generateFlashcards === 'function') return w.vertice.generateFlashcards(payload);

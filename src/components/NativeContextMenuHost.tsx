@@ -17,7 +17,7 @@ import {
   Sparkles,
   SquareArrowOutUpRight,
 } from 'lucide-react';
-import { openAiWidget } from '../lib/aiWidget';
+import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { bridge, type NativeContextMenuIcon } from '../lib/bridge';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
@@ -44,7 +44,7 @@ function readSelectedText(target: HTMLElement | null): string {
       const start = target.selectionStart ?? 0;
       const end = target.selectionEnd ?? 0;
       if (end > start) {
-        return target.value.slice(start, end).replace(/\s+/g, ' ').trim().slice(0, 4000);
+        return target.value.slice(start, end).replace(/\s+/g, ' ').trim().slice(0, 8000);
       }
     } catch {
       // input types like email/number do not expose selectionStart
@@ -52,7 +52,7 @@ function readSelectedText(target: HTMLElement | null): string {
   }
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) return '';
-  return sel.toString().replace(/\s+/g, ' ').trim().slice(0, 4000);
+  return sel.toString().replace(/\s+/g, ' ').trim().slice(0, 8000);
 }
 
 function renderNativeIcon(icon?: NativeContextMenuIcon) {
@@ -140,6 +140,12 @@ export function NativeContextMenuHost() {
             onClick: () => openAiWidget({ text: selectedText }),
           },
           {
+            label: 'Recortar print para IA',
+            icon: <Crop />,
+            tone: 'fire',
+            onClick: () => startSnipToAi(),
+          },
+          {
             label: 'Procurar em cards',
             icon: <ScanSearch />,
             tone: 'amber',
@@ -162,6 +168,12 @@ export function NativeContextMenuHost() {
             icon: <Sparkles />,
             tone: 'fire',
             onClick: () => openAiWidget({ text: '' }),
+          },
+          {
+            label: 'Recortar print para IA',
+            icon: <Crop />,
+            tone: 'fire',
+            onClick: () => startSnipToAi(),
           },
           {
             label: 'Procurar em cards',

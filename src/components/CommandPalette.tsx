@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  BookOpenCheck, CheckSquare, Clock, Globe, Highlighter, Home, Keyboard, Layers, ListChecks,
+  BookOpenCheck, CheckSquare, Clock, Crop, Globe, Highlighter, Home, Keyboard, Layers, ListChecks,
   Moon, Newspaper, NotebookText, PanelLeftClose, PanelLeftOpen, PenTool, Plus, Search, Settings2, Sun, FileText,
 } from 'lucide-react';
 import { formatBinding, getBindingForAction } from '../lib/keybindings';
 import { resolveEffectiveSidebarCollapsed, useStore } from '../lib/store';
 import { usePresence } from '../lib/motion';
+import { startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { stripHtmlToText } from '../lib/fsrs';
 
@@ -71,6 +72,18 @@ export default function CommandPalette() {
         icon: <Plus size={15} />,
         keywords: 'novo flashcard criar card anki cloze revisao',
         run: () => { close(); openFlashcardModal(); },
+      },
+      {
+        id: 'act:snip-ai',
+        group: 'Ações rápidas',
+        title: 'Recortar print para IA',
+        subtitle: (() => {
+          const b = getBindingForAction('action:snip-ai', keybindings);
+          return b ? `Envia o recorte direto para a IA · ${formatBinding(b)}` : 'Recortar trecho da tela e enviar direto para a IA';
+        })(),
+        icon: <Crop size={15} />,
+        keywords: 'recortar print captura tela screenshot imagem ia gemini perguntar',
+        run: () => { close(); setTimeout(() => startSnipToAi(), 40); },
       },
       {
         id: 'act:manual-session',

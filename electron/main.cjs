@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen, protocol, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { Readable } = require('stream');
@@ -363,8 +363,15 @@ function attachContextMenu(contents) {
     const askAiSpec = {
       spec: { label: 'Perguntar à IA', icon: 'ai', tone: 'fire' },
       click: () => host && !host.isDestroyed() && host.send('web:askAi', {
-        text: selected.slice(0, 4000),
+        text: selected.slice(0, 8000),
         fromWebview: isWebview,
+        ...(isWebview ? pageMeta() : {}),
+      }),
+    };
+    const snipAiSpec = {
+      spec: { label: 'Recortar print para IA', icon: 'snip', tone: 'fire' },
+      click: () => host && !host.isDestroyed() && host.send('web:snip', {
+        target: 'ai',
         ...(isWebview ? pageMeta() : {}),
       }),
     };
@@ -434,9 +441,10 @@ function attachContextMenu(contents) {
       pushItem({ label: 'Colar', icon: 'paste', shortcut: `${modKey}V`, enabled: p.editFlags.canPaste }, () => {
         if (!contents.isDestroyed()) contents.paste();
       });
-      if (askAiSpec || searchCardsSpec || createFlashcardSpec || snipFlashcardSpec) {
+      if (askAiSpec || snipAiSpec || searchCardsSpec || createFlashcardSpec || snipFlashcardSpec) {
         pushSep();
         if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+        if (snipAiSpec) pushItem(snipAiSpec.spec, snipAiSpec.click);
         if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
         if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
         if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
@@ -449,8 +457,9 @@ function attachContextMenu(contents) {
       pushItem({ label: 'Copiar', icon: 'copy', shortcut: `${modKey}C` }, () => {
         clipboard.writeText(p.selectionText);
       });
-      if (askAiSpec || searchCardsSpec || createFlashcardSpec || snipFlashcardSpec) pushSep();
+      if (askAiSpec || snipAiSpec || searchCardsSpec || createFlashcardSpec || snipFlashcardSpec) pushSep();
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (snipAiSpec) pushItem(snipAiSpec.spec, snipAiSpec.click);
       if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
@@ -461,11 +470,13 @@ function attachContextMenu(contents) {
       );
     } else if (imageFlashcardSpec) {
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (snipAiSpec) pushItem(snipAiSpec.spec, snipAiSpec.click);
       if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       pushItem(imageFlashcardSpec.spec, imageFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
     } else {
       if (askAiSpec) pushItem(askAiSpec.spec, askAiSpec.click);
+      if (snipAiSpec) pushItem(snipAiSpec.spec, snipAiSpec.click);
       if (searchCardsSpec) pushItem(searchCardsSpec.spec, searchCardsSpec.click);
       if (createFlashcardSpec) pushItem(createFlashcardSpec.spec, createFlashcardSpec.click);
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
@@ -1787,6 +1798,262 @@ ipcMain.handle('window:captureRect', async (_e, rect) => {
     return `data:image/jpeg;base64,${out.toJPEG(90).toString('base64')}`;
   } catch {
     return null;
+  }
+});
+
+const AI_WEBVIEW_HOST_RE = /^(?:www\.)?google\.[a-z.]+$|^gemini\.google\.com$/i;
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const FIND_AI_COMPOSER_HELPERS = `
+  const isVis = (el) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 36 || r.height < 14) return false;
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+  };
+  const collectAll = (root, sel, out = []) => {
+    if (!root) return out;
+    try {
+      for (const el of root.querySelectorAll(sel)) out.push(el);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) collectAll(el.shadowRoot, sel, out);
+      }
+    } catch {}
+    return out;
+  };
+  const findComposer = () => {
+    const visible = collectAll(document, 'textarea, div[contenteditable="true"], [role="textbox"][contenteditable="true"], [contenteditable=""]').filter(isVis);
+    if (!visible.length) return null;
+    const preferred = visible.find((el) => {
+      const hint = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('data-placeholder') || '')).toLowerCase();
+      return /pergunte|ask|digite|mensag|follow|prompt|anything|quiser|gemini/.test(hint);
+    });
+    if (preferred) return preferred;
+    const areas = visible.filter((el) => el.tagName === 'TEXTAREA');
+    return areas.length ? areas[areas.length - 1] : visible[visible.length - 1];
+  };
+`;
+
+ipcMain.handle('ai:injectWebview', async (_e, payload) => {
+  const body = payload && typeof payload === 'object' ? payload : {};
+  const wcId = Number(body.webContentsId);
+  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 12000) : '';
+  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  const autoSubmit = body.autoSubmit !== false;
+
+  if (!Number.isInteger(wcId) || wcId <= 0) {
+    return { ok: false, reason: 'invalid-target' };
+  }
+  const wc = webContents.fromId(wcId);
+  if (!wc || wc.isDestroyed() || wc.getType() !== 'webview') {
+    return { ok: false, reason: 'invalid-target' };
+  }
+  let hostOk = false;
+  try {
+    const u = new URL(wc.getURL());
+    hostOk = u.protocol === 'https:' && AI_WEBVIEW_HOST_RE.test(u.hostname);
+  } catch {
+    hostOk = false;
+  }
+  if (!hostOk) {
+    return { ok: false, reason: 'disallowed-url' };
+  }
+
+  const validImages = [];
+  for (const dataUrl of rawImages) {
+    if (typeof dataUrl !== 'string' || !DATA_URL_IMAGE_RE.test(dataUrl.trim())) continue;
+    try {
+      const img = nativeImage.createFromDataURL(dataUrl.trim());
+      if (img && !img.isEmpty()) validImages.push(img);
+    } catch {}
+  }
+
+  let prevClipText = '';
+  let clipTouched = false;
+  const preserveFallbackClipboard = () => {
+    try {
+      if (validImages.length > 0) {
+        clipboard.writeImage(validImages[0]);
+      } else if (text) {
+        clipboard.writeText(text);
+      }
+    } catch {}
+  };
+
+  try {
+    const found = await wc.executeJavaScript(`(() => {
+      ${FIND_AI_COMPOSER_HELPERS}
+      return new Promise((resolve) => {
+        const deadline = Date.now() + 9000;
+        const tick = () => {
+          const el = findComposer();
+          if (el) {
+            el.scrollIntoView({ block: 'nearest' });
+            el.focus();
+            if (typeof el.click === 'function') el.click();
+            resolve({ ok: true, tag: el.tagName });
+            return;
+          }
+          if (Date.now() >= deadline) {
+            resolve({ ok: false });
+            return;
+          }
+          setTimeout(tick, 200);
+        };
+        tick();
+      });
+    })()`, true);
+
+    if (!found || !found.ok || wc.isDestroyed()) {
+      preserveFallbackClipboard();
+      return { ok: false, reason: 'composer-not-found' };
+    }
+
+    await sleepMs(220);
+
+    const focusComposer = async () => {
+      if (wc.isDestroyed()) return false;
+      try {
+        wc.focus();
+      } catch {}
+      try {
+        return await wc.executeJavaScript(`(() => {
+          ${FIND_AI_COMPOSER_HELPERS}
+          const el = findComposer();
+          if (!el) return false;
+          el.focus();
+          if (typeof el.click === 'function') el.click();
+          return true;
+        })()`, true);
+      } catch {
+        return false;
+      }
+    };
+
+    if (validImages.length > 0) {
+      try {
+        if (clipboard.availableFormats().includes('text/plain')) {
+          prevClipText = clipboard.readText();
+        }
+      } catch {}
+      clipTouched = true;
+      for (const img of validImages) {
+        if (wc.isDestroyed()) break;
+        await focusComposer();
+        clipboard.writeImage(img);
+        await sleepMs(60);
+        if (!wc.isDestroyed()) wc.paste();
+        await sleepMs(480);
+      }
+    }
+
+    if (text && !wc.isDestroyed()) {
+      await focusComposer();
+      await sleepMs(80);
+      try {
+        await wc.insertText(text);
+      } catch {}
+      await sleepMs(120);
+      // Garante que o texto entrou mesmo se o foco tiver oscilado
+      if (!wc.isDestroyed()) {
+        await wc.executeJavaScript(`((txt) => {
+          ${FIND_AI_COMPOSER_HELPERS}
+          const el = findComposer();
+          if (!el) return false;
+          const current = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? (el.value || '') : (el.textContent || '');
+          if (current.trim().length > 0) return true;
+          el.focus();
+          if (el.tagName === 'TEXTAREA') {
+            const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+            if (setter) setter.call(el, txt);
+            else el.value = txt;
+          } else if (el.tagName === 'INPUT') {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(el, txt);
+            else el.value = txt;
+          } else {
+            el.textContent = txt;
+          }
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: txt }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })(${JSON.stringify(text)})`, true);
+      }
+    }
+
+    let submitted = false;
+    if (autoSubmit && !wc.isDestroyed()) {
+      const maxWait = validImages.length > 0 ? 5500 : 1600;
+      const clicked = await wc.executeJavaScript(`((maxWaitMs) => {
+        ${FIND_AI_COMPOSER_HELPERS}
+        const badLabel = /microfone|voice|mic|imagem|image|foto|photo|anex|upload|mais|plus|add|limpar|clear|fechar|close|remover|remove|parar|stop|lente|lens|câmera|camera|arquivo|file/i;
+        const goodLabel = /enviar|send|pesquisar|search|submit|perguntar|ir|go/i;
+        const findSubmit = () => {
+          const el = findComposer();
+          const scopes = [];
+          if (el) {
+            const form = el.closest('form');
+            if (form) scopes.push(form);
+            if (el.parentElement?.parentElement) scopes.push(el.parentElement.parentElement);
+            if (el.parentElement?.parentElement?.parentElement) scopes.push(el.parentElement.parentElement.parentElement);
+          }
+          scopes.push(document);
+          for (const scope of scopes) {
+            const btns = collectAll(scope, 'button, [role="button"]').filter(isVis);
+            for (const b of btns) {
+              if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).trim();
+              if (badLabel.test(label)) continue;
+              if (b.getAttribute('type') === 'submit' || goodLabel.test(label)) {
+                return b;
+              }
+            }
+          }
+          return null;
+        };
+        return new Promise((resolve) => {
+          const start = Date.now();
+          const tick = () => {
+            const btn = findSubmit();
+            if (btn) {
+              btn.click();
+              resolve(true);
+              return;
+            }
+            if (Date.now() - start >= maxWaitMs) {
+              resolve(false);
+              return;
+            }
+            setTimeout(tick, 180);
+          };
+          tick();
+        });
+      })(${maxWait})`, true);
+
+      if (clicked) {
+        submitted = true;
+      } else if (!wc.isDestroyed()) {
+        await focusComposer();
+        await sleepMs(100);
+        try {
+          wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+          wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+          submitted = true;
+        } catch {}
+      }
+    }
+
+    if (clipTouched && prevClipText) {
+      setTimeout(() => {
+        try { clipboard.writeText(prevClipText); } catch {}
+      }, 650);
+    }
+
+    return { ok: true, submitted, imagesCount: validImages.length };
+  } catch {
+    preserveFallbackClipboard();
+    return { ok: false, reason: 'inject-error' };
   }
 });
 
