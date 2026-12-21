@@ -139,7 +139,7 @@ export const useWeb = create<WebState>((set, get) => ({
       closedHistory: saveClosed,
     });
     setTimeout(() => {
-      set((s) => ({ tabs: s.tabs.filter((t) => t.id !== id) }));
+      set((s) => ({ tabs: s.tabs.filter((t) => !(t.id === id && t.closing)) }));
     }, 240);
   },
   closeOthers(id) {
@@ -156,7 +156,7 @@ export const useWeb = create<WebState>((set, get) => ({
       closedHistory: [...closedHistory, ...added].slice(-MAX_CLOSED),
     });
     setTimeout(() => {
-      set((s) => ({ tabs: s.tabs.filter((t) => !closeIds.has(t.id)) }));
+      set((s) => ({ tabs: s.tabs.filter((t) => !(closeIds.has(t.id) && t.closing)) }));
     }, 240);
   },
   reopenClosed() {
@@ -183,7 +183,12 @@ export const useWeb = create<WebState>((set, get) => ({
     const nextIdx = idx < 0 ? 0 : (idx + dir + live.length) % live.length;
     set({ active: live[nextIdx].id });
   },
-  activate(id) { set({ active: id }); },
+  activate(id) {
+    if (id === null) { set({ active: null }); return; }
+    const target = get().tabs.find((t) => t.id === id);
+    if (!target || target.closing) return;
+    set({ active: id });
+  },
   patch(id, p) { set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, ...p } : t)) })); },
   move(fromId, toId, after = false) {
     if (fromId === toId) return;

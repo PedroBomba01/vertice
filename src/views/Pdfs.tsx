@@ -43,8 +43,13 @@ function PdfTabBar() {
   const closeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   useEffect(() => () => {
+    const pendingIds = Array.from(closeTimersRef.current.keys());
     closeTimersRef.current.forEach((t) => clearTimeout(t));
     closeTimersRef.current.clear();
+    if (pendingIds.length) {
+      const { closePdfTab: closeNow } = useStore.getState();
+      for (const id of pendingIds) closeNow(id);
+    }
   }, []);
 
   const requestCloseTab = useCallback((id: string) => {
@@ -156,6 +161,7 @@ function PdfTabBar() {
                 className="x split-btn"
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (closingIds.includes(p.id)) return;
                   if (activeRight) closePdfSplit();
                   else openPdfSplit(p.id);
                 }}

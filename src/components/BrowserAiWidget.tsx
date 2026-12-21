@@ -192,17 +192,20 @@ export default function BrowserAiWidget() {
   const lastInjectPayloadRef = useRef<WebFallbackInject | null>(null);
   const rectRef = useRef<WidgetRect | null>(null);
   const prevRectRef = useRef<WidgetRect | null>(null);
+  const pendingImagesRef = useRef<string[]>(pendingImages);
   rectRef.current = rect;
+  pendingImagesRef.current = pendingImages;
 
-  const excerpt = activeRequest?.text?.trim() || '';
-  const pageTitle = activeRequest?.title?.trim() || '';
-  const pageUrl = activeRequest?.url?.trim() || '';
+  const currentReq = request ?? activeRequest;
+  const excerpt = currentReq?.text?.trim() || '';
+  const pageTitle = currentReq?.title?.trim() || '';
+  const pageUrl = currentReq?.url?.trim() || '';
   const sourceBadge = useMemo(() => {
-    if (activeRequest?.sourceLabel?.trim()) return activeRequest.sourceLabel.trim();
+    if (currentReq?.sourceLabel?.trim()) return currentReq.sourceLabel.trim();
     if (pageUrl && /^https?:/i.test(pageUrl)) return hostOf(pageUrl);
     if (pageTitle) return pageTitle;
     return '';
-  }, [activeRequest?.sourceLabel, pageUrl, pageTitle]);
+  }, [currentReq?.sourceLabel, pageUrl, pageTitle]);
 
   // Inicializa posição e tamanho dentro da janela ao abrir o widget
   useEffect(() => {
@@ -252,13 +255,17 @@ export default function BrowserAiWidget() {
       useStore.getState().notify('Não foi possível ler a imagem da área de transferência.');
       return;
     }
-    let truncated = false;
-    setPendingImages((prev) => {
-      const room = Math.max(0, MAX_AI_IMAGES - prev.length);
-      if (room === 0 || encoded.length > room) truncated = true;
-      if (room === 0) return prev;
-      return [...prev, ...encoded.slice(0, room)];
-    });
+    const room = Math.max(0, MAX_AI_IMAGES - pendingImagesRef.current.length);
+    const truncated = room === 0 || encoded.length > room;
+    if (room > 0) {
+      setPendingImages((prev) => {
+        const curRoom = Math.max(0, MAX_AI_IMAGES - prev.length);
+        if (curRoom === 0) return prev;
+        const next = [...prev, ...encoded.slice(0, curRoom)];
+        pendingImagesRef.current = next;
+        return next;
+      });
+    }
     if (truncated) {
       useStore.getState().notify(`Máximo de ${MAX_AI_IMAGES} imagens por mensagem.`);
     }
@@ -340,7 +347,15 @@ export default function BrowserAiWidget() {
   }, [webFallback, runWebviewInject]);
 
   const runQuery = useCallback(
-    async (opts: { excerptText: string; question?: string; images?: string[]; history: AiExplainTurn[]; isInitial?: boolean }) => {
+    async (opts: {
+      excerptText: string;
+      question?: string;
+      images?: string[];
+      history: AiExplainTurn[];
+      isInitial?: boolean;
+      pageTitleOverride?: string;
+      pageUrlOverride?: string;
+    }) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -351,13 +366,16 @@ export default function BrowserAiWidget() {
       setWebFallback(null);
       setWebInjectState('idle');
 
+      const resolvedTitle = (opts.pageTitleOverride ?? pageTitle).trim();
+      const resolvedUrl = (opts.pageUrlOverride ?? pageUrl).trim();
+
       const res = await bridge.askAi(
         {
           excerpt: opts.excerptText,
           question: opts.question,
           images: opts.images?.length ? opts.images : undefined,
-          pageTitle: pageTitle || undefined,
-          pageUrl: pageUrl || undefined,
+          pageTitle: resolvedTitle || undefined,
+          pageUrl: resolvedUrl || undefined,
           history: opts.history.length ? opts.history : undefined,
         },
         ctrl.signal,
@@ -420,10 +438,18 @@ export default function BrowserAiWidget() {
     setWebFallback(null);
     setWebInjectState('idle');
     setFollowUp('');
-    setPendingImages(request.images?.length ? request.images.slice(0, MAX_AI_IMAGES) : []);
+    const initialImages = request.images?.length ? request.images.slice(0, MAX_AI_IMAGES) : [];
+    pendingImagesRef.current = initialImages;
+    setPendingImages(initialImages);
     setDragOver(false);
     if (request.text.trim()) {
-      runQuery({ excerptText: request.text.trim(), history: [], isInitial: true });
+      runQuery({
+        excerptText: request.text.trim(),
+        history: [],
+        isInitial: true,
+        pageTitleOverride: request.title?.trim() || '',
+        pageUrlOverride: request.url?.trim() || '',
+      });
     } else {
       setLoading(false);
       setTimeout(() => inputRef.current?.focus(), 60);
@@ -445,16 +471,15 @@ export default function BrowserAiWidget() {
       }, 60);
       return;
     }
-    let truncated = false;
-    setPendingImages((prev) => {
-      if (prev.length >= MAX_AI_IMAGES) {
-        truncated = true;
-        return prev;
-      }
-      return [...prev, dataUrl];
-    });
-    if (truncated) {
+    if (pendingImagesRef.current.length >= MAX_AI_IMAGES) {
       useStore.getState().notify(`Máximo de ${MAX_AI_IMAGES} imagens por mensagem.`);
+    } else {
+      setPendingImages((prev) => {
+        if (prev.length >= MAX_AI_IMAGES) return prev;
+        const next = [...prev, dataUrl];
+        pendingImagesRef.current = next;
+        return next;
+      });
     }
     setTimeout(() => inputRef.current?.focus(), 40);
   }, [pendingImagePush, clearPendingImagePush, webFallback, runWebviewInject]);

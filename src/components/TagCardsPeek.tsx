@@ -212,7 +212,10 @@ export function TagCardsPeek({
                     {group.kind === 'occlusion' && card.occlusion ? (
                       <div
                         className={`fc-sr-front fc-sr-occ${isOpen ? ' expanded' : ''}`}
-                        onClick={() => toggleExpandedCard(group.key)}
+                        onClick={() => {
+                          if (window.getSelection()?.toString().trim()) return;
+                          toggleExpandedCard(group.key);
+                        }}
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
@@ -233,7 +236,10 @@ export function TagCardsPeek({
                     ) : (
                       <div
                         className={`fc-rich fc-sr-front${isOpen ? ' expanded' : ''}`}
-                        onClick={() => toggleExpandedCard(group.key)}
+                        onClick={() => {
+                          if (window.getSelection()?.toString().trim()) return;
+                          toggleExpandedCard(group.key);
+                        }}
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {

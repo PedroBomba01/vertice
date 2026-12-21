@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { bridge, type NativeContextMenuIcon } from '../lib/bridge';
+import { openFlashcardModal } from '../lib/flashcardDraft';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
 import { useMenu, type MenuItem } from './ui';
@@ -80,8 +81,8 @@ function renderNativeIcon(icon?: NativeContextMenuIcon) {
 /**
  * Recebe eventos de botão direito vindos do processo principal do Electron
  * (inclusive de dentro do <webview> do Navegador) e também garante o menu
- * universal ("Perguntar à IA" e "Procurar em cards") em qualquer ponto do app
- * que não possua menu de contexto especializado.
+ * universal ("Perguntar à IA", "Procurar em cards" e "Criar flashcard") em
+ * qualquer ponto do app que não possua menu de contexto especializado.
  */
 export function NativeContextMenuHost() {
   const menu = useMenu();
@@ -151,6 +152,12 @@ export function NativeContextMenuHost() {
             tone: 'amber',
             onClick: () => useStore.getState().searchFlashcards(selectedText),
           },
+          {
+            label: 'Criar flashcard',
+            icon: <Layers />,
+            tone: 'amber',
+            onClick: () => openFlashcardModal({ front: selectedText, aiSourceText: selectedText }),
+          },
           'sep',
           {
             label: 'Pesquisar no Google',
@@ -180,6 +187,12 @@ export function NativeContextMenuHost() {
             icon: <ScanSearch />,
             tone: 'amber',
             onClick: () => useStore.getState().searchFlashcards(''),
+          },
+          {
+            label: 'Criar flashcard',
+            icon: <Layers />,
+            tone: 'amber',
+            onClick: () => openFlashcardModal(),
           },
         );
       }

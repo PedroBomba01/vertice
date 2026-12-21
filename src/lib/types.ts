@@ -80,6 +80,7 @@ export interface FlashcardDeckOverride {
   dailyNewLimit?: number;
   dailyReviewLimit?: number;
   desiredRetention?: number;
+  maxIntervalDays?: number;
   learningSteps?: string;
   burySiblings?: boolean;
 }
@@ -94,6 +95,7 @@ export interface FlashcardSettings {
   dailyNewLimit: number;
   dailyReviewLimit: number;
   desiredRetention: number; // 0.80 – 0.97 (padrão Anki: 0.90)
+  maxIntervalDays: number; // 1 – 36500 dias (padrão Anki: 36500)
   learningSteps: string; // minutos separados por espaço, ex.: "1 10"
   relearningSteps: string; // minutos separados por espaço, ex.: "10"
   burySiblings: boolean;

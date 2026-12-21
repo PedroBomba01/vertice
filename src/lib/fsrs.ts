@@ -18,11 +18,13 @@ import { unwrapInlineWrappersAroundLists } from './richList';
 
 export const FC_FONT_SCALE_MIN = 0.6;
 export const FC_FONT_SCALE_MAX = 2.2;
+export const MAX_INTERVAL_DAYS = 36500; // 100 anos
 
 export const DEFAULT_FLASHCARD_SETTINGS: FlashcardSettings = {
   dailyNewLimit: 20,
   dailyReviewLimit: 200,
   desiredRetention: 0.9,
+  maxIntervalDays: MAX_INTERVAL_DAYS,
   learningSteps: '1 10',
   relearningSteps: '10',
   burySiblings: true,
@@ -51,6 +53,9 @@ function sanitizeDeckOverrides(
     }
     if (typeof v.desiredRetention === 'number' && Number.isFinite(v.desiredRetention)) {
       item.desiredRetention = clampFloat(v.desiredRetention, 0.75, 0.97);
+    }
+    if (typeof v.maxIntervalDays === 'number' && Number.isFinite(v.maxIntervalDays)) {
+      item.maxIntervalDays = clampInt(v.maxIntervalDays, 1, MAX_INTERVAL_DAYS);
     }
     if (typeof v.learningSteps === 'string' && v.learningSteps.trim()) {
       item.learningSteps = v.learningSteps.trim();
@@ -362,6 +367,7 @@ export function resolveFlashcardSettings(raw?: Partial<FlashcardSettings>): Flas
     dailyNewLimit: clampInt(raw?.dailyNewLimit ?? DEFAULT_FLASHCARD_SETTINGS.dailyNewLimit, 0, 500),
     dailyReviewLimit: clampInt(raw?.dailyReviewLimit ?? DEFAULT_FLASHCARD_SETTINGS.dailyReviewLimit, 10, 2000),
     desiredRetention: clampFloat(raw?.desiredRetention ?? DEFAULT_FLASHCARD_SETTINGS.desiredRetention, 0.75, 0.97),
+    maxIntervalDays: clampInt(raw?.maxIntervalDays ?? DEFAULT_FLASHCARD_SETTINGS.maxIntervalDays, 1, MAX_INTERVAL_DAYS),
     learningSteps: typeof raw?.learningSteps === 'string' && raw.learningSteps.trim()
       ? raw.learningSteps.trim()
       : DEFAULT_FLASHCARD_SETTINGS.learningSteps,
@@ -391,6 +397,7 @@ export function resolveDeckFlashcardSettings(
     ...(ov.dailyNewLimit !== undefined ? { dailyNewLimit: ov.dailyNewLimit } : {}),
     ...(ov.dailyReviewLimit !== undefined ? { dailyReviewLimit: ov.dailyReviewLimit } : {}),
     ...(ov.desiredRetention !== undefined ? { desiredRetention: ov.desiredRetention } : {}),
+    ...(ov.maxIntervalDays !== undefined ? { maxIntervalDays: ov.maxIntervalDays } : {}),
     ...(ov.learningSteps !== undefined ? { learningSteps: ov.learningSteps } : {}),
     ...(ov.burySiblings !== undefined ? { burySiblings: ov.burySiblings } : {}),
   });
@@ -461,7 +468,6 @@ const DECAY = -0.5;
 const FACTOR = 19 / 81; // 9^(1/DECAY) - 1, garantindo R(S, S) = 0.9
 const MS_MIN = 60 * 1000;
 const MS_DAY = 24 * 60 * 60 * 1000;
-const MAX_INTERVAL_DAYS = 36500; // 100 anos
 
 function clampFloat(n: number, min: number, max: number): number {
   if (!Number.isFinite(n)) return min;
@@ -487,10 +493,15 @@ export function retrievability(elapsedDays: number, stability: number): number {
   return Math.pow(1 + (FACTOR * elapsedDays) / stability, DECAY);
 }
 
-export function nextIntervalDays(stability: number, desiredRetention: number): number {
+export function nextIntervalDays(
+  stability: number,
+  desiredRetention: number,
+  maxIntervalDays = MAX_INTERVAL_DAYS,
+): number {
   const r = clampFloat(desiredRetention, 0.75, 0.97);
+  const cap = clampInt(maxIntervalDays, 1, MAX_INTERVAL_DAYS);
   const raw = (stability / FACTOR) * (Math.pow(r, 1 / DECAY) - 1);
-  return clampInt(Math.round(raw), 1, MAX_INTERVAL_DAYS);
+  return clampInt(Math.round(raw), 1, cap);
 }
 
 function initStability(rating: FlashcardRating): number {
@@ -636,18 +647,18 @@ export function scheduleCard(
         dueAt = now + intervalMs;
       } else {
         nextState = 'review';
-        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention);
+        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
         intervalMs = scheduledDays * MS_DAY;
         dueAt = addLocalDaysStartMs(now, scheduledDays);
       }
     } else {
       // Easy gradua imediatamente (estritamente maior que Bom se Bom também graduar)
       nextState = 'review';
-      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention);
+      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
       const minEasyDays = learnSteps.length <= 1
-        ? nextIntervalDays(initStability(3), cfg.desiredRetention) + 1
+        ? nextIntervalDays(initStability(3), cfg.desiredRetention, cfg.maxIntervalDays) + 1
         : 1;
-      scheduledDays = clampInt(Math.max(minEasyDays, rawEasyDays), 1, MAX_INTERVAL_DAYS);
+      scheduledDays = clampInt(Math.max(minEasyDays, rawEasyDays), 1, cfg.maxIntervalDays);
       intervalMs = scheduledDays * MS_DAY;
       dueAt = addLocalDaysStartMs(now, scheduledDays);
     }
@@ -693,20 +704,20 @@ export function scheduleCard(
         dueAt = now + intervalMs;
       } else {
         nextState = 'review';
-        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention);
+        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
         intervalMs = scheduledDays * MS_DAY;
         dueAt = addLocalDaysStartMs(now, scheduledDays);
       }
     } else {
       nextState = 'review';
       const goodGraduates = curStep + 1 >= steps.length;
-      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention);
+      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
       if (goodGraduates) {
         const sGood = computeStepStability(3);
-        const goodDays = nextIntervalDays(sGood, cfg.desiredRetention);
-        scheduledDays = clampInt(Math.max(goodDays + 1, rawEasyDays), 1, MAX_INTERVAL_DAYS);
+        const goodDays = nextIntervalDays(sGood, cfg.desiredRetention, cfg.maxIntervalDays);
+        scheduledDays = clampInt(Math.max(goodDays + 1, rawEasyDays), 1, cfg.maxIntervalDays);
       } else {
-        scheduledDays = clampInt(Math.max(1, rawEasyDays), 1, MAX_INTERVAL_DAYS);
+        scheduledDays = clampInt(Math.max(1, rawEasyDays), 1, cfg.maxIntervalDays);
       }
       intervalMs = scheduledDays * MS_DAY;
       dueAt = addLocalDaysStartMs(now, scheduledDays);
@@ -736,14 +747,14 @@ export function scheduleCard(
       const sGood = sameDay ? shortTermStability(curS, 3) : nextRecallStability(curD, curS, r, 3);
       const sEasy = sameDay ? shortTermStability(curS, 4) : nextRecallStability(curD, curS, r, 4);
 
-      let hardDays = nextIntervalDays(sHard, cfg.desiredRetention);
-      let goodDays = nextIntervalDays(sGood, cfg.desiredRetention);
-      let easyDays = nextIntervalDays(sEasy, cfg.desiredRetention);
+      let hardDays = nextIntervalDays(sHard, cfg.desiredRetention, cfg.maxIntervalDays);
+      let goodDays = nextIntervalDays(sGood, cfg.desiredRetention, cfg.maxIntervalDays);
+      let easyDays = nextIntervalDays(sEasy, cfg.desiredRetention, cfg.maxIntervalDays);
 
-      // Garantir ordenação estrita dos intervalos (padrão Anki FSRS)
-      hardDays = clampInt(Math.min(hardDays, goodDays), 1, MAX_INTERVAL_DAYS);
-      goodDays = clampInt(Math.max(goodDays, hardDays + 1), 1, MAX_INTERVAL_DAYS);
-      easyDays = clampInt(Math.max(easyDays, goodDays + 1), 1, MAX_INTERVAL_DAYS);
+      // Garantir ordenação estrita dos intervalos respeitando o teto máximo (padrão Anki FSRS)
+      hardDays = clampInt(Math.min(hardDays, goodDays), 1, cfg.maxIntervalDays);
+      goodDays = clampInt(Math.max(goodDays, hardDays + 1), 1, cfg.maxIntervalDays);
+      easyDays = clampInt(Math.max(easyDays, goodDays + 1), 1, cfg.maxIntervalDays);
 
       difficulty = nextD;
       nextState = 'review';
@@ -2070,7 +2081,7 @@ export function renderInteractiveFlashcardHtml(
 
 export function stripHtmlToText(html: string): string {
   return String(html || '')
-    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<(?:br|hr)\s*\/?>/gi, ' ')
     .replace(/<\/(p|div|li|td|th|tr)>/gi, ' ')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/gi, ' ')
@@ -2267,7 +2278,7 @@ export function dedupeTags(tags: readonly string[]): string[] {
 
 export function parseTagInput(raw: string): string[] {
   if (!raw) return [];
-  return dedupeTags(raw.split(/[,;]+/));
+  return dedupeTags(raw.split(/;+/));
 }
 
 export function renameTagPathInList(

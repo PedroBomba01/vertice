@@ -246,11 +246,18 @@ describe('cronômetro automático e sessões de estudo', () => {
   });
 
   it('converte data manual para timestamp do dia correto preservando horário opcional', () => {
-    const ts = sessionTimestampForDay('2026-04-15');
-    assert.equal(dayKey(ts), '2026-04-15');
+    const refNow = new Date(2026, 3, 15, 21, 42, 10).getTime();
+    const sameDayTs = sessionTimestampForDay('2026-04-15', refNow);
+    assert.equal(dayKey(sameDayTs), '2026-04-15');
+    assert.equal(new Date(sameDayTs).getHours(), 21);
+    assert.equal(new Date(sameDayTs).getMinutes(), 42);
+
+    const otherDayTs = sessionTimestampForDay('2026-04-14', refNow);
+    assert.equal(dayKey(otherDayTs), '2026-04-14');
+    assert.equal(new Date(otherDayTs).getHours(), 12);
 
     const prev = new Date(2026, 3, 10, 18, 35, 0).getTime();
-    const moved = sessionTimestampForDay('2026-04-12', Date.now(), prev);
+    const moved = sessionTimestampForDay('2026-04-12', refNow, prev);
     assert.equal(dayKey(moved), '2026-04-12');
     assert.equal(new Date(moved).getHours(), 18);
     assert.equal(new Date(moved).getMinutes(), 35);

@@ -1112,7 +1112,7 @@ export function resolveQuestionStudyContext(
 
 function cleanTagSegment(raw: string): string {
   return String(raw || '')
-    .replace(/[,;]+/g, ' ')
+    .replace(/;+/g, ' ')
     .replace(/::+/g, ' - ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1139,7 +1139,7 @@ export function hasMatchingAutoTag(tagsText: string, autoTag: string): boolean {
   if (!autoLower) return false;
   const prefixLower = `${autoLower}::`;
   const parts = tagsText
-    .split(/[,;]+/)
+    .split(/;+/)
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   return parts.some((p) => p === autoLower || p.startsWith(prefixLower));
@@ -1152,7 +1152,7 @@ export function syncTagTextWithStudyTarget(
   insertIfMissing = true,
 ): string {
   const segments = String(currentTagsText || '')
-    .split(/[,;]+/)
+    .split(/;+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -1204,7 +1204,7 @@ export function syncTagTextWithStudyTarget(
     deduped.push(item);
   }
 
-  return deduped.join(', ');
+  return deduped.join('; ');
 }
 
 /**

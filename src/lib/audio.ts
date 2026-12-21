@@ -155,15 +155,22 @@ let radioListener: (s: RadioStatus) => void = () => {};
 let currentUrls: string[] = [];
 let urlIndex = 0;
 let playSeq = 0;
+let attemptSeq = 0;
+
+function clampVolume(v: number): number {
+  if (!Number.isFinite(v)) return 0.5;
+  return Math.max(0, Math.min(1, v));
+}
 
 export function onRadioStatus(fn: (s: RadioStatus) => void) { radioListener = fn; }
 
-function tryNextUrl(seq: number) {
-  if (seq !== playSeq || !audio || !currentUrls.length) return;
+function tryNextUrl(seq: number, attempt: number) {
+  if (seq !== playSeq || attempt !== attemptSeq || !audio || !currentUrls.length) return;
   urlIndex++;
   if (urlIndex < currentUrls.length) {
+    const nextAttempt = ++attemptSeq;
     audio.src = currentUrls[urlIndex];
-    audio.play().catch(() => tryNextUrl(seq));
+    audio.play().catch(() => tryNextUrl(seq, nextAttempt));
   } else {
     radioListener('error');
   }
@@ -177,22 +184,28 @@ function ensureAudio() {
   audio.setAttribute('referrerpolicy', 'no-referrer');
   audio.addEventListener('playing', () => { if (currentUrls.length) radioListener('playing'); });
   audio.addEventListener('waiting', () => { if (currentUrls.length) radioListener('loading'); });
-  audio.addEventListener('error', () => { if (currentUrls.length) tryNextUrl(playSeq); });
+  audio.addEventListener('error', () => { if (currentUrls.length) tryNextUrl(playSeq, attemptSeq); });
   return audio;
 }
 
 export function playRadio(urls: string[], volume: number) {
+  if (!urls.length) {
+    radioListener('error');
+    return;
+  }
   const a = ensureAudio();
   const seq = ++playSeq;
+  const attempt = ++attemptSeq;
   currentUrls = urls; urlIndex = 0;
   a.src = urls[0];
-  a.volume = volume;
+  a.volume = clampVolume(volume);
   radioListener('loading');
-  a.play().catch(() => tryNextUrl(seq));
+  a.play().catch(() => tryNextUrl(seq, attempt));
 }
 export function pauseRadio() {
   if (!audio) return;
   playSeq++;
+  attemptSeq++;
   currentUrls = [];
   audio.pause();
   audio.removeAttribute('src');
@@ -202,13 +215,14 @@ export function pauseRadio() {
 export function stopRadio() {
   if (!audio) return;
   playSeq++;
+  attemptSeq++;
   currentUrls = [];
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
   radioListener('idle');
 }
-export function setRadioVolume(v: number) { if (audio) audio.volume = v; }
+export function setRadioVolume(v: number) { if (audio) audio.volume = clampVolume(v); }
 
 /* ---------------- ambientes gerados ---------------- */
 let ctx: AudioContext | null = null;

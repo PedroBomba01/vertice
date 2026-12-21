@@ -384,6 +384,7 @@ export function ImageOcclusionEditor({
   useEffect(() => {
     if (!value) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
+      if (document.querySelector('.overlay:not(.closing)')) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -394,7 +395,7 @@ export function ImageOcclusionEditor({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z' && history.length > 0) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'z' && history.length > 0) {
         e.preventDefault();
         e.stopPropagation();
         handleUndo();

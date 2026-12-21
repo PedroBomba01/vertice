@@ -375,15 +375,13 @@ function attachContextMenu(contents) {
         ...(isWebview ? pageMeta() : {}),
       }),
     };
-    const createFlashcardSpec = isWebview
-      ? {
-          spec: { label: 'Criar flashcard', icon: 'flashcard', tone: 'amber' },
-          click: () => host && !host.isDestroyed() && host.send('web:flashcard', {
-            text: selected.slice(0, 4000),
-            ...pageMeta(),
-          }),
-        }
-      : null;
+    const createFlashcardSpec = {
+      spec: { label: 'Criar flashcard', icon: 'flashcard', tone: 'amber' },
+      click: () => host && !host.isDestroyed() && host.send('web:flashcard', {
+        text: selected.slice(0, 4000),
+        ...(isWebview ? pageMeta() : {}),
+      }),
+    };
     const searchCardsSpec = {
       spec: { label: 'Procurar em cards', icon: 'searchCards', tone: 'amber' },
       click: () => host && !host.isDestroyed() && host.send('web:searchCards', {
@@ -1801,6 +1799,7 @@ ipcMain.handle('window:captureRect', async (_e, rect) => {
   }
 });
 
+const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
 const AI_WEBVIEW_HOST_RE = /^(?:www\.)?google\.[a-z.]+$|^gemini\.google\.com$/i;
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -2070,7 +2069,6 @@ const AI_SYSTEM_INSTRUCTION = [
   '- Nunca invente artigos de lei, súmulas ou dados que não tenha certeza.',
 ].join('\n');
 
-const DATA_URL_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i;
 function parseInlineImages(raw) {
   if (!Array.isArray(raw)) return [];
   const out = [];

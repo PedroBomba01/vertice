@@ -47,6 +47,7 @@ import {
   sanitizeFlashcardOcclusion,
   scheduleCard,
   stripClozeHighlightFromHtml,
+  stripHtmlToText,
   todayCountsForDecks,
   tomorrowKey,
   updateFlashcardImageWidthInHtml,
@@ -1258,10 +1259,10 @@ describe('fila aleatória multi-baralho ("Revisar agora") e detecção automáti
       buildAutoContextTag('sub-adm', 'top-atos', subjects),
       'Direito Administrativo::Atos Administrativos',
     );
-    // Vírgulas em nome do assunto não quebram a tag
+    // Vírgulas em nome do assunto são preservadas na tag (separador agora é ";")
     assert.equal(
       buildAutoContextTag('sub-adm', 'top-poderes', subjects),
-      'Direito Administrativo::Poderes Deveres',
+      'Direito Administrativo::Poderes, Deveres',
     );
     assert.equal(buildAutoContextTag('', '', subjects), '');
 
@@ -1269,27 +1270,27 @@ describe('fila aleatória multi-baralho ("Revisar agora") e detecção automáti
     const initial = syncTagTextWithStudyTarget('', '', 'Direito Administrativo::Atos Administrativos');
     assert.equal(initial, 'Direito Administrativo::Atos Administrativos');
 
-    const refined = `${initial}::Anulação, sumula-473`;
+    const refined = `${initial}::Anulação; sumula-473`;
     assert.equal(hasMatchingAutoTag(refined, initial), true);
 
     const switchedTopic = syncTagTextWithStudyTarget(
       refined,
       'Direito Administrativo::Atos Administrativos',
-      'Direito Administrativo::Poderes Deveres',
+      'Direito Administrativo::Poderes, Deveres',
     );
-    assert.equal(switchedTopic, 'Direito Administrativo::Poderes Deveres::Anulação, sumula-473');
+    assert.equal(switchedTopic, 'Direito Administrativo::Poderes, Deveres::Anulação; sumula-473');
 
     // Trocar para "Geral da matéria" mantém o subnível "::Anulação" sob a matéria
     const clearedTopic = syncTagTextWithStudyTarget(
       switchedTopic,
-      'Direito Administrativo::Poderes Deveres',
+      'Direito Administrativo::Poderes, Deveres',
       'Direito Administrativo',
     );
-    assert.equal(clearedTopic, 'Direito Administrativo::Anulação, sumula-473');
+    assert.equal(clearedTopic, 'Direito Administrativo::Anulação; sumula-473');
 
     // Trocar para "Sem matéria" mantém apenas a especificação restante sem duplicar
     const clearedSubj = syncTagTextWithStudyTarget(clearedTopic, 'Direito Administrativo', '');
-    assert.equal(clearedSubj, 'Anulação, sumula-473');
+    assert.equal(clearedSubj, 'Anulação; sumula-473');
   });
 });
 
@@ -1600,8 +1601,8 @@ describe('auditoria FSRS-5 e regras Anki', () => {
   it('renomeia, mescla, remove e edita tags hierárquicas (::) em lote sem duplicar nem afetar tags parecidas', () => {
     assert.equal(normalizeTagPath('  Direito ::  Atos :: '), 'Direito::Atos');
     assert.deepEqual(
-      parseTagInput('Direito::Atos, direito::atos ; lei-seca,  '),
-      ['Direito::Atos', 'lei-seca'],
+      parseTagInput('Direito::Atos, Fatos; direito::atos, fatos ; lei-seca;  '),
+      ['Direito::Atos, Fatos', 'lei-seca'],
     );
     assert.deepEqual(dedupeTags(['A', 'a', 'A::B', 'A :: b']), ['A', 'A::B']);
 
@@ -1722,6 +1723,56 @@ describe('auditoria FSRS-5 e regras Anki', () => {
     assert.equal(renderedAll, 'Nota: <span class="fc-cloze revealed"><b>Fulgor</b></span> (antes <i>antigo</i>).');
     const renderedReview = renderClozeHtml(mixedCard, 1, true);
     assert.equal(renderedReview, 'Nota: <span class="fc-cloze revealed"><b>Fulgor</b></span> (antes <i>antigo</i>).');
+  });
+
+  it('preserva linha divisória (<hr>) na sanitização/renderização e separa palavras na busca', () => {
+    const raw = 'Regra geral<hr><div>Exceção importante</div>';
+    assert.equal(sanitizeFlashcardHtml(raw), raw);
+    assert.equal(renderFlashcardHtml(raw), raw);
+    assert.equal(stripHtmlToText(raw), 'Regra geral Exceção importante');
+  });
+
+  it('respeita o limite configurável de intervalo máximo (global e por baralho) no FSRS-5', () => {
+    // nextIntervalDays respeita o teto configurado
+    assert.equal(nextIntervalDays(500, 0.9, 90), 90);
+    assert.equal(nextIntervalDays(500, 0.9, 36500), 500);
+
+    // Card maduro com estabilidade alta (400 dias) não ultrapassa o teto de 60 dias em Difícil/Bom/Fácil
+    const now = new Date(2026, 6, 20, 14, 0, 0).getTime();
+    const mature = makeCard({
+      state: 'review',
+      stability: 400,
+      difficulty: 4,
+      scheduledDays: 60,
+      reps: 10,
+      lastReviewAt: new Date(2026, 4, 21, 14, 0, 0).getTime(),
+      dueAt: now,
+    });
+    const cappedSettings = resolveFlashcardSettings({
+      ...DEFAULT_FLASHCARD_SETTINGS,
+      maxIntervalDays: 60,
+    });
+
+    const hardRes = scheduleCard(mature, 2, now, cappedSettings);
+    const goodRes = scheduleCard(mature, 3, now, cappedSettings);
+    const easyRes = scheduleCard(mature, 4, now, cappedSettings);
+    assert.ok(hardRes.scheduledDays <= 60);
+    assert.equal(goodRes.scheduledDays, 60);
+    assert.equal(easyRes.scheduledDays, 60);
+    // Estabilidade interna continua evoluindo normalmente sem ser truncada
+    assert.ok(goodRes.stability > 400);
+
+    // Override por baralho prevalece sobre o teto global e limita valores inválidos
+    const withOverride = resolveFlashcardSettings({
+      maxIntervalDays: 180,
+      deckOverrides: {
+        s1: { maxIntervalDays: 45 },
+        s2: { maxIntervalDays: 999999 },
+      },
+    });
+    assert.equal(resolveDeckFlashcardSettings(withOverride, 's1').maxIntervalDays, 45);
+    assert.equal(resolveDeckFlashcardSettings(withOverride, 's2').maxIntervalDays, 36500);
+    assert.equal(resolveDeckFlashcardSettings(withOverride, 's3').maxIntervalDays, 180);
   });
 });
 

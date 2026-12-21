@@ -40,8 +40,10 @@ export default function SettingsView() {
   const setFc = (p: Partial<FlashcardSettings>) => updateFlashcardSettings(p);
   const [learnStepsDraft, setLearnStepsDraft] = useState(fc.learningSteps);
   const [relearnStepsDraft, setRelearnStepsDraft] = useState(fc.relearningSteps);
+  const [maxIntervalDraft, setMaxIntervalDraft] = useState(String(fc.maxIntervalDays));
   useEffect(() => { setLearnStepsDraft(fc.learningSteps); }, [fc.learningSteps]);
   useEffect(() => { setRelearnStepsDraft(fc.relearningSteps); }, [fc.relearningSteps]);
+  useEffect(() => { setMaxIntervalDraft(String(fc.maxIntervalDays)); }, [fc.maxIntervalDays]);
   const commitLearnSteps = () => {
     const clean = learnStepsDraft.trim();
     if (!clean) {
@@ -57,6 +59,16 @@ export default function SettingsView() {
       return;
     }
     setFc({ relearningSteps: clean });
+  };
+  const commitMaxInterval = () => {
+    const parsed = Number.parseInt(maxIntervalDraft.trim(), 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setMaxIntervalDraft(String(fc.maxIntervalDays));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(36500, parsed));
+    setMaxIntervalDraft(String(clamped));
+    setFc({ maxIntervalDays: clamped });
   };
   const theme = s.theme || 'dark';
   const fcIsPaper = (fc.cardStyle ?? 'paper') === 'paper';
@@ -176,6 +188,23 @@ export default function SettingsView() {
           <div className="set-row">
             <div><div className="t">Retenção alvo (FSRS)</div><div className="d">Padrão do Anki: 90%. Valores maiores aumentam a frequência das revisões.</div></div>
             <div className="c"><Stepper value={Math.round(fc.desiredRetention * 100)} min={80} max={97} step={1} fmt={(v) => `${v}%`} onChange={(v) => setFc({ desiredRetention: Number((v / 100).toFixed(2)) })} /></div>
+          </div>
+          <div className="set-row">
+            <div><div className="t">Intervalo máximo (dias)</div><div className="d">Limite máximo de dias para agendar uma revisão (padrão do Anki: 36500). Ex.: 60, 90 ou 180.</div></div>
+            <div className="c">
+              <input
+                type="number"
+                min={1}
+                max={36500}
+                className="field num"
+                style={{ width: 120 }}
+                value={maxIntervalDraft}
+                onChange={(e) => setMaxIntervalDraft(e.target.value)}
+                onBlur={commitMaxInterval}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                placeholder="36500"
+              />
+            </div>
           </div>
           <div className="set-row">
             <div><div className="t">Passos de aprendizagem</div><div className="d">Intervalos em minutos antes de graduar um card novo (ex.: 1 10).</div></div>

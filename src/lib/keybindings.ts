@@ -795,6 +795,13 @@ export const KEYBINDING_DEFS: KeybindingDef[] = [
     defaultKeys: null,
   },
   {
+    id: 'fc-ed:hr',
+    label: 'Inserir linha divisória no campo ativo',
+    category: 'flashcards_editor',
+    scope: 'fc_editor',
+    defaultKeys: null,
+  },
+  {
     id: 'fc-ed:table',
     label: 'Inserir tabela no campo ativo',
     category: 'flashcards_editor',

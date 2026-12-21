@@ -1901,7 +1901,10 @@ const BrowseRow = memo(function BrowseRow({
       role="button"
       tabIndex={0}
       aria-expanded={expanded}
-      onClick={onToggleExpand}
+      onClick={() => {
+        if (window.getSelection()?.toString().trim()) return;
+        onToggleExpand();
+      }}
       onCopy={handleFlashcardRichCopy}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
@@ -2355,7 +2358,7 @@ function BulkTagsModal({
 
   const appendAddTag = (tag: string) => {
     const trimmed = addText.trim();
-    const sep = trimmed && !trimmed.endsWith(',') && !trimmed.endsWith(';') ? ', ' : '';
+    const sep = trimmed && !trimmed.endsWith(';') ? '; ' : '';
     setAddText(`${trimmed}${sep}${tag}`);
     inputRef.current?.focus();
   };
@@ -2396,7 +2399,7 @@ function BulkTagsModal({
 
         <div className="fc-field-wrap">
           <div className="fc-field-head">
-            <label>Adicionar tags (separadas por vírgula)</label>
+            <label>Adicionar tags (separadas por ponto e vírgula)</label>
           </div>
           <input
             ref={inputRef}
@@ -2406,7 +2409,7 @@ function BulkTagsModal({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && canApply) submit();
             }}
-            placeholder="Ex.: revisao-final, Direito::Atos"
+            placeholder="Ex.: revisao-final; Direito::Atos"
           />
           {quickSuggestions.length > 0 && (
             <div className="fc-bulk-tag-chips" aria-label="Sugestões de tags existentes">
@@ -2501,6 +2504,7 @@ function DeckSettingsModal({
   const [dailyNewLimit, setDailyNewLimit] = useState(effective.dailyNewLimit);
   const [dailyReviewLimit, setDailyReviewLimit] = useState(effective.dailyReviewLimit);
   const [desiredRetention, setDesiredRetention] = useState(effective.desiredRetention);
+  const [maxIntervalDraft, setMaxIntervalDraft] = useState(String(effective.maxIntervalDays));
   const [learningSteps, setLearningSteps] = useState(effective.learningSteps);
   const [burySiblings, setBurySiblings] = useState(effective.burySiblings);
 
@@ -2511,6 +2515,11 @@ function DeckSettingsModal({
     if (dailyNewLimit !== globalSettings.dailyNewLimit) next.dailyNewLimit = dailyNewLimit;
     if (dailyReviewLimit !== globalSettings.dailyReviewLimit) next.dailyReviewLimit = dailyReviewLimit;
     if (desiredRetention !== globalSettings.desiredRetention) next.desiredRetention = desiredRetention;
+    const parsedMax = Number.parseInt(maxIntervalDraft.trim(), 10);
+    const resolvedMax = Number.isFinite(parsedMax) && parsedMax >= 1
+      ? Math.max(1, Math.min(36500, parsedMax))
+      : effective.maxIntervalDays;
+    if (resolvedMax !== globalSettings.maxIntervalDays) next.maxIntervalDays = resolvedMax;
     if (learningSteps.trim() && learningSteps.trim() !== globalSettings.learningSteps) {
       next.learningSteps = learningSteps.trim();
     }
@@ -2572,6 +2581,33 @@ function DeckSettingsModal({
             step={1}
             fmt={(v) => `${v}%`}
             onChange={(v) => setDesiredRetention(Number((v / 100).toFixed(2)))}
+          />
+        </div>
+        <div className="fc-deck-set-row">
+          <div>
+            <div className="t">Intervalo máximo (dias)</div>
+            <div className="d">
+              Padrão global: {globalSettings.maxIntervalDays}{' '}
+              {globalSettings.maxIntervalDays === 1 ? 'dia' : 'dias'}
+            </div>
+          </div>
+          <input
+            type="number"
+            min={1}
+            max={36500}
+            className="field num"
+            style={{ width: 110 }}
+            value={maxIntervalDraft}
+            onChange={(e) => setMaxIntervalDraft(e.target.value)}
+            onBlur={() => {
+              const parsed = Number.parseInt(maxIntervalDraft.trim(), 10);
+              if (!Number.isFinite(parsed) || parsed < 1) {
+                setMaxIntervalDraft(String(effective.maxIntervalDays));
+              } else {
+                setMaxIntervalDraft(String(Math.max(1, Math.min(36500, parsed))));
+              }
+            }}
+            placeholder={String(globalSettings.maxIntervalDays)}
           />
         </div>
         <div className="fc-deck-set-row">
@@ -3102,6 +3138,19 @@ function ReviewSession({
           tone: 'amber',
           onClick: () => useStore.getState().searchFlashcards(selectedText),
         },
+        {
+          label: 'Criar flashcard',
+          icon: <Layers />,
+          tone: 'amber',
+          onClick: () => {
+            openFlashcardModal({
+              front: selectedText,
+              aiSourceText: selectedText,
+              subjectId: currentCard?.subjectId,
+              topicId: currentCard?.topicId,
+            });
+          },
+        },
         'sep',
         {
           label: 'Pesquisar no Google',
@@ -3143,6 +3192,18 @@ function ReviewSession({
           icon: <ScanSearch />,
           tone: 'amber',
           onClick: () => useStore.getState().searchFlashcards(''),
+        },
+        {
+          label: 'Criar flashcard',
+          icon: <Layers />,
+          tone: 'amber',
+          onClick: () => {
+            openFlashcardModal(
+              currentCard?.subjectId || currentCard?.topicId
+                ? { subjectId: currentCard?.subjectId, topicId: currentCard?.topicId }
+                : undefined,
+            );
+          },
         },
       );
     }

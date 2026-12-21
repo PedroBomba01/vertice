@@ -500,14 +500,15 @@ export function restoreTimer(
  * Para hoje, usa o horário atual (ou o horário informado); para outros dias, usa 12:00 local.
  */
 export function sessionTimestampForDay(dateKey: string, now = Date.now(), preserveTimeFrom?: number): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  const trimmed = dateKey.trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (!m) return now;
   const [, y, mo, d] = m.map(Number);
   if (preserveTimeFrom) {
     const prev = new Date(preserveTimeFrom);
     return new Date(y, mo - 1, d, prev.getHours(), prev.getMinutes(), prev.getSeconds()).getTime();
   }
-  if (dateKey === todayKey()) {
+  if (trimmed === dayKey(now)) {
     const cur = new Date(now);
     return new Date(y, mo - 1, d, cur.getHours(), cur.getMinutes(), cur.getSeconds()).getTime();
   }

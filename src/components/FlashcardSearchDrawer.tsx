@@ -278,6 +278,12 @@ function FlashcardSearchDrawer({
     ];
   }, [subjects, allCards]);
 
+  useEffect(() => {
+    if (subjectFilter !== 'all' && !subjectOptions.some((o) => o.value === subjectFilter)) {
+      setSubjectFilter('all');
+    }
+  }, [subjectFilter, subjectOptions]);
+
   const toggleExpandWidth = () => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const expandedW = clampSearchDrawerWidth(Math.min(SEARCH_DRAWER_MAX_W, Math.round((vw - SIDEBAR_RESERVED_W) * 0.56)));
@@ -518,7 +524,11 @@ function FlashcardSearchDrawer({
                     {group.kind === 'occlusion' && card.occlusion ? (
                       <div
                         className={`fc-sr-front fc-sr-occ${isOpen ? ' expanded' : ''}`}
-                        onClick={() => hasMoreContent && toggleExpandedCard(group.key)}
+                        onClick={() => {
+                          if (!hasMoreContent) return;
+                          if (window.getSelection()?.toString().trim()) return;
+                          toggleExpandedCard(group.key);
+                        }}
                         role={hasMoreContent ? 'button' : undefined}
                         tabIndex={hasMoreContent ? 0 : undefined}
                         onKeyDown={(e) => {
@@ -539,7 +549,11 @@ function FlashcardSearchDrawer({
                     ) : (
                       <div
                         className={`fc-rich fc-sr-front${isOpen ? ' expanded' : ''}`}
-                        onClick={() => hasMoreContent && toggleExpandedCard(group.key)}
+                        onClick={() => {
+                          if (!hasMoreContent) return;
+                          if (window.getSelection()?.toString().trim()) return;
+                          toggleExpandedCard(group.key);
+                        }}
                         role={hasMoreContent ? 'button' : undefined}
                         tabIndex={hasMoreContent ? 0 : undefined}
                         onKeyDown={(e) => {

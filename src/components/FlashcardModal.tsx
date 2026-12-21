@@ -23,6 +23,7 @@ import {
   ListOrdered,
   Maximize2,
   Minimize2,
+  Minus,
   Quote,
   ScanSearch,
   Sigma,
@@ -72,6 +73,11 @@ import {
   repairListDomAfterCommand,
 } from '../lib/richList';
 import { buildClozeWrapPlan, finalizeClozeMarkers } from '../lib/richCloze';
+import {
+  RichUndoStack,
+  captureSelectionOffsets,
+  restoreSelectionOffsets,
+} from '../lib/richUndo';
 import { handleFlashcardRichCopy } from '../lib/flashcardCopy';
 import { FlashcardImageResizer } from './FlashcardImageResizer';
 import { ImageOcclusionEditor, ImageOcclusionView } from './ImageOcclusion';
@@ -125,6 +131,7 @@ interface RichFieldHandle {
   focus: () => void;
   applyCmd: (cmd: 'insertUnorderedList' | 'insertOrderedList') => void;
   toggleBlockquote: () => void;
+  insertDivider: () => void;
   wrapCloze: (sameIndex?: boolean) => void;
   captureRange: () => Range | null;
   inspectLatexContext: () => LatexInspectResult;
@@ -174,6 +181,8 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastHtmlRef = useRef<string>(value);
   const lastFmtRef = useRef<RichFmtState>(EMPTY_FMT_STATE);
+  const undoRef = useRef<RichUndoStack>(new RichUndoStack());
+  const heightResizeCleanupRef = useRef<(() => void) | null>(null);
   const [customHeight, setCustomHeight] = useState<number | null>(null);
   const [resizingHeight, setResizingHeight] = useState(false);
 
@@ -181,6 +190,8 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     if (e.button !== 0 || !ref.current) return;
     e.preventDefault();
     e.stopPropagation();
+
+    heightResizeCleanupRef.current?.();
 
     const startY = e.clientY;
     const startH = ref.current.getBoundingClientRect().height;
@@ -195,20 +206,25 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
       setCustomHeight(next);
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       setResizingHeight(false);
       document.documentElement.classList.remove('fc-field-resizing');
       window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', onUp);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (heightResizeCleanupRef.current === cleanup) {
+        heightResizeCleanupRef.current = null;
+      }
     };
 
+    heightResizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', onUp);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   };
 
   useEffect(() => () => {
+    heightResizeCleanupRef.current?.();
     document.documentElement.classList.remove('fc-field-resizing');
   }, []);
 
@@ -298,6 +314,7 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     if (value !== lastHtmlRef.current) {
       el.innerHTML = sanitizeFlashcardHtml(value);
       lastHtmlRef.current = value;
+      undoRef.current.reset(el.innerHTML, null);
     }
   }, [value]);
 
@@ -306,11 +323,16 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     if (!el) return;
     el.innerHTML = sanitizeFlashcardHtml(value);
     lastHtmlRef.current = value;
+    undoRef.current.reset(el.innerHTML, null);
+    let focusTimer: ReturnType<typeof setTimeout> | null = null;
     if (autoFocus) {
-      setTimeout(() => {
+      focusTimer = setTimeout(() => {
         el.focus();
       }, 30);
     }
+    return () => {
+      if (focusTimer) clearTimeout(focusTimer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -318,25 +340,74 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     const el = ref.current;
     if (!el) return;
     const raw = el.innerHTML;
-    const keep = hasFlashcardContent(raw) || /<table\b/i.test(raw);
+    const keep = hasFlashcardContent(raw) || /<(?:table|hr)\b/i.test(raw);
     const clean = keep ? sanitizeFlashcardHtml(raw) : '';
     lastHtmlRef.current = clean;
     onChange(clean);
   };
+
+  const runAtomicEdit = (editFn: () => void) => {
+    const el = ref.current;
+    if (!el) return;
+    undoRef.current.flushBeforeEdit(el.innerHTML, captureSelectionOffsets(el));
+    editFn();
+    undoRef.current.commit(el.innerHTML, captureSelectionOffsets(el));
+    sync();
+    refreshFmtState();
+  };
+
+  const performUndo = () => {
+    const el = ref.current;
+    if (!el) return;
+    const snap = undoRef.current.undo(el.innerHTML, captureSelectionOffsets(el));
+    if (!snap) return;
+    el.innerHTML = snap.html;
+    restoreSelectionOffsets(el, snap.sel);
+    sync();
+    refreshFmtState();
+  };
+
+  const performRedo = () => {
+    const el = ref.current;
+    if (!el) return;
+    const snap = undoRef.current.redo();
+    if (!snap) return;
+    el.innerHTML = snap.html;
+    restoreSelectionOffsets(el, snap.sel);
+    sync();
+    refreshFmtState();
+  };
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onBeforeInput = (e: InputEvent) => {
+      if (e.inputType === 'historyUndo') {
+        e.preventDefault();
+        performUndo();
+      } else if (e.inputType === 'historyRedo') {
+        e.preventDefault();
+        performRedo();
+      }
+    };
+    el.addEventListener('beforeinput', onBeforeInput);
+    return () => el.removeEventListener('beforeinput', onBeforeInput);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const insertImageDataUrl = (dataUrl: string) => {
     const el = ref.current;
     const html = flashcardImageHtml(dataUrl, 'Imagem');
     if (!el || !html) return;
     el.focus();
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
-      document.execCommand('insertHTML', false, html);
-    } else {
-      el.innerHTML = `${el.innerHTML}${el.innerHTML ? '<br>' : ''}${html}`;
-    }
-    sync();
-    refreshFmtState();
+    runAtomicEdit(() => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        document.execCommand('insertHTML', false, html);
+      } else {
+        el.innerHTML = `${el.innerHTML}${el.innerHTML ? '<br>' : ''}${html}`;
+      }
+    });
   };
 
   const applyCmd = (
@@ -357,7 +428,30 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
       cmd === 'insertOrderedList' ||
       cmd === 'indent' ||
       cmd === 'outdent';
-    if (isListCmd) {
+    runAtomicEdit(() => {
+      if (isListCmd) {
+        const sel = window.getSelection();
+        const range = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
+        cleanDanglingInlineBreaks(el, range);
+        const refreshedSel = window.getSelection();
+        const refreshedRange =
+          refreshedSel && refreshedSel.rangeCount > 0 && el.contains(refreshedSel.anchorNode)
+            ? refreshedSel.getRangeAt(0)
+            : null;
+        const beforeCtx = captureLineInlineContext(el, refreshedRange);
+        document.execCommand(cmd, false);
+        repairListDomAfterCommand(el, beforeCtx);
+      } else {
+        document.execCommand(cmd, false);
+      }
+    });
+  };
+
+  const toggleBlockquote = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (document.activeElement !== el) el.focus();
+    runAtomicEdit(() => {
       const sel = window.getSelection();
       const range = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
       cleanDanglingInlineBreaks(el, range);
@@ -367,37 +461,14 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
           ? refreshedSel.getRangeAt(0)
           : null;
       const beforeCtx = captureLineInlineContext(el, refreshedRange);
-      document.execCommand(cmd, false);
+      const anchorEl =
+        refreshedSel && refreshedSel.rangeCount > 0
+          ? (refreshedSel.anchorNode?.nodeType === 1 ? (refreshedSel.anchorNode as HTMLElement) : refreshedSel.anchorNode?.parentElement)
+          : null;
+      const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
+      document.execCommand('formatBlock', false, inQuote ? 'div' : 'blockquote');
       repairListDomAfterCommand(el, beforeCtx);
-    } else {
-      document.execCommand(cmd, false);
-    }
-    sync();
-    refreshFmtState();
-  };
-
-  const toggleBlockquote = () => {
-    const el = ref.current;
-    if (!el) return;
-    if (document.activeElement !== el) el.focus();
-    const sel = window.getSelection();
-    const range = sel && sel.rangeCount > 0 && el.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
-    cleanDanglingInlineBreaks(el, range);
-    const refreshedSel = window.getSelection();
-    const refreshedRange =
-      refreshedSel && refreshedSel.rangeCount > 0 && el.contains(refreshedSel.anchorNode)
-        ? refreshedSel.getRangeAt(0)
-        : null;
-    const beforeCtx = captureLineInlineContext(el, refreshedRange);
-    const anchorEl =
-      refreshedSel && refreshedSel.rangeCount > 0
-        ? (refreshedSel.anchorNode?.nodeType === 1 ? (refreshedSel.anchorNode as HTMLElement) : refreshedSel.anchorNode?.parentElement)
-        : null;
-    const inQuote = Boolean(anchorEl && el.contains(anchorEl) && anchorEl.closest('blockquote'));
-    document.execCommand('formatBlock', false, inQuote ? 'div' : 'blockquote');
-    repairListDomAfterCommand(el, beforeCtx);
-    sync();
-    refreshFmtState();
+    });
   };
 
   const wrapCloze = (sameIndex = false) => {
@@ -413,18 +484,21 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     const nextIdx = sameIndex && existing.length ? existing[existing.length - 1] : (existing.length ? Math.max(...existing) + 1 : 1);
 
     // Preserva formatação inline (negrito, itálico, sublinhado etc.) dentro do Cloze
-    // mantendo {{cN:: e }} neutros e 1 única ação desfazível via Ctrl+Z.
-    const plan = buildClozeWrapPlan(el, range, nextIdx);
-    if (plan.targetNode) {
-      const replaceRange = document.createRange();
-      replaceRange.selectNode(plan.targetNode);
-      sel.removeAllRanges();
-      sel.addRange(replaceRange);
-    }
-    document.execCommand('insertHTML', false, plan.html);
-    finalizeClozeMarkers(el);
-    sync();
-    refreshFmtState();
+    // mantendo {{cN:: e }} neutros e 1 única ação atômica desfazível via Ctrl+Z.
+    runAtomicEdit(() => {
+      const curSel = window.getSelection();
+      if (!curSel || curSel.rangeCount === 0) return;
+      const curRange = curSel.getRangeAt(0);
+      const plan = buildClozeWrapPlan(el, curRange, nextIdx);
+      if (plan.targetNode) {
+        const replaceRange = document.createRange();
+        replaceRange.selectNode(plan.targetNode);
+        curSel.removeAllRanges();
+        curSel.addRange(replaceRange);
+      }
+      document.execCommand('insertHTML', false, plan.html);
+      finalizeClozeMarkers(el);
+    });
   };
 
   const captureRange = (): Range | null => {
@@ -491,149 +565,148 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     if (!el || !clean) return;
     const wrapped = mode === 'block' ? `\\[${clean}\\]` : `\\(${clean}\\)`;
     el.focus();
-    const sel = window.getSelection();
-    if (sel) {
-      if (replaceRange && el.contains(replaceRange.commonAncestorContainer)) {
-        sel.removeAllRanges();
-        sel.addRange(replaceRange);
-      } else if (!el.contains(sel.anchorNode)) {
-        const endRange = document.createRange();
-        endRange.selectNodeContents(el);
-        endRange.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(endRange);
+    runAtomicEdit(() => {
+      const sel = window.getSelection();
+      if (sel) {
+        if (replaceRange && el.contains(replaceRange.commonAncestorContainer)) {
+          sel.removeAllRanges();
+          sel.addRange(replaceRange);
+        } else if (!el.contains(sel.anchorNode)) {
+          const endRange = document.createRange();
+          endRange.selectNodeContents(el);
+          endRange.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(endRange);
+        }
       }
-    }
-    document.execCommand('insertText', false, wrapped);
-    sync();
-    refreshFmtState();
+      document.execCommand('insertText', false, wrapped);
+    });
   };
 
   const insertTable = (rows: number, cols: number, withHeader: boolean, savedRange?: Range | null) => {
     const el = ref.current;
     if (!el) return;
 
-    const table = document.createElement('table');
-    if (withHeader) {
-      const thead = document.createElement('thead');
-      const tr = document.createElement('tr');
-      for (let c = 0; c < cols; c++) {
-        const th = document.createElement('th');
-        th.innerHTML = '<br>';
-        tr.appendChild(th);
-      }
-      thead.appendChild(tr);
-      table.appendChild(thead);
-    }
-
-    const bodyRows = withHeader ? Math.max(0, rows - 1) : rows;
-    if (bodyRows > 0) {
-      const tbody = document.createElement('tbody');
-      for (let r = 0; r < bodyRows; r++) {
+    el.focus();
+    runAtomicEdit(() => {
+      const table = document.createElement('table');
+      if (withHeader) {
+        const thead = document.createElement('thead');
         const tr = document.createElement('tr');
         for (let c = 0; c < cols; c++) {
-          const td = document.createElement('td');
-          td.innerHTML = '<br>';
-          tr.appendChild(td);
+          const th = document.createElement('th');
+          th.innerHTML = '<br>';
+          tr.appendChild(th);
         }
-        tbody.appendChild(tr);
+        thead.appendChild(tr);
+        table.appendChild(thead);
       }
-      table.appendChild(tbody);
-    }
 
-    el.focus();
-
-    let insertedAfterTable: HTMLTableElement | null = null;
-    if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
-      const ancEl =
-        savedRange.commonAncestorContainer.nodeType === 1
-          ? (savedRange.commonAncestorContainer as HTMLElement)
-          : savedRange.commonAncestorContainer.parentElement;
-      const existingTable = ancEl?.closest('table') as HTMLTableElement | null;
-      if (existingTable && el.contains(existingTable)) {
-        insertedAfterTable = existingTable;
+      const bodyRows = withHeader ? Math.max(0, rows - 1) : rows;
+      if (bodyRows > 0) {
+        const tbody = document.createElement('tbody');
+        for (let r = 0; r < bodyRows; r++) {
+          const tr = document.createElement('tr');
+          for (let c = 0; c < cols; c++) {
+            const td = document.createElement('td');
+            td.innerHTML = '<br>';
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
       }
-    }
 
-    if (insertedAfterTable) {
-      insertedAfterTable.after(table);
-    } else if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
-      savedRange.deleteContents();
-      savedRange.insertNode(table);
-    } else {
-      el.appendChild(table);
-    }
+      let insertedAfterTable: HTMLTableElement | null = null;
+      if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
+        const ancEl =
+          savedRange.commonAncestorContainer.nodeType === 1
+            ? (savedRange.commonAncestorContainer as HTMLElement)
+            : savedRange.commonAncestorContainer.parentElement;
+        const existingTable = ancEl?.closest('table') as HTMLTableElement | null;
+        if (existingTable && el.contains(existingTable)) {
+          insertedAfterTable = existingTable;
+        }
+      }
 
-    // Garante um parágrafo logo após a tabela para continuar digitando abaixo dela
-    if (!table.nextSibling) {
-      const spacer = document.createElement('div');
-      spacer.innerHTML = '<br>';
-      table.after(spacer);
-    }
+      if (insertedAfterTable) {
+        insertedAfterTable.after(table);
+      } else if (savedRange && el.contains(savedRange.commonAncestorContainer)) {
+        savedRange.deleteContents();
+        savedRange.insertNode(table);
+      } else {
+        el.appendChild(table);
+      }
 
-    const firstCell = table.querySelector<HTMLTableCellElement>('th, td');
-    focusCell(firstCell);
-    sync();
-    refreshFmtState();
+      // Garante um parágrafo logo após a tabela para continuar digitando abaixo dela
+      if (!table.nextSibling) {
+        const spacer = document.createElement('div');
+        spacer.innerHTML = '<br>';
+        table.after(spacer);
+      }
+
+      const firstCell = table.querySelector<HTMLTableCellElement>('th, td');
+      focusCell(firstCell);
+    });
   };
 
   const addTableRow = (where: 'above' | 'below' = 'below', focusFirstCol = false) => {
     const info = getActiveTableCell();
     if (!info) return;
-    const { table, row, colIndex } = info;
-    const colCount = Math.max(1, row.cells.length);
-    const inThead = row.parentElement?.tagName === 'THEAD';
+    runAtomicEdit(() => {
+      const { table, row, colIndex } = info;
+      const colCount = Math.max(1, row.cells.length);
+      const inThead = row.parentElement?.tagName === 'THEAD';
 
-    const newRow = document.createElement('tr');
-    const cellTag = inThead && where === 'above' ? 'th' : 'td';
-    for (let c = 0; c < colCount; c++) {
-      const cell = document.createElement(cellTag);
-      cell.innerHTML = '<br>';
-      newRow.appendChild(cell);
-    }
-
-    if (inThead && where === 'below') {
-      let tbody = table.tBodies[0];
-      if (!tbody) {
-        tbody = document.createElement('tbody');
-        table.appendChild(tbody);
+      const newRow = document.createElement('tr');
+      const cellTag = inThead && where === 'above' ? 'th' : 'td';
+      for (let c = 0; c < colCount; c++) {
+        const cell = document.createElement(cellTag);
+        cell.innerHTML = '<br>';
+        newRow.appendChild(cell);
       }
-      tbody.insertBefore(newRow, tbody.firstChild);
-    } else if (where === 'above') {
-      row.before(newRow);
-    } else {
-      row.after(newRow);
-    }
 
-    const targetCol = focusFirstCol ? 0 : Math.min(colIndex, newRow.cells.length - 1);
-    focusCell(newRow.cells[targetCol]);
-    sync();
-    refreshFmtState();
+      if (inThead && where === 'below') {
+        let tbody = table.tBodies[0];
+        if (!tbody) {
+          tbody = document.createElement('tbody');
+          table.appendChild(tbody);
+        }
+        tbody.insertBefore(newRow, tbody.firstChild);
+      } else if (where === 'above') {
+        row.before(newRow);
+      } else {
+        row.after(newRow);
+      }
+
+      const targetCol = focusFirstCol ? 0 : Math.min(colIndex, newRow.cells.length - 1);
+      focusCell(newRow.cells[targetCol]);
+    });
   };
 
   const removeTable = () => {
     const el = ref.current;
     const info = getActiveTableCell();
     if (!el || !info) return;
-    const { table } = info;
-    const nextFocus = table.nextSibling || table.previousSibling;
-    table.remove();
-    el.focus();
-    const sel = window.getSelection();
-    if (sel) {
-      const range = document.createRange();
-      if (nextFocus && el.contains(nextFocus)) {
-        range.selectNodeContents(nextFocus);
-        range.collapse(true);
-      } else {
-        range.selectNodeContents(el);
-        range.collapse(false);
+    runAtomicEdit(() => {
+      const { table } = info;
+      const nextFocus = table.nextSibling || table.previousSibling;
+      table.remove();
+      el.focus();
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        if (nextFocus && el.contains(nextFocus)) {
+          range.selectNodeContents(nextFocus);
+          range.collapse(true);
+        } else {
+          range.selectNodeContents(el);
+          range.collapse(false);
+        }
+        sel.removeAllRanges();
+        sel.addRange(range);
       }
-      sel.removeAllRanges();
-      sel.addRange(range);
-    }
-    sync();
-    refreshFmtState();
+    });
   };
 
   const removeTableRow = () => {
@@ -646,39 +719,39 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
       removeTable();
       return;
     }
-    const idx = allRows.indexOf(row);
-    const parentSection = row.parentElement;
-    row.remove();
-    if (parentSection && (parentSection.tagName === 'THEAD' || parentSection.tagName === 'TBODY') && parentSection.children.length === 0) {
-      parentSection.remove();
-    }
-    const remaining = Array.from(table.rows);
-    const nextRow = remaining[Math.min(idx, remaining.length - 1)];
-    if (nextRow) {
-      focusCell(nextRow.cells[Math.min(colIndex, nextRow.cells.length - 1)]);
-    }
-    sync();
-    refreshFmtState();
+    runAtomicEdit(() => {
+      const idx = allRows.indexOf(row);
+      const parentSection = row.parentElement;
+      row.remove();
+      if (parentSection && (parentSection.tagName === 'THEAD' || parentSection.tagName === 'TBODY') && parentSection.children.length === 0) {
+        parentSection.remove();
+      }
+      const remaining = Array.from(table.rows);
+      const nextRow = remaining[Math.min(idx, remaining.length - 1)];
+      if (nextRow) {
+        focusCell(nextRow.cells[Math.min(colIndex, nextRow.cells.length - 1)]);
+      }
+    });
   };
 
   const addTableCol = () => {
     const info = getActiveTableCell();
     if (!info) return;
-    const { table, row, colIndex } = info;
-    const allRows = Array.from(table.rows);
-    for (const r of allRows) {
-      const isHeaderRow =
-        r.parentElement?.tagName === 'THEAD' ||
-        (r.cells.length > 0 && Array.from(r.cells).every((c) => c.tagName === 'TH'));
-      const cell = document.createElement(isHeaderRow ? 'th' : 'td');
-      cell.innerHTML = '<br>';
-      const insertAt = Math.min(colIndex + 1, r.cells.length);
-      if (insertAt >= r.cells.length) r.appendChild(cell);
-      else r.insertBefore(cell, r.cells[insertAt]);
-    }
-    focusCell(row.cells[Math.min(colIndex + 1, row.cells.length - 1)]);
-    sync();
-    refreshFmtState();
+    runAtomicEdit(() => {
+      const { table, row, colIndex } = info;
+      const allRows = Array.from(table.rows);
+      for (const r of allRows) {
+        const isHeaderRow =
+          r.parentElement?.tagName === 'THEAD' ||
+          (r.cells.length > 0 && Array.from(r.cells).every((c) => c.tagName === 'TH'));
+        const cell = document.createElement(isHeaderRow ? 'th' : 'td');
+        cell.innerHTML = '<br>';
+        const insertAt = Math.min(colIndex + 1, r.cells.length);
+        if (insertAt >= r.cells.length) r.appendChild(cell);
+        else r.insertBefore(cell, r.cells[insertAt]);
+      }
+      focusCell(row.cells[Math.min(colIndex + 1, row.cells.length - 1)]);
+    });
   };
 
   const removeTableCol = () => {
@@ -689,12 +762,12 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
       removeTable();
       return;
     }
-    for (const r of Array.from(table.rows)) {
-      if (colIndex < r.cells.length) r.cells[colIndex].remove();
-    }
-    focusCell(row.cells[Math.min(colIndex, row.cells.length - 1)]);
-    sync();
-    refreshFmtState();
+    runAtomicEdit(() => {
+      for (const r of Array.from(table.rows)) {
+        if (colIndex < r.cells.length) r.cells[colIndex].remove();
+      }
+      focusCell(row.cells[Math.min(colIndex, row.cells.length - 1)]);
+    });
   };
 
   const toggleTableHeader = () => {
@@ -704,56 +777,111 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     const allRows = Array.from(table.rows);
     const firstRow = allRows[0];
     if (!firstRow) return;
-    const activeRowIdx = Math.max(0, allRows.indexOf(row));
-    const hasHeader = tableHasHeaderRow(table);
+    runAtomicEdit(() => {
+      const activeRowIdx = Math.max(0, allRows.indexOf(row));
+      const hasHeader = tableHasHeaderRow(table);
 
-    const convertRowCells = (tr: HTMLTableRowElement, targetTag: 'th' | 'td') => {
-      const nextTr = document.createElement('tr');
-      for (const oldCell of Array.from(tr.cells)) {
-        const nextCell = document.createElement(targetTag);
-        nextCell.innerHTML = oldCell.innerHTML || '<br>';
-        nextTr.appendChild(nextCell);
-      }
-      return nextTr;
-    };
+      const convertRowCells = (tr: HTMLTableRowElement, targetTag: 'th' | 'td') => {
+        const nextTr = document.createElement('tr');
+        for (const oldCell of Array.from(tr.cells)) {
+          const nextCell = document.createElement(targetTag);
+          nextCell.innerHTML = oldCell.innerHTML || '<br>';
+          nextTr.appendChild(nextCell);
+        }
+        return nextTr;
+      };
 
-    if (hasHeader) {
-      const converted = convertRowCells(firstRow, 'td');
-      let tbody = table.tBodies[0];
-      if (!tbody) {
-        tbody = document.createElement('tbody');
-        table.appendChild(tbody);
+      if (hasHeader) {
+        const converted = convertRowCells(firstRow, 'td');
+        let tbody = table.tBodies[0];
+        if (!tbody) {
+          tbody = document.createElement('tbody');
+          table.appendChild(tbody);
+        }
+        const oldHead = firstRow.parentElement?.tagName === 'THEAD' ? firstRow.parentElement : null;
+        firstRow.remove();
+        if (oldHead && oldHead.children.length === 0) oldHead.remove();
+        tbody.insertBefore(converted, tbody.firstChild);
+      } else {
+        const converted = convertRowCells(firstRow, 'th');
+        const oldBody = firstRow.parentElement?.tagName === 'TBODY' ? firstRow.parentElement : null;
+        firstRow.remove();
+        if (oldBody && oldBody.children.length === 0) oldBody.remove();
+        let thead = table.tHead;
+        if (!thead) {
+          thead = document.createElement('thead');
+          table.insertBefore(thead, table.firstChild);
+        }
+        thead.appendChild(converted);
       }
-      const oldHead = firstRow.parentElement?.tagName === 'THEAD' ? firstRow.parentElement : null;
-      firstRow.remove();
-      if (oldHead && oldHead.children.length === 0) oldHead.remove();
-      tbody.insertBefore(converted, tbody.firstChild);
-    } else {
-      const converted = convertRowCells(firstRow, 'th');
-      const oldBody = firstRow.parentElement?.tagName === 'TBODY' ? firstRow.parentElement : null;
-      firstRow.remove();
-      if (oldBody && oldBody.children.length === 0) oldBody.remove();
-      let thead = table.tHead;
-      if (!thead) {
-        thead = document.createElement('thead');
-        table.insertBefore(thead, table.firstChild);
-      }
-      thead.appendChild(converted);
-    }
 
-    const updatedRows = Array.from(table.rows);
-    const targetRow = updatedRows[Math.min(activeRowIdx, updatedRows.length - 1)];
-    if (targetRow) {
-      focusCell(targetRow.cells[Math.min(colIndex, targetRow.cells.length - 1)]);
-    }
-    sync();
-    refreshFmtState();
+      const updatedRows = Array.from(table.rows);
+      const targetRow = updatedRows[Math.min(activeRowIdx, updatedRows.length - 1)];
+      if (targetRow) {
+        focusCell(targetRow.cells[Math.min(colIndex, targetRow.cells.length - 1)]);
+      }
+    });
+  };
+
+  const insertDivider = () => {
+    const el = ref.current;
+    if (!el) return;
+    if (document.activeElement !== el) el.focus();
+    runAtomicEdit(() => {
+      const beforeHrs = new Set(Array.from(el.querySelectorAll('hr')));
+      const sel = window.getSelection();
+      let insertedHr: HTMLHRElement | null = null;
+
+      if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+        document.execCommand('insertHorizontalRule', false);
+        insertedHr = Array.from(el.querySelectorAll('hr')).find((h) => !beforeHrs.has(h)) ?? null;
+      }
+
+      if (!insertedHr) {
+        insertedHr = document.createElement('hr');
+        el.appendChild(insertedHr);
+      }
+
+      const inTableCell = Boolean(insertedHr.closest('td, th'));
+      let targetAfter = insertedHr.nextSibling;
+      if (!targetAfter) {
+        if (inTableCell) {
+          const br = document.createElement('br');
+          insertedHr.after(br);
+          targetAfter = br;
+        } else {
+          const nextLine = document.createElement('div');
+          nextLine.innerHTML = '<br>';
+          insertedHr.after(nextLine);
+          targetAfter = nextLine;
+        }
+      }
+
+      const nextSel = window.getSelection();
+      if (nextSel && targetAfter) {
+        const range = document.createRange();
+        if (targetAfter.nodeType === 3) {
+          range.setStart(targetAfter, 0);
+          range.collapse(true);
+        } else if (targetAfter.nodeName === 'BR') {
+          range.setStartBefore(targetAfter);
+          range.collapse(true);
+        } else {
+          range.selectNodeContents(targetAfter);
+          const onlyBr = targetAfter.childNodes.length === 1 && targetAfter.firstChild?.nodeName === 'BR';
+          range.collapse(onlyBr);
+        }
+        nextSel.removeAllRanges();
+        nextSel.addRange(range);
+      }
+    });
   };
 
   useImperativeHandle(forwardedRef, () => ({
     focus: () => ref.current?.focus(),
     applyCmd: (cmd) => applyCmd(cmd),
     toggleBlockquote,
+    insertDivider,
     wrapCloze,
     captureRange,
     inspectLatexContext,
@@ -777,6 +905,20 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
       e.preventDefault();
       onCtrlEnter?.();
       return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) performRedo();
+        else performUndo();
+        return;
+      }
+      if (k === 'y' && !e.shiftKey) {
+        e.preventDefault();
+        performRedo();
+        return;
+      }
     }
     if (e.key === 'Tab') {
       const cellInfo = getActiveTableCell();
@@ -880,7 +1022,18 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
           className={`fc-rich fc-rich-input${compact ? ' compact' : ''}`}
           style={customHeight !== null ? { height: customHeight, maxHeight: 'none' } : undefined}
           data-placeholder={placeholder}
-          onInput={() => {
+          onInput={(e) => {
+            const el = ref.current;
+            if (el) {
+              const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType || '';
+              const forceNew =
+                inputType === 'insertParagraph' ||
+                inputType === 'insertLineBreak' ||
+                inputType === 'deleteByCut' ||
+                inputType === 'insertFromPaste' ||
+                inputType === 'insertFromDrop';
+              undoRef.current.recordTyping(el.innerHTML, captureSelectionOffsets(el), Date.now(), forceNew);
+            }
             sync();
             refreshFmtState();
           }}
@@ -910,12 +1063,13 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
             e.preventDefault();
             const html = e.clipboardData.getData('text/html');
             const text = e.clipboardData.getData('text/plain');
-            if (html && /<(b|strong|i|em|u|code|ul|ol|li|sup|sub|blockquote|table|img)\b/i.test(html)) {
-              document.execCommand('insertHTML', false, sanitizeFlashcardHtml(html));
-            } else {
-              document.execCommand('insertText', false, text);
-            }
-            sync();
+            runAtomicEdit(() => {
+              if (html && /<(b|strong|i|em|u|code|ul|ol|li|sup|sub|blockquote|table|hr|img)\b/i.test(html)) {
+                document.execCommand('insertHTML', false, sanitizeFlashcardHtml(html));
+              } else {
+                document.execCommand('insertText', false, text);
+              }
+            });
           }}
         />
         <div
@@ -931,16 +1085,18 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
         clipRef={ref}
         zIndex={47}
         onCommitSize={(img, widthPct) => {
-          if (widthPct === null) {
-            img.removeAttribute('style');
-          } else {
-            img.setAttribute('style', `width: ${clampFlashcardImageWidth(widthPct)}%`);
-          }
-          sync();
+          runAtomicEdit(() => {
+            if (widthPct === null) {
+              img.removeAttribute('style');
+            } else {
+              img.setAttribute('style', `width: ${clampFlashcardImageWidth(widthPct)}%`);
+            }
+          });
         }}
         onDeleteImage={(img) => {
-          img.remove();
-          sync();
+          runAtomicEdit(() => {
+            img.remove();
+          });
         }}
       />
     </div>
@@ -1117,7 +1273,7 @@ export function FlashcardEditorModal({
   const initialTarget = useMemo(() => resolveDefaultStudyTarget(draft), // eslint-disable-next-line react-hooks/exhaustive-deps
     []);
   const initialAutoMeta = useMemo(() => {
-    const rawTags = (editing?.tags ?? draft.tags ?? []).join(', ');
+    const rawTags = (editing?.tags ?? draft.tags ?? []).join('; ');
     const auto = buildAutoContextTag(initialTarget.subjectId, initialTarget.topicId, subjects);
     if (editing) {
       return {
@@ -1197,7 +1353,7 @@ export function FlashcardEditorModal({
     const nextEdit = draft.editCard;
     const nextTarget = resolveDefaultStudyTarget(draft);
     const nextAuto = buildAutoContextTag(nextTarget.subjectId, nextTarget.topicId, latestSubjects);
-    const nextRawTags = (nextEdit?.tags ?? draft.tags ?? []).join(', ');
+    const nextRawTags = (nextEdit?.tags ?? draft.tags ?? []).join('; ');
     setKind(nextEdit?.kind ?? draft.kind ?? 'basic');
     setFront(nextEdit?.front ?? draft.front ?? '');
     setBack(nextEdit?.back ?? draft.back ?? '');
@@ -1435,26 +1591,31 @@ export function FlashcardEditorModal({
   const currentTags = useMemo(() => parseTagInput(tagsText), [tagsText]);
   const parsedTags = () => currentTags;
 
-  const handleEditPeerCard = async (card: Flashcard) => {
-    const isDirty = editing
+  const isEditorDirty = () =>
+    editing
       ? front !== (editing.front || '') ||
         back !== (editing.back || '') ||
         extra !== (editing.extra || '') ||
         subjectId !== (editing.subjectId || '') ||
         topicId !== (editing.topicId || '') ||
-        tagsText.trim() !== (editing.tags || []).join(', ').trim()
+        tagsText.trim() !== (editing.tags || []).join('; ').trim()
       : hasFlashcardContent(front) ||
         hasFlashcardContent(back) ||
         hasFlashcardContent(extra) ||
         Boolean(occlusion?.image);
-    if (isDirty) {
-      const ok = await ask('Abrir outro card para edição?', {
-        text: 'As alterações não salvas do card atual serão descartadas.',
-        action: 'Abrir card',
-        danger: true,
-      });
-      if (!ok) return;
-    }
+
+  const confirmDiscardIfDirty = async (title: string, action: string) => {
+    if (!isEditorDirty()) return true;
+    return ask(title, {
+      text: 'As alterações não salvas do card atual serão descartadas.',
+      action,
+      danger: true,
+    });
+  };
+
+  const handleEditPeerCard = async (card: Flashcard) => {
+    const ok = await confirmDiscardIfDirty('Abrir outro card para edição?', 'Abrir card');
+    if (!ok) return;
     openFlashcardModal({ editCard: card });
   };
 
@@ -1489,18 +1650,15 @@ export function FlashcardEditorModal({
     const pos = Math.max(0, Math.min(tagsText.length, tagsCaret));
     const before = tagsText.slice(0, pos);
     const after = tagsText.slice(pos);
-    const prevSep = Math.max(before.lastIndexOf(','), before.lastIndexOf(';'));
+    const prevSep = before.lastIndexOf(';');
     const start = prevSep + 1;
-    const nextComma = after.indexOf(',');
     const nextSemi = after.indexOf(';');
-    const nextRel =
-      nextComma === -1 ? nextSemi : nextSemi === -1 ? nextComma : Math.min(nextComma, nextSemi);
-    const end = nextRel === -1 ? tagsText.length : pos + nextRel;
+    const end = nextSemi === -1 ? tagsText.length : pos + nextSemi;
     const query = tagsText.slice(start, end).trim();
 
     const existingSet = new Set<string>();
-    const otherText = `${tagsText.slice(0, start)},${tagsText.slice(end)}`;
-    for (const part of otherText.split(/[,;]+/)) {
+    const otherText = `${tagsText.slice(0, start)};${tagsText.slice(end)}`;
+    for (const part of otherText.split(/;+/)) {
       const p = part.trim().toLowerCase();
       if (p) existingSet.add(p);
     }
@@ -1578,8 +1736,8 @@ export function FlashcardEditorModal({
     const before = tagsText.slice(0, start);
     const after = tagsText.slice(end);
     const leadSpace = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
-    const hasAfterTags = after.replace(/^[,;\s]+/, '').length > 0;
-    const inserted = `${leadSpace}${tag}${hasAfterTags ? '' : ', '}`;
+    const hasAfterTags = after.replace(/^[;\s]+/, '').length > 0;
+    const inserted = `${leadSpace}${tag}${hasAfterTags ? '' : '; '}`;
     const nextText = `${before}${inserted}${after}`;
     const nextCaret = before.length + inserted.length;
     setTagsText(nextText);
@@ -1683,6 +1841,12 @@ export function FlashcardEditorModal({
           getFieldHandle()?.toggleBlockquote();
           return;
         }
+        if (matchesKeybinding('fc-ed:hr', e, kb)) {
+          e.preventDefault();
+          e.stopPropagation();
+          getFieldHandle()?.insertDivider();
+          return;
+        }
         if (matchesKeybinding('fc-ed:table', e, kb)) {
           e.preventDefault();
           e.stopPropagation();
@@ -1705,6 +1869,12 @@ export function FlashcardEditorModal({
     window.addEventListener('keydown', onWinKey);
     return () => window.removeEventListener('keydown', onWinKey);
   }, [closing, snipHidden, tablePicker, latexEditor, tagsFocused, tagSuggestions.length, onClose, resolvedField, editing, kind]);
+
+  const latexPreviewHtml = useMemo(() => {
+    const clean = latexTex.trim();
+    if (!clean) return '';
+    return renderFlashcardHtml(latexMode === 'block' ? `\\[${clean}\\]` : `\\(${clean}\\)`);
+  }, [latexTex, latexMode]);
 
   if (snipHidden) return null;
 
@@ -1938,12 +2108,6 @@ export function FlashcardEditorModal({
     setLatexEditor(null);
   };
 
-  const latexPreviewHtml = useMemo(() => {
-    const clean = latexTex.trim();
-    if (!clean) return '';
-    return renderFlashcardHtml(latexMode === 'block' ? `\\[${clean}\\]` : `\\(${clean}\\)`);
-  }, [latexTex, latexMode]);
-
   const handleEditorContextMenu = (e: ReactMouseEvent) => {
     const target = e.target as HTMLElement | null;
     e.preventDefault();
@@ -2011,6 +2175,30 @@ export function FlashcardEditorModal({
         icon: <ScanSearch />,
         tone: 'amber',
         onClick: () => useStore.getState().searchFlashcards(selectedText),
+      },
+      {
+        label: 'Criar flashcard',
+        icon: <Layers />,
+        tone: 'amber',
+        onClick: async () => {
+          const ok = await confirmDiscardIfDirty('Criar novo flashcard?', 'Criar novo');
+          if (!ok) return;
+          if (selectedText) {
+            openFlashcardModal({
+              front: selectedText,
+              aiSourceText: selectedText,
+              subjectId: subjectId || undefined,
+              topicId: topicId || undefined,
+            });
+          } else if (editing) {
+            openFlashcardModal({
+              subjectId: subjectId || undefined,
+              topicId: topicId || undefined,
+            });
+          } else {
+            openFlashcardModal();
+          }
+        },
       },
     ]);
   };
@@ -2089,6 +2277,18 @@ export function FlashcardEditorModal({
               aria-pressed={toolbarFmt.quote}
             >
               <Quote size={13} />
+            </button>
+            <button
+              type="button"
+              className="fc-fmt-btn"
+              onMouseDown={(e) => { e.preventDefault(); getFieldHandle()?.insertDivider(); }}
+              title={(() => {
+                const k = getBindingLabel('fc-ed:hr', keybindings);
+                return k ? `Inserir linha divisória (${k})` : 'Inserir linha divisória';
+              })()}
+              aria-label="Inserir linha divisória"
+            >
+              <Minus size={14} />
             </button>
             <button
               ref={tableBtnRef}
@@ -2381,7 +2581,7 @@ export function FlashcardEditorModal({
 
             <div className="fc-field-wrap">
               <div className="fc-field-head">
-                <label>Tags (opcional, separadas por vírgula)</label>
+                <label>Tags (opcional, separadas por ponto e vírgula)</label>
               </div>
               <input
                 ref={tagsInputRef}
@@ -2420,7 +2620,7 @@ export function FlashcardEditorModal({
                     setTagsFocused(false);
                   }
                 }}
-                placeholder="Ex.: Direito Administrativo::Atos::Anulação, lei-seca"
+                placeholder="Ex.: Direito Administrativo::Atos::Anulação; lei-seca"
               />
             </div>
 

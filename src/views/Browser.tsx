@@ -335,11 +335,18 @@ export default function Browser({ visible }: { visible: boolean }) {
       const text = payload?.text?.trim() || '';
       const imgHtml = payload?.imageDataUrl ? flashcardImageHtml(payload.imageDataUrl, 'Imagem') : '';
       const src = payload?.url ? { kind: 'web' as const, url: payload.url, title: payload.title || hostOf(payload.url) } : undefined;
+      if (!imgHtml && !text && !src) {
+        openFlashcardModal();
+        return;
+      }
       openFlashcardModal({
         front: imgHtml || text || undefined,
-        subjectId: lastDetectedCtxRef.current.subjectId,
-        topicId: lastDetectedCtxRef.current.topicId,
-        source: src,
+        ...(text ? { aiSourceText: text } : {}),
+        ...(src ? {
+          subjectId: lastDetectedCtxRef.current.subjectId,
+          topicId: lastDetectedCtxRef.current.topicId,
+          source: src,
+        } : {}),
       });
     });
     const offSnip = bridge.onWebSnip((payload) => {
@@ -591,9 +598,11 @@ export default function Browser({ visible }: { visible: boolean }) {
       try { localStorage.setItem('vertice-web-pdf-ratio', String(latest)); } catch {}
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const el = tab ? frames.get(tab.id) : null;
