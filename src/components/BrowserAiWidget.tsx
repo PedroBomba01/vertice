@@ -175,7 +175,6 @@ export default function BrowserAiWidget() {
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [boundsAnim, setBoundsAnim] = useState(false);
-  const [excerptOpen, setExcerptOpen] = useState(false);
   const [rect, setRect] = useState<WidgetRect | null>(null);
   const [interaction, setInteraction] = useState<{ kind: 'drag' | 'resize'; cursor: string } | null>(null);
 
@@ -423,7 +422,6 @@ export default function BrowserAiWidget() {
     setFollowUp('');
     setPendingImages(request.images?.length ? request.images.slice(0, MAX_AI_IMAGES) : []);
     setDragOver(false);
-    setExcerptOpen(false);
     if (request.text.trim()) {
       runQuery({ excerptText: request.text.trim(), history: [], isInitial: true });
     } else {
@@ -776,17 +774,6 @@ export default function BrowserAiWidget() {
             </button>
           </div>
         </div>
-
-        {excerpt && (
-          <div className={`web-ai-quote${excerptOpen ? ' open' : ''}`}>
-            <p>{excerpt}</p>
-            {excerpt.length > 150 && (
-              <button className="web-ai-quote-toggle" onClick={() => setExcerptOpen((v) => !v)}>
-                {excerptOpen ? 'Ver menos' : 'Ver trecho completo'}
-              </button>
-            )}
-          </div>
-        )}
 
         {webFallback && bridge.native ? (
           <div className="web-ai-webview-wrap">

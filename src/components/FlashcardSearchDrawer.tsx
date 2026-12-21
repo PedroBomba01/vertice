@@ -35,6 +35,7 @@ import {
 } from '../lib/fsrs';
 import type { FlashcardSource, Subject } from '../lib/types';
 import { inkHex } from '../lib/util';
+import { handleFlashcardRichCopy } from '../lib/flashcardCopy';
 import { Select } from './ui';
 import { ImageOcclusionView } from './ImageOcclusion';
 
@@ -404,7 +405,7 @@ function FlashcardSearchDrawer({
           )}
         </div>
 
-        <div className="fc-drawer-body fc-sr-body" style={colorVars}>
+        <div className="fc-drawer-body fc-sr-body" style={colorVars} onCopy={handleFlashcardRichCopy}>
           {allCards.length === 0 ? (
             <div className="fc-sr-empty">
               <Layers size={20} />

@@ -46,6 +46,7 @@ import {
   sanitizeFlashcardHtml,
   sanitizeFlashcardOcclusion,
   scheduleCard,
+  stripClozeHighlightFromHtml,
   todayCountsForDecks,
   tomorrowKey,
   updateFlashcardImageWidthInHtml,
@@ -1691,6 +1692,36 @@ describe('auditoria FSRS-5 e regras Anki', () => {
     const revealedC1 = renderClozeHtml(cardHtml, 1, true);
     assert.ok(revealedC1.includes('<span class="fc-cloze revealed"><b>soberania</b></span>'));
     assert.equal(removeClozeIndexFromHtml(cardHtml, 1), 'A <b>soberania</b> e {{c2::<b><u>alistável</u></b>}} são regras.');
+  });
+
+  it('remove destaque amarelo do Cloze (.fc-cloze) ao copiar/colar mantendo toda a formatação semântica', () => {
+    const copiedFromSearch =
+      'O Ponto de <span class="fc-cloze revealed" style="background: rgba(251,191,36,0.22); border-bottom: 1.5px solid #f59e0b"><b>Fulgor</b></span> é a <span class="fc-cloze revealed"><u>menor temperatura</u></span> na qual um material (<i>líquido</i> ou <i>sólido</i>) libera <span class="fc-cloze revealed"><b>poucos vapores combustíveis</b></span>.';
+
+    const stripped = stripClozeHighlightFromHtml(copiedFromSearch);
+    assert.equal(
+      stripped,
+      'O Ponto de <b>Fulgor</b> é a <u>menor temperatura</u> na qual um material (<i>líquido</i> ou <i>sólido</i>) libera <b>poucos vapores combustíveis</b>.',
+    );
+
+    // sanitizeFlashcardHtml e renderFlashcardHtml também eliminam resíduos de .fc-cloze colados em observações/campos
+    assert.equal(sanitizeFlashcardHtml(copiedFromSearch), stripped);
+    assert.equal(renderFlashcardHtml(copiedFromSearch), stripped);
+    assert.equal(renderInteractiveFlashcardHtml(copiedFromSearch), stripped);
+
+    // Preserva <span> internos legítimos dentro de um .fc-cloze e lida com classe em tag semântica
+    assert.equal(
+      stripClozeHighlightFromHtml('<span class="fc-cloze revealed"><span>interno</span> e <b class="fc-cloze revealed">forte</b></span>'),
+      '<span>interno</span> e <b>forte</b>',
+    );
+
+    // Clozes reais ({{c1::...}}) continuam sendo destacados normalmente na revisão e em Procurar em cards,
+    // enquanto um .fc-cloze residual colado no mesmo card é limpo
+    const mixedCard = 'Nota: {{c1::<b>Fulgor</b>}} (antes <span class="fc-cloze revealed"><i>antigo</i></span>).';
+    const renderedAll = renderAllClozesHtml(mixedCard);
+    assert.equal(renderedAll, 'Nota: <span class="fc-cloze revealed"><b>Fulgor</b></span> (antes <i>antigo</i>).');
+    const renderedReview = renderClozeHtml(mixedCard, 1, true);
+    assert.equal(renderedReview, 'Nota: <span class="fc-cloze revealed"><b>Fulgor</b></span> (antes <i>antigo</i>).');
   });
 });
 

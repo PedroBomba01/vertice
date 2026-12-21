@@ -54,7 +54,7 @@ function PdfTabBar() {
       closeTimersRef.current.delete(id);
       setClosingIds((cur) => cur.filter((x) => x !== id));
       closePdfTab(id);
-    }, 200);
+    }, 240);
     closeTimersRef.current.set(id, t);
   }, [closePdfTab]);
 

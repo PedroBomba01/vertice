@@ -98,6 +98,7 @@ import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
 import { FlashcardImageResizer } from '../components/FlashcardImageResizer';
 import { ImageOcclusionView } from '../components/ImageOcclusion';
+import { handleFlashcardRichCopy } from '../lib/flashcardCopy';
 import {
   detectStudyContextFromWebSignals,
   resolveFlashcardStudyContext,
@@ -1901,6 +1902,7 @@ const BrowseRow = memo(function BrowseRow({
       tabIndex={0}
       aria-expanded={expanded}
       onClick={onToggleExpand}
+      onCopy={handleFlashcardRichCopy}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
@@ -3401,6 +3403,7 @@ function ReviewSession({
               key={`${currentCard.id}-${transitionSeq}`}
               className={`fc-card-stage${isPaper ? ' paper' : ''}${revealed ? ' revealed' : ''}${hasPocketAnswer ? ' has-pocket' : ''}${transitionCls}`}
               style={paperCardVars}
+              onCopy={handleFlashcardRichCopy}
             >
               <div className="fc-card-kicker">
                 <div className="fc-card-kicker-left">

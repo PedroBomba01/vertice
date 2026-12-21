@@ -465,7 +465,7 @@ function attachContextMenu(contents) {
       if (snipFlashcardSpec) pushItem(snipFlashcardSpec.spec, snipFlashcardSpec.click);
       pushSep();
       pushItem(
-        { label: `Pesquisar “${selected.slice(0, 24)}${selected.length > 24 ? '…' : ''}” no Google`, icon: 'search' },
+        { label: 'Pesquisar no Google', icon: 'search' },
         () => host && !host.isDestroyed() && host.send('web:open', { url: 'https://www.google.com/search?q=' + encodeURIComponent(selected), background: false }),
       );
     } else if (imageFlashcardSpec) {

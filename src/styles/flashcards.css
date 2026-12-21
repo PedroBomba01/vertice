@@ -4179,5 +4179,197 @@
   gap: 6px;
 }
 
+/* ==========================================================================
+   Outros cards da mesma tag dentro de Criar / Editar flashcard
+   ========================================================================== */
+
+.fc-tag-peek {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  overflow: hidden;
+  transition: border-color 0.16s var(--ease);
+}
+
+.fc-tag-peek:hover {
+  border-color: var(--line-2);
+}
+
+.fc-tag-peek.open {
+  border-color: color-mix(in srgb, var(--fire) 28%, var(--line-2));
+}
+
+.fc-tag-peek-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.fc-tag-peek-toggle:hover {
+  background: var(--raise-2);
+  color: var(--white);
+}
+
+.fc-tag-peek.open .fc-tag-peek-toggle {
+  color: var(--white);
+  border-bottom: 1px solid var(--line);
+}
+
+.fc-tag-peek-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fc-tag-peek-chev {
+  color: var(--text-3);
+  flex: none;
+  transition: transform 0.18s var(--ease), color 0.14s var(--ease);
+}
+
+.fc-tag-peek-chev.open {
+  transform: rotate(90deg);
+  color: var(--fire-hi);
+}
+
+.fc-tag-peek-ico {
+  color: var(--amber);
+  flex: none;
+}
+
+.fc-tag-peek-lbl {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-tag-peek-count {
+  flex: none;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 560;
+  background: var(--raise-2);
+  color: var(--text);
+}
+
+.fc-tag-peek-count.empty {
+  color: var(--text-3);
+}
+
+.fc-tag-peek.open .fc-tag-peek-count:not(.empty) {
+  background: var(--fire-soft);
+  color: var(--fire-hi);
+}
+
+.fc-tag-peek-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 10px 12px;
+  background: var(--bg);
+}
+
+.fc-tag-peek-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  min-width: 0;
+}
+
+.fc-tag-peek-path span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fc-tag-peek-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fc-tag-peek-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--text-2);
+  font-size: 11.5px;
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+
+.fc-tag-peek-chip:hover {
+  border-color: var(--line-2);
+  color: var(--white);
+}
+
+.fc-tag-peek-chip.on {
+  border-color: color-mix(in srgb, var(--fire) 45%, transparent);
+  background: var(--fire-soft);
+  color: var(--fire-hi);
+}
+
+.fc-tag-peek-chip-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.fc-tag-peek-chip-num {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.fc-tag-peek-empty {
+  margin: 0;
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.fc-tag-peek-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fc-tag-peek-card {
+  padding: 10px 11px 9px;
+}
+
+:root[data-theme='light'] .fc-tag-peek {
+  background: #f8fafc;
+}
+
+:root[data-theme='light'] .fc-tag-peek-panel {
+  background: #ffffff;
+}
+
 
 

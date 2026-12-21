@@ -507,23 +507,20 @@
 :root.side-collapsed .web .pdf-shell.with-tabs::before {
   height: 40px;
 }
-.web-tab { -webkit-app-region: no-drag; display: flex; align-items: center; gap: 8px; height: 31px; min-width: 0; flex: 0 1 210px; padding: 0 6px 0 12px; border-radius: 8px 8px 0 0; color: var(--text-2); font-size: 12.5px; cursor: default; position: relative; overflow: hidden; transition: flex-basis 0.2s var(--ease), max-width 0.2s var(--ease), padding 0.2s var(--ease), opacity 0.18s var(--ease), transform 0.2s var(--ease), background-color 0.2s var(--ease), color 0.2s var(--ease), box-shadow 0.2s var(--ease); }
-.web-tab:not(.pdf-lib-tab) { animation: tabEnter 0.22s var(--ease) both; }
-.web-tab.closing { flex: 0 0 0px !important; max-width: 0 !important; min-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; opacity: 0 !important; transform: translateY(4px) scale(0.94); pointer-events: none; }
+.web-tab { -webkit-app-region: no-drag; display: flex; align-items: center; gap: 8px; height: 31px; min-width: 0; max-width: 210px; flex: 0 1 210px; margin-right: 0; padding: 0 6px 0 12px; border-radius: 8px 8px 0 0; color: var(--text-2); font-size: 12.5px; cursor: default; position: relative; overflow: hidden; opacity: 1; transform: translateX(0) scale(1); transition: flex-basis 0.22s cubic-bezier(0.22, 1, 0.36, 1), max-width 0.22s cubic-bezier(0.22, 1, 0.36, 1), min-width 0.22s cubic-bezier(0.22, 1, 0.36, 1), padding 0.22s cubic-bezier(0.22, 1, 0.36, 1), margin-right 0.22s cubic-bezier(0.22, 1, 0.36, 1), gap 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease-out, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s var(--ease), color 0.2s var(--ease), box-shadow 0.2s var(--ease); }
+.web-tab:not(.pdf-lib-tab):not(.closing) { animation: tabEnter 0.22s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.web-tab.closing { animation: none; flex-basis: 0px; max-width: 0px; min-width: 0px; padding-left: 0; padding-right: 0; margin-right: -2px; gap: 0; opacity: 0; transform: translateX(-6px) scale(0.96); pointer-events: none; }
 @keyframes tabEnter {
   from {
     opacity: 0;
     flex-basis: 0px;
     max-width: 0px;
+    min-width: 0px;
     padding-left: 0;
     padding-right: 0;
-    transform: translateY(5px) scale(0.94);
-  }
-  to {
-    opacity: 1;
-    flex-basis: 210px;
-    max-width: 210px;
-    transform: translateY(0) scale(1);
+    margin-right: -2px;
+    gap: 0;
+    transform: translateX(-6px) scale(0.96);
   }
 }
 .web-tab:hover { background: var(--raise); color: var(--text); }

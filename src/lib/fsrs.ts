@@ -1879,8 +1879,106 @@ function cacheSet(map: Map<string, string>, key: string, value: string) {
   map.set(key, value);
 }
 
-function sanitizeFlashcardHtmlInternal(raw: string, keepImgIdx: boolean): string {
-  const protectedRaw = protectMathAngleBrackets(unwrapInlineWrappersAroundLists(raw));
+function stripClozeHighlightFallback(html: string): string {
+  let out = '';
+  let i = 0;
+  const spanStack: boolean[] = [];
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) {
+      out += html.slice(i);
+      break;
+    }
+    if (lt > i) out += html.slice(i, lt);
+
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) {
+      out += html.slice(lt);
+      break;
+    }
+
+    const tagStr = html.slice(lt, gt + 1);
+    if (/^<\/span\s*>$/i.test(tagStr)) {
+      const wasCloze = spanStack.pop();
+      if (!wasCloze) out += tagStr;
+      i = gt + 1;
+      continue;
+    }
+
+    const openSpanMatch = /^<span(\s[^>]*)?>$/i.exec(tagStr);
+    if (openSpanMatch) {
+      const attrs = openSpanMatch[1] || '';
+      const clsMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+      const cls = clsMatch ? (clsMatch[1] ?? clsMatch[2] ?? clsMatch[3] ?? '') : '';
+      const isCloze = /\bfc-cloze\b/i.test(cls);
+      spanStack.push(isCloze);
+      if (!isCloze) out += tagStr;
+      i = gt + 1;
+      continue;
+    }
+
+    if (/\bfc-cloze\b/i.test(tagStr)) {
+      const cleanedTag = tagStr.replace(
+        /\s*\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+        (_m, d1: string | undefined, d2: string | undefined) => {
+          const tokens = (d1 ?? d2 ?? '')
+            .split(/\s+/)
+            .filter((t) => t && !/^(fc-cloze|revealed|blank)$/i.test(t));
+          return tokens.length ? ` class="${tokens.join(' ')}"` : '';
+        },
+      );
+      out += cleanedTag;
+      i = gt + 1;
+      continue;
+    }
+
+    out += tagStr;
+    i = gt + 1;
+  }
+
+  return out;
+}
+
+/**
+ * Remove marcações visuais transitórias de Cloze (`.fc-cloze`) de um trecho HTML,
+ * preservando integralmente o conteúdo e toda a formatação semântica (negrito, itálico,
+ * sublinhado, listas, tabelas etc.).
+ */
+export function stripClozeHighlightFromHtml(html: string): string {
+  if (!html || !/\bfc-cloze\b/i.test(html)) return html;
+
+  if (typeof document !== 'undefined') {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    let el = tpl.content.querySelector('.fc-cloze');
+    while (el) {
+      const parent = el.parentNode;
+      if (!parent) break;
+      if (el.tagName === 'SPAN') {
+        while (el.firstChild) {
+          parent.insertBefore(el.firstChild, el);
+        }
+        parent.removeChild(el);
+      } else {
+        el.classList.remove('fc-cloze', 'revealed', 'blank');
+        if (el.classList.length === 0) el.removeAttribute('class');
+      }
+      el = tpl.content.querySelector('.fc-cloze');
+    }
+    return tpl.innerHTML;
+  }
+
+  return stripClozeHighlightFallback(html);
+}
+
+function sanitizeFlashcardHtmlInternal(
+  raw: string,
+  keepImgIdx: boolean,
+  keepClozeSpan = false,
+): string {
+  const withoutStaleCloze = keepClozeSpan ? raw : stripClozeHighlightFromHtml(raw);
+  const protectedRaw = protectMathAngleBrackets(unwrapInlineWrappersAroundLists(withoutStaleCloze));
   let out: string;
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
     const purified = DOMPurify.sanitize(protectedRaw, {
@@ -1926,7 +2024,7 @@ export function sanitizeFlashcardHtml(raw: string): string {
   if (!raw) return '';
   const hit = sanitizeCache.get(raw);
   if (hit !== undefined) return hit;
-  const out = sanitizeFlashcardHtmlInternal(raw, false);
+  const out = sanitizeFlashcardHtmlInternal(raw, false, false);
   cacheSet(sanitizeCache, raw, out);
   return out;
 }
@@ -1959,11 +2057,12 @@ export function renderInteractiveFlashcardHtml(
   const hit = interactiveCache.get(key);
   if (hit !== undefined) return hit;
 
-  const tagged = tagRawFlashcardImageIndices(raw);
+  const cleanedRaw = stripClozeHighlightFromHtml(raw);
+  const tagged = tagRawFlashcardImageIndices(cleanedRaw);
   const expanded = cloze
     ? expandClozesWithMathAwareness(tagged, 'single', cloze.activeIndex, cloze.reveal)
     : tagged;
-  const safe = sanitizeFlashcardHtmlInternal(expanded, true);
+  const safe = sanitizeFlashcardHtmlInternal(expanded, true, Boolean(cloze));
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(interactiveCache, key, out);
   return out;
@@ -1996,8 +2095,9 @@ export function renderClozeHtml(html: string, activeIndex: number, reveal: boole
   const hit = clozeCache.get(key);
   if (hit !== undefined) return hit;
 
-  const expanded = expandClozesWithMathAwareness(html, 'single', activeIndex, reveal);
-  const safe = sanitizeFlashcardHtml(expanded);
+  const cleanedRaw = stripClozeHighlightFromHtml(html);
+  const expanded = expandClozesWithMathAwareness(cleanedRaw, 'single', activeIndex, reveal);
+  const safe = sanitizeFlashcardHtmlInternal(expanded, false, true);
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(clozeCache, key, out);
   return out;
@@ -2009,8 +2109,9 @@ export function renderAllClozesHtml(html: string): string {
   const hit = clozeCache.get(key);
   if (hit !== undefined) return hit;
 
-  const expanded = expandClozesWithMathAwareness(html, 'all', 0, true);
-  const safe = sanitizeFlashcardHtml(expanded);
+  const cleanedRaw = stripClozeHighlightFromHtml(html);
+  const expanded = expandClozesWithMathAwareness(cleanedRaw, 'all', 0, true);
+  const safe = sanitizeFlashcardHtmlInternal(expanded, false, true);
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(clozeCache, key, out);
   return out;

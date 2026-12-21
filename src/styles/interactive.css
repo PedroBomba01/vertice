@@ -363,12 +363,23 @@
 
 /* ---------- navegador: abas fixadas e reabrir fechada ---------- */
 .web-tab.pinned {
-  flex: none;
+  flex: 0 1 48px;
   min-width: 44px;
   max-width: 52px;
   padding: 0 10px;
   justify-content: center;
   gap: 4px;
+}
+.web-tab.pinned.closing {
+  flex-basis: 0px;
+  min-width: 0px;
+  max-width: 0px;
+  padding-left: 0;
+  padding-right: 0;
+  margin-right: -2px;
+  gap: 0;
+  opacity: 0;
+  transform: translateX(-6px) scale(0.96);
 }
 .web-tab .pin-mark {
   color: var(--fire);

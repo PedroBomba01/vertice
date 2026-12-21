@@ -140,7 +140,7 @@ export const useWeb = create<WebState>((set, get) => ({
     });
     setTimeout(() => {
       set((s) => ({ tabs: s.tabs.filter((t) => t.id !== id) }));
-    }, 200);
+    }, 240);
   },
   closeOthers(id) {
     const { tabs, closedHistory } = get();
@@ -151,10 +151,13 @@ export const useWeb = create<WebState>((set, get) => ({
       .map((t) => ({ url: t.current, title: t.title, favicon: t.favicon }));
     const closeIds = new Set(toClose.map((t) => t.id));
     set({
-      tabs: tabs.filter((t) => !closeIds.has(t.id)),
+      tabs: tabs.map((t) => (closeIds.has(t.id) ? { ...t, closing: true } : t)),
       active: id,
       closedHistory: [...closedHistory, ...added].slice(-MAX_CLOSED),
     });
+    setTimeout(() => {
+      set((s) => ({ tabs: s.tabs.filter((t) => !closeIds.has(t.id)) }));
+    }, 240);
   },
   reopenClosed() {
     const { closedHistory } = get();

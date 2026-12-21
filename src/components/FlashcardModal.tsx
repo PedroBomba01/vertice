@@ -44,7 +44,7 @@ import {
   resolveSummaryStudyContext,
   syncTagTextWithStudyTarget,
 } from '../lib/studyDetect';
-import { useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
+import { openFlashcardModal, useFlashcardDraft, type ActiveFlashcardDraft, type FlashcardDraft } from '../lib/flashcardDraft';
 import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { clearFcDrawerLayout, setFcDrawerLayout, useFcDrawerLayout } from '../lib/fcDrawerLayout';
 import { useDelayedUnmount } from '../lib/motion';
@@ -72,8 +72,10 @@ import {
   repairListDomAfterCommand,
 } from '../lib/richList';
 import { buildClozeWrapPlan, finalizeClozeMarkers } from '../lib/richCloze';
+import { handleFlashcardRichCopy } from '../lib/flashcardCopy';
 import { FlashcardImageResizer } from './FlashcardImageResizer';
 import { ImageOcclusionEditor, ImageOcclusionView } from './ImageOcclusion';
+import { TagCardsPeek } from './TagCardsPeek';
 import { ask } from '../lib/confirm';
 import {
   buildAnkiSemanticCss,
@@ -908,7 +910,7 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
             e.preventDefault();
             const html = e.clipboardData.getData('text/html');
             const text = e.clipboardData.getData('text/plain');
-            if (html && /<(b|strong|i|em|u|ul|ol|li|sup|sub|blockquote|table)\b/i.test(html)) {
+            if (html && /<(b|strong|i|em|u|code|ul|ol|li|sup|sub|blockquote|table|img)\b/i.test(html)) {
               document.execCommand('insertHTML', false, sanitizeFlashcardHtml(html));
             } else {
               document.execCommand('insertText', false, text);
@@ -1430,7 +1432,31 @@ export function FlashcardEditorModal({
     setTagsText((cur) => syncTagTextWithStudyTarget(cur, prevAuto, nextAuto, !editing));
   };
 
-  const parsedTags = () => parseTagInput(tagsText);
+  const currentTags = useMemo(() => parseTagInput(tagsText), [tagsText]);
+  const parsedTags = () => currentTags;
+
+  const handleEditPeerCard = async (card: Flashcard) => {
+    const isDirty = editing
+      ? front !== (editing.front || '') ||
+        back !== (editing.back || '') ||
+        extra !== (editing.extra || '') ||
+        subjectId !== (editing.subjectId || '') ||
+        topicId !== (editing.topicId || '') ||
+        tagsText.trim() !== (editing.tags || []).join(', ').trim()
+      : hasFlashcardContent(front) ||
+        hasFlashcardContent(back) ||
+        hasFlashcardContent(extra) ||
+        Boolean(occlusion?.image);
+    if (isDirty) {
+      const ok = await ask('Abrir outro card para edição?', {
+        text: 'As alterações não salvas do card atual serão descartadas.',
+        action: 'Abrir card',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    openFlashcardModal({ editCard: card });
+  };
 
   const tagCatalog = useMemo(() => {
     const counts = new Map<string, number>();
@@ -2445,6 +2471,12 @@ export function FlashcardEditorModal({
                 </div>
               </div>
             )}
+            <TagCardsPeek
+              tags={currentTags}
+              allCards={allFlashcards || []}
+              editingCard={editing}
+              onEditCard={handleEditPeerCard}
+            />
           </div>
         </div>
 
@@ -3109,6 +3141,7 @@ export function AnkiTransferModal({
                       ) : (
                         <div
                           className="fc-rich fc-import-preview-front"
+                          onCopy={handleFlashcardRichCopy}
                           dangerouslySetInnerHTML={{
                             __html:
                               c.kind === 'cloze'
