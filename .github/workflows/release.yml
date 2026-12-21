@@ -63,6 +63,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES="Melhorias e correções."
-          [ -f release-notes.md ] && NOTES=$(cat release-notes.md)
-          gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "$NOTES"
+          if [ -f release-notes.md ]; then
+            node -e "const fs=require('fs'); const s=fs.readFileSync('release-notes.md','utf8'); fs.writeFileSync('.release-notes-upload.md', s.length > 120000 ? s.slice(0, 120000) + '\n…' : s, 'utf8');"
+            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --target "$GITHUB_SHA" --title "Vértice $VER" --notes-file .release-notes-upload.md
+          else
+            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "Melhorias e correções."
+          fi
