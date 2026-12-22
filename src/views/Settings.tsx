@@ -107,15 +107,24 @@ export default function SettingsView() {
     : 'ao formatar texto';
 
   const exportBackup = async () => {
-    const currentData = useStore.getState().data;
-    const pdfs = collectPdfEntriesForBackup(currentData);
-    const payload = { ...currentData, flashcardLogs: [] };
-    const res = await bridge.exportBackup(JSON.stringify(payload, null, 2), pdfs);
-    if (!res.ok) return;
-    if (res.skipped && res.skipped.length > 0) {
-      notify(`Backup exportado, mas ${res.skipped.length} item(ns) ficaram de fora.`);
-    } else {
-      notify('Backup completo exportado.');
+    try {
+      const currentData = useStore.getState().data;
+      const pdfs = collectPdfEntriesForBackup(currentData);
+      const payload = { ...currentData, flashcardLogs: [] };
+      const res = await bridge.exportBackup(JSON.stringify(payload, null, 2), pdfs);
+      if (!res.ok) {
+        if (!res.canceled) {
+          notify(`Não foi possível exportar o backup: ${res.error || 'erro desconhecido.'}`);
+        }
+        return;
+      }
+      if (res.skipped && res.skipped.length > 0) {
+        notify(`Backup exportado, mas ${res.skipped.length} item(ns) ficaram de fora.`);
+      } else {
+        notify('Backup completo exportado.');
+      }
+    } catch (err: any) {
+      notify(`Não foi possível exportar o backup: ${String(err?.message || err || 'erro desconhecido.')}`);
     }
   };
   const importBackup = async () => {

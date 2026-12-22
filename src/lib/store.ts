@@ -109,6 +109,7 @@ export type DataRecoveryState =
       backupFile: string;
       backupTimestamp: number;
       error: string;
+      reason?: 'missing' | 'read-error';
     }
   | {
       status: 'error';
@@ -620,6 +621,7 @@ export const useStore = create<State>((set, get) => {
             backupFile: res.backupFile,
             backupTimestamp: res.backupTimestamp,
             error: res.error,
+            reason: res.reason,
           },
           subjectId: nextData.subjects[0]?.id ?? null,
           timer,
@@ -952,6 +954,7 @@ export const useStore = create<State>((set, get) => {
             backupFile: res.backupFile,
             backupTimestamp: res.backupTimestamp,
             error: res.error,
+            reason: res.reason,
           },
           subjectId: nextData.subjects[0]?.id ?? null,
           timer: restored.timer,

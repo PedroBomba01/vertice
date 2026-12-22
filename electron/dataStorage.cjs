@@ -120,6 +120,27 @@ function listDailyBackups(userDataDir) {
   }
 }
 
+function listRecoverableBackups(userDataDir) {
+  const daily = listDailyBackups(userDataDir);
+  const backupsDir = path.join(userDataDir, 'backups');
+  if (!fs.existsSync(backupsDir)) return daily;
+  const seen = new Set(daily.map((b) => b.name));
+  const extras = [];
+  try {
+    for (const name of fs.readdirSync(backupsDir)) {
+      if (seen.has(name) || !/\.json$/i.test(name)) continue;
+      const fullPath = path.join(backupsDir, name);
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile()) continue;
+        extras.push({ name, date: localDateKey(st.mtimeMs), fullPath, mtimeMs: st.mtimeMs });
+      } catch {}
+    }
+    extras.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch {}
+  return [...daily, ...extras];
+}
+
 async function loadDataFile(userDataDir, opts = {}) {
   const retries = typeof opts.retries === 'number' ? Math.max(0, opts.retries) : 3;
   const retryDelayMs = typeof opts.retryDelayMs === 'number' ? Math.max(0, opts.retryDelayMs) : 120;
@@ -129,6 +150,7 @@ async function loadDataFile(userDataDir, opts = {}) {
 
   const srcFile = path.join(userDataDir, 'vertice-data.json');
   let lastError = 'Não foi possível ler o arquivo de dados.';
+  let missingSource = false;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0 && retryDelayMs > 0) {
@@ -143,14 +165,16 @@ async function loadDataFile(userDataDir, opts = {}) {
       return { status: 'ok', data: parsed, attempts: attempt + 1 };
     } catch (err) {
       if (err && err.code === 'ENOENT') {
-        return { status: 'missing', attempts: attempt + 1 };
+        missingSource = true;
+        lastError = 'O arquivo principal (vertice-data.json) não foi encontrado.';
+        break;
       }
       lastError = String((err && err.message) || err || 'Erro ao ler vertice-data.json');
     }
   }
 
   // Não modifica nem apaga o arquivo original; tenta abrir a cópia automática boa mais recente
-  const backups = listDailyBackups(userDataDir);
+  const backups = listRecoverableBackups(userDataDir);
   for (const cand of backups) {
     try {
       const raw = fs.readFileSync(cand.fullPath, 'utf8');
@@ -167,11 +191,16 @@ async function loadDataFile(userDataDir, opts = {}) {
         backupFile: cand.name,
         backupTimestamp: mtimeMs,
         error: lastError,
-        attempts: retries + 1,
+        reason: missingSource ? 'missing' : 'read-error',
+        attempts: missingSource ? 1 : retries + 1,
       };
     } catch {
       // ignora cópia corrompida e tenta a anterior
     }
+  }
+
+  if (missingSource) {
+    return { status: 'missing', attempts: 1 };
   }
 
   return {

@@ -26,6 +26,7 @@ export type DataLoadResult =
       backupFile: string;
       backupTimestamp: number;
       error: string;
+      reason?: 'missing' | 'read-error';
       attempts?: number;
     }
   | {
@@ -41,6 +42,8 @@ export interface PowerPausePayload {
 
 export interface ExportBackupResult {
   ok: boolean;
+  canceled?: boolean;
+  error?: string;
   skipped?: string[];
 }
 
@@ -625,25 +628,29 @@ const web: Bridge = {
   onDownload() { return () => {}; },
   async openDataFolder() { return 'localStorage'; },
   async exportBackup(json, pdfs) {
-    const stamp = new Date().toISOString().slice(0, 10);
-    const allAssets = webLoadAllSummaryAssets();
-    const prefs = snapshotLocalPrefs();
-    const pdfNotesRes = webLoadAllPdfNotes(pdfs);
-    const flashcardLogsRaw = webReadFlashcardLogsRaw();
-    const hasExtra =
-      Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
-      Object.keys(prefs).length > 0 ||
-      pdfNotesRes.entries.length > 0 ||
-      Boolean(flashcardLogsRaw.trim());
-    if (hasExtra) {
-      const built = await buildBackupZip(json, allAssets, prefs, pdfNotesRes.entries, {
-        flashcardLogsRaw,
-      });
-      downloadBlob(new Blob([built.bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `vertice-backup-${stamp}.zip`);
-      return { ok: true, skipped: [...pdfNotesRes.skipped, ...built.skipped] };
-    } else {
-      downloadBlob(new Blob([json], { type: 'application/json' }), `vertice-backup-${stamp}.json`);
-      return { ok: true, skipped: pdfNotesRes.skipped };
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      const allAssets = webLoadAllSummaryAssets();
+      const prefs = snapshotLocalPrefs();
+      const pdfNotesRes = webLoadAllPdfNotes(pdfs);
+      const flashcardLogsRaw = webReadFlashcardLogsRaw();
+      const hasExtra =
+        Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
+        Object.keys(prefs).length > 0 ||
+        pdfNotesRes.entries.length > 0 ||
+        Boolean(flashcardLogsRaw.trim());
+      if (hasExtra) {
+        const built = await buildBackupZip(json, allAssets, prefs, pdfNotesRes.entries, {
+          flashcardLogsRaw,
+        });
+        downloadBlob(new Blob([built.bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `vertice-backup-${stamp}.zip`);
+        return { ok: true, skipped: [...pdfNotesRes.skipped, ...built.skipped] };
+      } else {
+        downloadBlob(new Blob([json], { type: 'application/json' }), `vertice-backup-${stamp}.json`);
+        return { ok: true, skipped: pdfNotesRes.skipped };
+      }
+    } catch (err: any) {
+      return { ok: false, error: String(err?.message || err || 'Erro desconhecido ao exportar backup.') };
     }
   },
   async importBackup() {
@@ -1040,43 +1047,60 @@ export const bridge: Bridge = w.vertice
         typeof w.vertice.getSystemIdleTime === 'function' ? w.vertice.getSystemIdleTime() : Promise.resolve(0),
       async pdfFromDrop(f: File) { const p = w.vertice.pathForFile(f); return p && p.toLowerCase().endsWith('.pdf') ? p : null; },
       async exportBackup(json: string, pdfs?: { path: string; name: string }[]): Promise<ExportBackupResult> {
-        const rawAssets = await w.vertice.summaryLoadAllAssets?.();
-        const allAssets: Record<string, Record<string, string>> =
-          rawAssets && typeof rawAssets === 'object' && 'assets' in rawAssets
-            ? (rawAssets.assets || {})
-            : (rawAssets || {});
-        const assetSkipped: string[] =
-          rawAssets && typeof rawAssets === 'object' && Array.isArray(rawAssets.skipped)
-            ? rawAssets.skipped
+        try {
+          const rawAssets = await w.vertice.summaryLoadAllAssets?.();
+          const allAssets: Record<string, Record<string, string>> =
+            rawAssets && typeof rawAssets === 'object' && 'assets' in rawAssets
+              ? (rawAssets.assets || {})
+              : (rawAssets || {});
+          const assetSkipped: string[] =
+            rawAssets && typeof rawAssets === 'object' && Array.isArray(rawAssets.skipped)
+              ? rawAssets.skipped
+              : [];
+          const rawNotes = pdfs?.length ? await w.vertice.pdfNotesLoadAll?.(pdfs) : null;
+          const pdfNotes: BackupPdfNotesEntry[] = Array.isArray(rawNotes?.entries) ? rawNotes.entries : [];
+          const notesSkipped: string[] = Array.isArray(rawNotes?.skipped) ? rawNotes.skipped : [];
+          const loadedLogs: FlashcardReviewLog[] = typeof w.vertice.fcLogsLoad === 'function'
+            ? (await w.vertice.fcLogsLoad()) || []
             : [];
-        const rawNotes = pdfs?.length ? await w.vertice.pdfNotesLoadAll?.(pdfs) : null;
-        const pdfNotes: BackupPdfNotesEntry[] = Array.isArray(rawNotes?.entries) ? rawNotes.entries : [];
-        const notesSkipped: string[] = Array.isArray(rawNotes?.skipped) ? rawNotes.skipped : [];
-        const loadedLogs: FlashcardReviewLog[] = typeof w.vertice.fcLogsLoad === 'function'
-          ? (await w.vertice.fcLogsLoad()) || []
-          : [];
-        const flashcardLogsRaw = serializeWebFlashcardLogsJsonl(loadedLogs);
-        const rawFcImgs = typeof w.vertice.fcImagesLoadAll === 'function' ? await w.vertice.fcImagesLoadAll() : null;
-        const flashcardImages: Record<string, string> =
-          rawFcImgs?.images && typeof rawFcImgs.images === 'object' ? rawFcImgs.images : {};
-        const fcImgSkipped: string[] = Array.isArray(rawFcImgs?.skipped) ? rawFcImgs.skipped : [];
-        const prefs = snapshotLocalPrefs();
-        const hasExtra =
-          Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
-          Object.keys(prefs).length > 0 ||
-          pdfNotes.length > 0 ||
-          Boolean(flashcardLogsRaw.trim()) ||
-          Object.keys(flashcardImages).length > 0;
-        if (hasExtra) {
-          const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
-            flashcardLogsRaw,
-            flashcardImages,
-          });
-          const ok = await w.vertice.exportBackup({ ext: 'zip', bytes: built.bytes });
-          return { ok: Boolean(ok), skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped, ...built.skipped] };
+          const flashcardLogsRaw = serializeWebFlashcardLogsJsonl(loadedLogs);
+          const rawFcImgs = typeof w.vertice.fcImagesLoadAll === 'function' ? await w.vertice.fcImagesLoadAll() : null;
+          const flashcardImages: Record<string, string> =
+            rawFcImgs?.images && typeof rawFcImgs.images === 'object' ? rawFcImgs.images : {};
+          const fcImgSkipped: string[] = Array.isArray(rawFcImgs?.skipped) ? rawFcImgs.skipped : [];
+          const prefs = snapshotLocalPrefs();
+          const hasExtra =
+            Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
+            Object.keys(prefs).length > 0 ||
+            pdfNotes.length > 0 ||
+            Boolean(flashcardLogsRaw.trim()) ||
+            Object.keys(flashcardImages).length > 0;
+          const normalizeWriteRes = (res: any, skipped: string[]): ExportBackupResult => {
+            if (res && typeof res === 'object') {
+              return {
+                ok: Boolean(res.ok),
+                ...(res.canceled ? { canceled: true } : {}),
+                ...(res.error ? { error: String(res.error) } : {}),
+                skipped,
+              };
+            }
+            return res
+              ? { ok: true, skipped }
+              : { ok: false, canceled: true, skipped };
+          };
+          if (hasExtra) {
+            const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
+              flashcardLogsRaw,
+              flashcardImages,
+            });
+            const res = await w.vertice.exportBackup({ ext: 'zip', bytes: built.bytes });
+            return normalizeWriteRes(res, [...assetSkipped, ...notesSkipped, ...fcImgSkipped, ...built.skipped]);
+          }
+          const res = await w.vertice.exportBackup({ ext: 'json', text: json });
+          return normalizeWriteRes(res, [...assetSkipped, ...notesSkipped, ...fcImgSkipped]);
+        } catch (err: any) {
+          return { ok: false, error: String(err?.message || err || 'Erro desconhecido ao exportar backup.') };
         }
-        const ok = await w.vertice.exportBackup({ ext: 'json', text: json });
-        return { ok: Boolean(ok), skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped] };
       },
       async importBackup(): Promise<PreparedBackup | null> {
         const res = await w.vertice.importBackup();
@@ -1126,36 +1150,40 @@ export const bridge: Bridge = w.vertice
         if (typeof w.vertice.backupWriteAuto !== 'function') {
           return { ok: false, error: 'Recurso indisponível nesta versão.' };
         }
-        const rawAssets = await w.vertice.summaryLoadAllAssets?.();
-        const allAssets: Record<string, Record<string, string>> =
-          rawAssets && typeof rawAssets === 'object' && 'assets' in rawAssets
-            ? (rawAssets.assets || {})
-            : (rawAssets || {});
-        const assetSkipped: string[] =
-          rawAssets && typeof rawAssets === 'object' && Array.isArray(rawAssets.skipped)
-            ? rawAssets.skipped
+        try {
+          const rawAssets = await w.vertice.summaryLoadAllAssets?.();
+          const allAssets: Record<string, Record<string, string>> =
+            rawAssets && typeof rawAssets === 'object' && 'assets' in rawAssets
+              ? (rawAssets.assets || {})
+              : (rawAssets || {});
+          const assetSkipped: string[] =
+            rawAssets && typeof rawAssets === 'object' && Array.isArray(rawAssets.skipped)
+              ? rawAssets.skipped
+              : [];
+          const rawNotes = pdfs?.length ? await w.vertice.pdfNotesLoadAll?.(pdfs) : null;
+          const pdfNotes: BackupPdfNotesEntry[] = Array.isArray(rawNotes?.entries) ? rawNotes.entries : [];
+          const notesSkipped: string[] = Array.isArray(rawNotes?.skipped) ? rawNotes.skipped : [];
+          const loadedLogs: FlashcardReviewLog[] = typeof w.vertice.fcLogsLoad === 'function'
+            ? (await w.vertice.fcLogsLoad()) || []
             : [];
-        const rawNotes = pdfs?.length ? await w.vertice.pdfNotesLoadAll?.(pdfs) : null;
-        const pdfNotes: BackupPdfNotesEntry[] = Array.isArray(rawNotes?.entries) ? rawNotes.entries : [];
-        const notesSkipped: string[] = Array.isArray(rawNotes?.skipped) ? rawNotes.skipped : [];
-        const loadedLogs: FlashcardReviewLog[] = typeof w.vertice.fcLogsLoad === 'function'
-          ? (await w.vertice.fcLogsLoad()) || []
-          : [];
-        const flashcardLogsRaw = serializeWebFlashcardLogsJsonl(loadedLogs);
-        const rawFcImgs = typeof w.vertice.fcImagesLoadAll === 'function' ? await w.vertice.fcImagesLoadAll() : null;
-        const flashcardImages: Record<string, string> =
-          rawFcImgs?.images && typeof rawFcImgs.images === 'object' ? rawFcImgs.images : {};
-        const fcImgSkipped: string[] = Array.isArray(rawFcImgs?.skipped) ? rawFcImgs.skipped : [];
-        const prefs = snapshotLocalPrefs();
-        const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
-          flashcardLogsRaw,
-          flashcardImages,
-        });
-        const res = await w.vertice.backupWriteAuto({ dir, bytes: built.bytes, maxKeep });
-        return {
-          ...res,
-          skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped, ...built.skipped],
-        };
+          const flashcardLogsRaw = serializeWebFlashcardLogsJsonl(loadedLogs);
+          const rawFcImgs = typeof w.vertice.fcImagesLoadAll === 'function' ? await w.vertice.fcImagesLoadAll() : null;
+          const flashcardImages: Record<string, string> =
+            rawFcImgs?.images && typeof rawFcImgs.images === 'object' ? rawFcImgs.images : {};
+          const fcImgSkipped: string[] = Array.isArray(rawFcImgs?.skipped) ? rawFcImgs.skipped : [];
+          const prefs = snapshotLocalPrefs();
+          const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
+            flashcardLogsRaw,
+            flashcardImages,
+          });
+          const res = await w.vertice.backupWriteAuto({ dir, bytes: built.bytes, maxKeep });
+          return {
+            ...res,
+            skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped, ...built.skipped],
+          };
+        } catch (err: any) {
+          return { ok: false, error: String(err?.message || err || 'Erro desconhecido ao salvar backup semanal.') };
+        }
       },
       async summaryPickImport(kind: 'file' | 'folder') {
         const res = await w.vertice.summaryPickImport(kind);

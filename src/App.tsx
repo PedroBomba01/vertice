@@ -285,7 +285,11 @@ export default function App() {
           if (res.skipped && res.skipped.length > 0) {
             useStore.getState().notify(`Backup semanal salvo, mas ${res.skipped.length} item(ns) ficaram de fora.`);
           }
+        } else {
+          useStore.getState().notify(`Não foi possível fazer o backup semanal: ${res.error || 'erro desconhecido.'}`);
         }
+      } catch (err: any) {
+        useStore.getState().notify(`Não foi possível fazer o backup semanal: ${String(err?.message || err || 'erro desconhecido.')}`);
       } finally {
         autoBackupRunningRef.current = false;
       }
@@ -526,14 +530,19 @@ export default function App() {
           text: 'O backup escolhido vai substituir os dados atuais e o arquivo anterior será preservado.',
           action: 'Restaurar backup',
         }),
-      applyExtras: (p) => bridge.applyBackupExtras(p),
+      applyExtras: async (p) => {
+        await bridge.resolveDataRecovery?.('unlock');
+        return bridge.applyBackupExtras(p);
+      },
       replaceData: async (raw) => {
         const merged = {
           ...emptyData(),
           ...raw,
           settings: { ...defaultSettings, ...((raw as any).settings || {}) },
         };
-        await useStore.getState().restoreBackupData(merged);
+        await useStore.getState().restoreBackupData(merged, {
+          hasBackupLogs: typeof prepared.flashcardLogsRaw === 'string',
+        });
       },
       reloadStorage: () => {
         useWeb.getState().reloadFromStorage();
@@ -661,12 +670,33 @@ export default function App() {
             }}
           >
             <span>
-              Cópia de <b>{recoveredDateBr}</b> aberta (somente leitura — o arquivo original não foi alterado).
+              {dataRecovery.reason === 'missing'
+                ? <>Cópia de <b>{recoveredDateBr}</b> aberta (somente leitura — o arquivo principal não foi encontrado).</>
+                : <>Cópia de <b>{recoveredDateBr}</b> aberta (somente leitura — o arquivo original não foi alterado).</>}
             </span>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button className="btn ghost" onClick={() => void useStore.getState().retryDataLoad()}>
-                Tentar ler original
-              </button>
+              {dataRecovery.reason === 'missing' ? (
+                <button
+                  className="btn ghost"
+                  onClick={async () => {
+                    if (
+                      await ask('Começar do zero?', {
+                        text: 'As cópias em backups continuarão na pasta de dados e o app abrirá vazio.',
+                        action: 'Começar do zero',
+                        danger: true,
+                      })
+                    ) {
+                      await useStore.getState().startFreshAfterError();
+                    }
+                  }}
+                >
+                  Começar do zero
+                </button>
+              ) : (
+                <button className="btn ghost" onClick={() => void useStore.getState().retryDataLoad()}>
+                  Tentar ler original
+                </button>
+              )}
               {bridge.native && (
                 <button className="btn ghost" onClick={() => void bridge.openDataFolder()}>
                   Abrir pasta
@@ -720,9 +750,28 @@ export default function App() {
           onClose={() => setRecoveryModalDismissed(true)}
           footer={
             <>
-              <button className="btn ghost" onClick={() => void useStore.getState().retryDataLoad()}>
-                Tentar ler original
-              </button>
+              {dataRecovery.reason === 'missing' ? (
+                <button
+                  className="btn ghost"
+                  onClick={async () => {
+                    if (
+                      await ask('Começar do zero?', {
+                        text: 'As cópias em backups continuarão na pasta de dados e o app abrirá vazio.',
+                        action: 'Começar do zero',
+                        danger: true,
+                      })
+                    ) {
+                      await useStore.getState().startFreshAfterError();
+                    }
+                  }}
+                >
+                  Começar do zero
+                </button>
+              ) : (
+                <button className="btn ghost" onClick={() => void useStore.getState().retryDataLoad()}>
+                  Tentar ler original
+                </button>
+              )}
               {bridge.native && (
                 <button className="btn ghost" onClick={() => void bridge.openDataFolder()}>
                   Abrir pasta
@@ -738,7 +787,9 @@ export default function App() {
           }
         >
           <p className="muted" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>
-            Não consegui ler o arquivo principal (<code>vertice-data.json</code>) após 3 tentativas. Abri a cópia automática mais recente de <b>{recoveredDateBr}</b>. Nada será salvo por cima do arquivo original até você decidir.
+            {dataRecovery.reason === 'missing'
+              ? <>O arquivo principal (<code>vertice-data.json</code>) não foi encontrado, mas há uma cópia automática de <b>{recoveredDateBr}</b>. Nada será salvo até você decidir.</>
+              : <>Não consegui ler o arquivo principal (<code>vertice-data.json</code>) após 3 tentativas. Abri a cópia automática mais recente de <b>{recoveredDateBr}</b>. Nada será salvo por cima do arquivo original até você decidir.</>}
           </p>
         </Modal>
       )}

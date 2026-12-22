@@ -734,8 +734,10 @@ ipcMain.handle('data:resolveRecovery', async (_e, action) => {
     return res;
   }
   if (action === 'unlock') {
-    archiveCorruptedDataFile(dataDir());
-    dataWriteBlocked = false;
+    if (dataWriteBlocked) {
+      archiveCorruptedDataFile(dataDir());
+      dataWriteBlocked = false;
+    }
     return { ok: true };
   }
   return { ok: false };
@@ -775,20 +777,24 @@ ipcMain.on('data:saveSync', (e, data) => {
 ipcMain.handle('data:folder', async () => { shell.openPath(dataDir()); return dataDir(); });
 
 ipcMain.handle('backup:export', async (_e, payload) => {
-  const stamp = new Date().toISOString().slice(0, 10);
-  const isObj = payload && typeof payload === 'object';
-  const isZip = isObj && payload.ext === 'zip' && payload.bytes;
-  const r = await dialog.showSaveDialog(win, {
-    title: 'Exportar backup',
-    defaultPath: path.join(app.getPath('documents'), `vertice-backup-${stamp}.${isZip ? 'zip' : 'json'}`),
-    filters: isZip
-      ? [{ name: 'Backup do Vértice (com imagens)', extensions: ['zip'] }]
-      : [{ name: 'Backup do Vértice', extensions: ['json'] }],
-  });
-  if (r.canceled || !r.filePath) return false;
-  if (isZip) fs.writeFileSync(r.filePath, Buffer.from(payload.bytes));
-  else fs.writeFileSync(r.filePath, typeof payload === 'string' ? payload : String(payload?.text || ''), 'utf8');
-  return true;
+  try {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const isObj = payload && typeof payload === 'object';
+    const isZip = isObj && payload.ext === 'zip' && payload.bytes;
+    const r = await dialog.showSaveDialog(win, {
+      title: 'Exportar backup',
+      defaultPath: path.join(app.getPath('documents'), `vertice-backup-${stamp}.${isZip ? 'zip' : 'json'}`),
+      filters: isZip
+        ? [{ name: 'Backup do Vértice (com imagens)', extensions: ['zip'] }]
+        : [{ name: 'Backup do Vértice', extensions: ['json'] }],
+    });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    if (isZip) fs.writeFileSync(r.filePath, Buffer.from(payload.bytes));
+    else fs.writeFileSync(r.filePath, typeof payload === 'string' ? payload : String(payload?.text || ''), 'utf8');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err || 'Erro ao gravar arquivo de backup.') };
+  }
 });
 
 ipcMain.handle('backup:import', async () => {
@@ -815,12 +821,16 @@ ipcMain.handle('backup:pickFolder', async () => {
 });
 
 ipcMain.handle('backup:writeAuto', async (_e, payload) => {
-  if (!payload || typeof payload !== 'object' || !payload.bytes) {
-    return { ok: false, error: 'Dados de backup inválidos.' };
+  try {
+    if (!payload || typeof payload !== 'object' || !payload.bytes) {
+      return { ok: false, error: 'Dados de backup inválidos.' };
+    }
+    return writeWeeklyAutoBackup(payload.dir, payload.bytes, {
+      maxKeep: typeof payload.maxKeep === 'number' ? payload.maxKeep : 8,
+    });
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err || 'Erro ao gravar backup semanal.') };
   }
-  return writeWeeklyAutoBackup(payload.dir, payload.bytes, {
-    maxKeep: typeof payload.maxKeep === 'number' ? payload.maxKeep : 8,
-  });
 });
 
 /* ---------- Resumos (imagens fora do vertice-data.json) ---------- */
@@ -1345,7 +1355,14 @@ function registerFlashcardImagesProtocol() {
   });
 }
 
-ipcMain.handle('fc:logs:load', async () => readFlashcardLogs(dataDir()));
+ipcMain.handle('fc:logs:load', async () => {
+  try {
+    const res = readFlashcardLogs(dataDir());
+    return Array.isArray(res && res.logs) ? res.logs : [];
+  } catch {
+    return [];
+  }
+});
 
 ipcMain.handle('fc:logs:append', async (_e, entry) => {
   if (dataWriteBlocked) return false;
@@ -1366,13 +1383,24 @@ ipcMain.handle('fc:logs:delete', async (_e, logId) => {
 });
 
 ipcMain.handle('fc:logs:migrate', async (_e, legacyLogs) => {
-  if (dataWriteBlocked) return readFlashcardLogs(dataDir());
+  if (dataWriteBlocked) {
+    try {
+      const res = readFlashcardLogs(dataDir());
+      return Array.isArray(res && res.logs) ? res.logs : [];
+    } catch {
+      return [];
+    }
+  }
   try {
     const res = migrateFlashcardLogsFromData(dataDir(), legacyLogs);
-    const cur = readFlashcardLogs(dataDir());
-    return { logs: res.logs, raw: cur.raw, migratedCount: res.migratedCount };
+    return Array.isArray(res && res.logs) ? res.logs : [];
   } catch {
-    return readFlashcardLogs(dataDir());
+    try {
+      const res = readFlashcardLogs(dataDir());
+      return Array.isArray(res && res.logs) ? res.logs : [];
+    } catch {
+      return [];
+    }
   }
 });
 
