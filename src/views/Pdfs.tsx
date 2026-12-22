@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, Columns2, Copy, Crop, Eraser, FileText, FolderOpen, Globe, Highlighter, Layers, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
+  ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, CircleHelp, Columns2, Copy, Crop, Eraser, FileText, FolderOpen, Globe, Highlighter, Layers, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
   NotebookText, PenLine, PenTool, Pencil, Plus, Redo2, RotateCcw, Save, ScanSearch, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
@@ -25,7 +25,7 @@ import {
 } from '../lib/uiGuards';
 import { resolvePdfStudyContext, type PdfDetectionHints } from '../lib/studyDetect';
 import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
-import Summaries from './Summaries';
+const Summaries = lazy(() => import('./Summaries'));
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
 const GAP = 18;
@@ -369,9 +369,21 @@ export function TrashView({ tabsNode, embedded = false }: { tabsNode?: ReactNode
     [trashRaw],
   );
 
+  const plainText = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
   const labelFor = (it: TrashItem) => {
     if (it.kind === 'pdf') return { title: it.doc.name, kind: 'PDF', subjectId: it.doc.subjectId, icon: <FileText size={17} /> };
     if (it.kind === 'summary') return { title: it.summary.title, kind: 'Resumo', subjectId: it.summary.subjectId, icon: <NotebookText size={17} /> };
+    if (it.kind === 'flashcard') {
+      const text = plainText(it.card.front || '') || it.card.header?.trim() || 'Flashcard sem texto';
+      const short = text.length > 120 ? `${text.slice(0, 120)}…` : text;
+      return { title: short, kind: 'Flashcard', subjectId: it.card.subjectId, icon: <Layers size={17} /> };
+    }
+    if (it.kind === 'question') {
+      const text = (it.question.stem || '').replace(/\s+/g, ' ').trim() || 'Questão sem enunciado';
+      const short = text.length > 120 ? `${text.slice(0, 120)}…` : text;
+      return { title: short, kind: 'Questão', subjectId: it.question.subjectId, icon: <CircleHelp size={17} /> };
+    }
     return { title: it.essay.title || it.essay.theme, kind: 'Redação', subjectId: undefined, icon: <PenTool size={17} /> };
   };
 
@@ -380,6 +392,8 @@ export function TrashView({ tabsNode, embedded = false }: { tabsNode?: ReactNode
     if (!ok) return;
     if (it.kind === 'pdf') notify('PDF restaurado para Arquivos.');
     else if (it.kind === 'summary') notify('Resumo restaurado para Resumos.');
+    else if (it.kind === 'flashcard') notify('Flashcard restaurado para Flashcards.');
+    else if (it.kind === 'question') notify('Questão restaurada para Questões.');
     else notify('Redação restaurada para Redações.');
   };
 
@@ -413,7 +427,7 @@ export function TrashView({ tabsNode, embedded = false }: { tabsNode?: ReactNode
         <div className="q-emb-bar">
           <div className="q-emb-meta">
             {items.length === 0
-              ? 'Arquivos, resumos e redações excluídos ficam guardados aqui.'
+              ? 'Arquivos, resumos, redações, flashcards e questões excluídos ficam guardados aqui.'
               : `${items.length} ${items.length === 1 ? 'item na lixeira' : 'itens na lixeira'}`}
           </div>
           {items.length > 0 && (
@@ -431,7 +445,7 @@ export function TrashView({ tabsNode, embedded = false }: { tabsNode?: ReactNode
               <h1>Materiais</h1>
               <p>
                 {items.length === 0
-                  ? 'Arquivos, resumos e redações excluídos ficam guardados aqui para recuperação.'
+                  ? 'Arquivos, resumos, redações, flashcards e questões excluídos ficam guardados aqui para recuperação.'
                   : `${items.length} ${items.length === 1 ? 'item na lixeira' : 'itens na lixeira'}. Restaure o que apagou por engano ou exclua de vez.`}
               </p>
             </div>
@@ -451,7 +465,7 @@ export function TrashView({ tabsNode, embedded = false }: { tabsNode?: ReactNode
         <Empty
           icon={<Trash2 size={20} />}
           title="A lixeira está vazia"
-          text="Quando você excluir um PDF, resumo ou redação, ele vem para cá antes de ser apagado de vez."
+          text="Quando você excluir um PDF, resumo, redação, flashcard ou questão, ele vem para cá antes de ser apagado de vez."
         />
       ) : (
         <div className="trash-list">
@@ -528,7 +542,9 @@ export default function Pdfs() {
     return (
       <div className="pdf-shell">
         <main className="main">
-          <Summaries tabsNode={<MaterialsTabs />} />
+          <Suspense fallback={<div className="page" />}>
+            <Summaries tabsNode={<MaterialsTabs />} />
+          </Suspense>
         </main>
       </div>
     );
@@ -786,7 +802,7 @@ export function PdfReader({
   const subjects = useStore((s) => s.data.subjects);
   const keybindings = useStore((s) => s.data.settings.keybindings);
   const pdfJump = useStore((s) => s.pdfJump);
-  const { openPdf, openWebPdf, closePdfSplit, updatePdf, go, notify } = useStore.getState();
+  const { openPdf, openWebPdf, closePdfSplit, updatePdf, relocatePdf, go, notify } = useStore.getState();
   const [linking, setLinking] = useState(false);
   const [excerptsOpen, setExcerptsOpen] = useState(false);
   const { mounted: excerptsMounted, closing: excerptsClosing } = usePresence(excerptsOpen, 175);
@@ -1762,7 +1778,32 @@ export function PdfReader({
         )}
         <div ref={stage} className={`pdf-stage tool-${tool}${night ? ' night' : ''}`} onScroll={onScroll} onMouseDown={onStageMouseDown} onMouseUp={onMouseUp} onCopy={onStageCopy} onContextMenu={onStageContextMenu} onWheel={onWheel}>
           {error ? (
-            <div className="pdf-error"><h3>Não deu para abrir</h3><p>{error}</p><button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>{inBrowser ? 'Fechar PDF' : 'Voltar para Materiais'}</button></div>
+            <div className="pdf-error">
+              <h3>Não deu para abrir</h3>
+              <p>{error}</p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                {bridge.native && (
+                  <button
+                    className="btn primary"
+                    onClick={async () => {
+                      const picked = await bridge.pdfPick();
+                      if (!picked.length) return;
+                      const ok = await relocatePdf(doc.id, picked[0].path);
+                      if (ok) {
+                        notify('Arquivo localizado. Anotações preservadas.');
+                      } else {
+                        notify('Não foi possível atualizar o caminho deste PDF.');
+                      }
+                    }}
+                  >
+                    <FolderOpen size={14} />Localizar arquivo
+                  </button>
+                )}
+                <button className="btn" onClick={() => (onCloseSplit ? onCloseSplit() : side === 'right' ? closePdfSplit() : openPdf(null))}>
+                  {inBrowser ? 'Fechar PDF' : 'Voltar para Materiais'}
+                </button>
+              </div>
+            </div>
           ) : !pdf ? <div className="pdf-error"><span className="spin" /></div> : (
             <div className="pdf-pages" style={{ height: tops[tops.length - 1] + 24 }}>
               {sizes.map((s, i) => {

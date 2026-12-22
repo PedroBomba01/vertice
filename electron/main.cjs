@@ -1,16 +1,36 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen, protocol, webContents } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, Notification, net, session, Menu, clipboard, screen, protocol, webContents, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { Readable } = require('stream');
+const {
+  ensureDailyBackup,
+  loadDataFile,
+  archiveCorruptedDataFile,
+  loadAllSummaryAssets,
+  restoreAllSummaryAssets,
+  loadAllPdfNotes,
+  restoreAllPdfNotes,
+  writeWeeklyAutoBackup,
+  atomicWrite,
+  readFlashcardLogs,
+  appendFlashcardLog,
+  appendFlashcardLogDelete,
+  migrateFlashcardLogsFromData,
+  replaceFlashcardLogs,
+  flashcardImagesDir,
+  saveFlashcardImage,
+  resolveFlashcardImageFile,
+  loadAllFlashcardImages,
+  restoreAllFlashcardImages,
+  migrateFlashcardImagesInData,
+} = require('./dataStorage.cjs');
 
 protocol.registerSchemesAsPrivileged([
   {
-    scheme: 'vertice-video',
+    scheme: 'vertice-fc-img',
     privileges: {
       standard: true,
       secure: true,
       supportFetchAPI: true,
-      stream: true,
       bypassCSP: true,
     },
   },
@@ -299,6 +319,23 @@ app.whenReady().then(() => {
   // Permissões: só notificações e tela cheia; câmera, microfone e localização ficam bloqueados
   ses.setPermissionRequestHandler((_wc, permission, cb) => cb(['notifications', 'fullscreen', 'clipboard-sanitized-write'].includes(permission)));
   handleDownloads(ses);
+
+  powerMonitor.on('suspend', () => {
+    const at = Date.now();
+    if (win && !win.isDestroyed()) win.webContents.send('power:pause', { reason: 'suspend', at });
+  });
+  powerMonitor.on('lock-screen', () => {
+    const at = Date.now();
+    if (win && !win.isDestroyed()) win.webContents.send('power:pause', { reason: 'lock-screen', at });
+  });
+});
+
+ipcMain.handle('power:idleTime', () => {
+  try {
+    return powerMonitor.getSystemIdleTime();
+  } catch {
+    return 0;
+  }
 });
 
 // Menu do botão direito: envia os itens para o menu moderno do Vértice no renderer (sem popup cinza nativo do Windows)
@@ -622,7 +659,7 @@ else {
     if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
   });
   app.whenReady().then(() => {
-    registerVideoProtocol();
+    registerFlashcardImagesProtocol();
     createWindow();
     // Atalho do Menu Iniciar com o ID do app: necessário para as notificações do Windows
     if (app.isPackaged && process.platform === 'win32') {
@@ -651,47 +688,71 @@ ipcMain.handle('theme:set', (_e, theme) => {
 });
 
 /* ---------- Dados ---------- */
-ipcMain.handle('data:load', async () => {
-  try {
-    if (!fs.existsSync(dataFile())) return null;
-    const parsed = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
-    if (Array.isArray(parsed?.videos)) {
-      for (const v of parsed.videos) {
-        if (v && v.kind === 'local' && typeof v.source === 'string') registerAllowedVideoPath(v.source);
-      }
-    }
-    return parsed;
-  } catch (e) {
-    // Mantém uma cópia do arquivo corrompido antes de recomeçar
-    try { fs.copyFileSync(dataFile(), dataFile() + '.corrompido-' + Date.now()); } catch {}
-    return null;
-  }
-});
+let dataWriteBlocked = false;
 
-function atomicWrite(target, data) {
-  const dir = path.dirname(target);
-  const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
-  fs.mkdirSync(dir, { recursive: true });
+function maybeMigrateLoadedData(loadedData) {
   try {
-    fs.writeFileSync(tmp, data);
-    try {
-      fs.renameSync(tmp, target);
-    } catch (err) {
-      if (err && (err.code === 'EBUSY' || err.code === 'EPERM')) throw err;
-      fs.writeFileSync(target, data);
-      try { fs.unlinkSync(tmp); } catch {}
+    const mig = migrateFlashcardImagesInData(dataDir(), loadedData);
+    if (mig.changed) {
+      atomicWrite(dataFile(), JSON.stringify(mig.data));
+      return mig.data;
     }
-  } catch (err) {
-    try { fs.unlinkSync(tmp); } catch {}
-    throw err;
+  } catch {
+    // Em caso de falha na migração, mantém os dados originais intactos
   }
+  return loadedData;
 }
 
+ipcMain.handle('data:load', async () => {
+  const res = await loadDataFile(dataDir(), { retries: 3, retryDelayMs: 120 });
+  if (res.status === 'ok') {
+    dataWriteBlocked = false;
+    res.data = maybeMigrateLoadedData(res.data);
+  } else if (res.status === 'missing') {
+    dataWriteBlocked = false;
+  } else if (res.status === 'recovered') {
+    dataWriteBlocked = true;
+  } else {
+    dataWriteBlocked = true;
+  }
+  return res;
+});
+
+ipcMain.handle('data:resolveRecovery', async (_e, action) => {
+  if (action === 'retry') {
+    const res = await loadDataFile(dataDir(), { retries: 3, retryDelayMs: 120 });
+    if (res.status === 'ok') {
+      dataWriteBlocked = false;
+      res.data = maybeMigrateLoadedData(res.data);
+    } else if (res.status === 'missing') {
+      dataWriteBlocked = false;
+    } else if (res.status === 'recovered') {
+      dataWriteBlocked = true;
+    } else {
+      dataWriteBlocked = true;
+    }
+    return res;
+  }
+  if (action === 'unlock') {
+    archiveCorruptedDataFile(dataDir());
+    dataWriteBlocked = false;
+    return { ok: true };
+  }
+  return { ok: false };
+});
+
 function writeDataFile(data) {
+  if (dataWriteBlocked) {
+    throw new Error('Gravação bloqueada aguardando decisão sobre o arquivo original.');
+  }
+  ensureDailyBackup(dataDir(), new Date(), 14);
   atomicWrite(dataFile(), JSON.stringify(data));
 }
 
 ipcMain.handle('data:save', async (_e, data) => {
+  if (dataWriteBlocked) {
+    return { ok: false, blocked: true, error: 'Gravação bloqueada aguardando decisão sobre o arquivo original.' };
+  }
   try {
     writeDataFile(data);
     return { ok: true };
@@ -701,6 +762,10 @@ ipcMain.handle('data:save', async (_e, data) => {
 });
 
 ipcMain.on('data:saveSync', (e, data) => {
+  if (dataWriteBlocked) {
+    e.returnValue = false;
+    return;
+  }
   try {
     writeDataFile(data);
     e.returnValue = true;
@@ -738,6 +803,24 @@ ipcMain.handle('backup:import', async () => {
     return { ext: 'zip', bytes: new Uint8Array(fs.readFileSync(p)) };
   }
   return { ext: 'json', text: fs.readFileSync(p, 'utf8') };
+});
+
+ipcMain.handle('backup:pickFolder', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Escolher pasta para backups semanais',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return r.filePaths[0];
+});
+
+ipcMain.handle('backup:writeAuto', async (_e, payload) => {
+  if (!payload || typeof payload !== 'object' || !payload.bytes) {
+    return { ok: false, error: 'Dados de backup inválidos.' };
+  }
+  return writeWeeklyAutoBackup(payload.dir, payload.bytes, {
+    maxKeep: typeof payload.maxKeep === 'number' ? payload.maxKeep : 8,
+  });
 });
 
 /* ---------- Resumos (imagens fora do vertice-data.json) ---------- */
@@ -835,39 +918,11 @@ ipcMain.handle('summary:loadAssets', async (_e, summaryId) => {
 });
 
 ipcMain.handle('summary:loadAllAssets', async () => {
-  const root = path.resolve(summariesDir());
-  if (!fs.existsSync(root)) return {};
-  const result = {};
-  const state = { count: 0, bytes: 0 };
-  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!ent.isDirectory() || !VALID_SUMMARY_ID.test(ent.name)) continue;
-    const dir = safeSummaryDir(ent.name);
-    if (!dir) continue;
-    const map = {};
-    collectSummaryImages(dir, dir, map, state);
-    if (Object.keys(map).length) result[ent.name] = map;
-  }
-  return result;
+  return loadAllSummaryAssets(summariesDir());
 });
 
 ipcMain.handle('summary:restoreAllAssets', async (_e, allAssets) => {
-  if (!allAssets || typeof allAssets !== 'object') return false;
-  const root = path.resolve(summariesDir());
-  fs.mkdirSync(root, { recursive: true });
-  for (const [summaryId, map] of Object.entries(allAssets)) {
-    const dir = safeSummaryDir(summaryId);
-    if (!dir || !map || typeof map !== 'object') continue;
-    fs.mkdirSync(dir, { recursive: true });
-    for (const [relPath, dataUrl] of Object.entries(map)) {
-      const safe = safeSummaryAssetPath(dir, relPath);
-      if (!safe) continue;
-      const buf = parseDataUrlImage(dataUrl);
-      if (!buf) continue;
-      fs.mkdirSync(path.dirname(safe.full), { recursive: true });
-      fs.writeFileSync(safe.full, buf);
-    }
-  }
-  return true;
+  return restoreAllSummaryAssets(summariesDir(), allAssets);
 });
 
 ipcMain.handle('summary:deleteAssets', async (_e, summaryId) => {
@@ -1185,6 +1240,12 @@ ipcMain.on('pdf:notes:setSync', (e, p, notes) => {
     e.returnValue = true;
   } catch { e.returnValue = false; }
 });
+ipcMain.handle('pdf:notes:loadAll', async (_e, pdfList) => {
+  return loadAllPdfNotes(notesDir(), pdfList);
+});
+ipcMain.handle('pdf:notes:restoreAll', async (_e, entries) => {
+  return restoreAllPdfNotes(notesDir(), entries);
+});
 // Grava o PDF anotado. mode 'overwrite' guarda antes uma cópia do original (mantém até 5 por arquivo).
 ipcMain.handle('pdf:save', async (_e, { path: p, data, mode }) => {
   if (!isPdfPath(p)) return { ok: false, error: 'Apenas arquivos .pdf são permitidos.' };
@@ -1259,204 +1320,91 @@ ipcMain.handle('audio:youtubeMeta', async (_e, videoId) => {
   }
 });
 
-/* ---------- Videoaulas locais (streaming seguro via vertice-video://) e YouTube ---------- */
-const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mkv', 'mov', 'ogv', 'avi'];
-const VIDEO_MIME = {
-  '.mp4': 'video/mp4',
-  '.m4v': 'video/mp4',
-  '.webm': 'video/webm',
-  '.mkv': 'video/x-matroska',
-  '.mov': 'video/quicktime',
-  '.ogv': 'video/ogg',
-  '.avi': 'video/x-msvideo',
-};
-const allowedVideoPaths = new Set();
-const normalizeVideoPath = (p) => {
-  try { return path.resolve(String(p || '')).toLowerCase(); } catch { return ''; }
-};
-function isVideoPath(p) {
-  if (typeof p !== 'string' || !p.trim()) return false;
-  return Boolean(VIDEO_MIME[path.extname(p.trim()).toLowerCase()]);
-}
-function registerAllowedVideoPath(p) {
-  if (!isVideoPath(p)) return false;
-  allowedVideoPaths.add(normalizeVideoPath(p));
-  return true;
-}
-
-function registerVideoProtocol() {
-  protocol.handle('vertice-video', (request) => {
+/* ---------- Histórico de revisões (append-only) e imagens de flashcards (hash) ---------- */
+function registerFlashcardImagesProtocol() {
+  protocol.handle('vertice-fc-img', (request) => {
     try {
       const u = new URL(request.url);
-      const rawPath = u.searchParams.get('p') || '';
-      if (!isVideoPath(rawPath)) return new Response('Formato não suportado.', { status: 403 });
-      const resolved = path.resolve(rawPath);
-      if (!allowedVideoPaths.has(resolved.toLowerCase())) {
-        return new Response('Acesso não autorizado.', { status: 403 });
+      const fileName = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+      const resolved = resolveFlashcardImageFile(flashcardImagesDir(dataDir()), fileName);
+      if (!resolved || !fs.existsSync(resolved.full)) {
+        return new Response('Imagem não encontrada.', { status: 404 });
       }
-      const stat = fs.statSync(resolved);
-      if (!stat.isFile()) return new Response('Arquivo inválido.', { status: 404 });
-      const fileSize = stat.size;
-      const mime = VIDEO_MIME[path.extname(resolved).toLowerCase()] || 'video/mp4';
-      if (fileSize === 0) {
-        return new Response(null, { status: 200, headers: { 'Accept-Ranges': 'bytes', 'Content-Length': '0', 'Content-Type': mime } });
-      }
-      const range = request.headers.get('range');
-
-      if (range) {
-        const m = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
-        if (!m || (!m[1] && !m[2])) {
-          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
-        }
-        let start = 0;
-        let end = fileSize - 1;
-        if (!m[1] && m[2]) {
-          // Suffix range (ex.: bytes=-500 → últimos 500 bytes, comum para átomo moov de MP4)
-          const suffix = parseInt(m[2], 10);
-          if (!Number.isFinite(suffix) || suffix <= 0) {
-            return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
-          }
-          start = Math.max(0, fileSize - suffix);
-          end = fileSize - 1;
-        } else {
-          start = parseInt(m[1], 10);
-          end = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
-        }
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= fileSize) {
-          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${fileSize}` } });
-        }
-        const chunkSize = end - start + 1;
-        const stream = fs.createReadStream(resolved, { start, end });
-        return new Response(Readable.toWeb(stream), {
-          status: 206,
-          headers: {
-            'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-            'Accept-Ranges': 'bytes',
-            'Content-Length': String(chunkSize),
-            'Content-Type': mime,
-          },
-        });
-      }
-
-      const stream = fs.createReadStream(resolved);
-      return new Response(Readable.toWeb(stream), {
+      const buf = fs.readFileSync(resolved.full);
+      return new Response(buf, {
         status: 200,
         headers: {
-          'Accept-Ranges': 'bytes',
-          'Content-Length': String(fileSize),
-          'Content-Type': mime,
+          'Content-Type': resolved.mime,
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'public, max-age=31536000, immutable',
         },
       });
     } catch {
-      return new Response('Arquivo não encontrado.', { status: 404 });
+      return new Response('Imagem inválida.', { status: 400 });
     }
   });
 }
 
-ipcMain.handle('video:pick', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Adicionar videoaulas',
-    properties: ['openFile', 'multiSelections'],
-    filters: [{ name: 'Vídeos', extensions: VIDEO_EXTS }],
-  });
-  if (r.canceled) return [];
-  const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
-  return [...r.filePaths]
-    .sort((a, b) => collator.compare(path.basename(a), path.basename(b)))
-    .map((p) => {
-      registerAllowedVideoPath(p);
-      return { path: p, name: path.basename(p).replace(/\.[^.]+$/, '') };
-    });
-});
+ipcMain.handle('fc:logs:load', async () => readFlashcardLogs(dataDir()));
 
-ipcMain.handle('video:pickFolder', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Importar pasta de videoaulas',
-    properties: ['openDirectory'],
-  });
-  if (r.canceled || !r.filePaths[0]) return [];
-  const root = r.filePaths[0];
-  const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
-  const found = [];
-  const walk = (dir, depth = 0) => {
-    if (depth > 3 || found.length >= 200) return;
-    let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    entries.sort((a, b) => collator.compare(a.name, b.name));
-    for (const ent of entries) {
-      if (found.length >= 200) break;
-      if (ent.name.startsWith('.')) continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(full, depth + 1);
-      else if (ent.isFile() && isVideoPath(full)) {
-        registerAllowedVideoPath(full);
-        found.push({ path: full, name: ent.name.replace(/\.[^.]+$/, '') });
-      }
-    }
-  };
-  walk(root);
-  return found;
-});
-
-ipcMain.handle('video:register', async (_e, paths) => {
-  if (!Array.isArray(paths)) return false;
-  for (const p of paths) {
-    if (typeof p === 'string') registerAllowedVideoPath(p);
-  }
-  return true;
-});
-
-ipcMain.handle('video:exists', async (_e, p) => (isVideoPath(p) ? fs.existsSync(p) : false));
-
-ipcMain.handle('video:openExternal', async (_e, p) => {
-  if (!isVideoPath(p) || !fs.existsSync(p)) return false;
-  const err = await shell.openPath(p);
-  return !err;
-});
-
-ipcMain.handle('video:reveal', async (_e, p) => {
-  if (!isVideoPath(p)) return false;
-  shell.showItemInFolder(p);
-  return true;
-});
-
-ipcMain.handle('video:youtubePlaylist', async (_e, listId) => {
+ipcMain.handle('fc:logs:append', async (_e, entry) => {
+  if (dataWriteBlocked) return false;
   try {
-    if (!/^[a-zA-Z0-9_-]{10,}$/.test(String(listId || ''))) return [];
-    const url = `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`;
-    const res = await net.fetch(url, { headers: { 'User-Agent': CHROME_UA(), 'Accept-Language': 'pt-BR,pt;q=0.9' } });
-    if (!res.ok) return [];
-    const html = await res.text();
-    const m = html.match(/var ytInitialData\s*=\s*(\{[\s\S]*?\});\s*<\/script>/);
-    if (!m) return [];
-    const json = JSON.parse(m[1]);
-    const items = [];
-    const seen = new Set();
-    const walk = (node) => {
-      if (!node || typeof node !== 'object' || items.length >= 120) return;
-      if (node.playlistVideoRenderer && typeof node.playlistVideoRenderer.videoId === 'string') {
-        const vr = node.playlistVideoRenderer;
-        const id = vr.videoId;
-        if (/^[a-zA-Z0-9_-]{11}$/.test(id) && !seen.has(id)) {
-          seen.add(id);
-          const title =
-            vr.title?.runs?.map((r) => r.text).join('') ||
-            vr.title?.simpleText ||
-            `Aula ${items.length + 1}`;
-          items.push({ videoId: id, title: title.trim() });
-        }
-        return;
-      }
-      if (Array.isArray(node)) {
-        for (const el of node) walk(el);
-      } else {
-        for (const val of Object.values(node)) walk(val);
-      }
-    };
-    walk(json);
-    return items;
+    return appendFlashcardLog(dataDir(), entry);
   } catch {
-    return [];
+    return false;
+  }
+});
+
+ipcMain.handle('fc:logs:delete', async (_e, logId) => {
+  if (dataWriteBlocked) return false;
+  try {
+    return appendFlashcardLogDelete(dataDir(), logId);
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('fc:logs:migrate', async (_e, legacyLogs) => {
+  if (dataWriteBlocked) return readFlashcardLogs(dataDir());
+  try {
+    const res = migrateFlashcardLogsFromData(dataDir(), legacyLogs);
+    const cur = readFlashcardLogs(dataDir());
+    return { logs: res.logs, raw: cur.raw, migratedCount: res.migratedCount };
+  } catch {
+    return readFlashcardLogs(dataDir());
+  }
+});
+
+ipcMain.handle('fc:logs:replace', async (_e, rawOrEntries) => {
+  if (dataWriteBlocked) return { ok: false, count: 0 };
+  try {
+    return replaceFlashcardLogs(dataDir(), rawOrEntries);
+  } catch {
+    return { ok: false, count: 0 };
+  }
+});
+
+ipcMain.on('fc:images:saveSync', (e, dataUrl) => {
+  if (dataWriteBlocked) {
+    e.returnValue = null;
+    return;
+  }
+  try {
+    const saved = saveFlashcardImage(flashcardImagesDir(dataDir()), dataUrl);
+    e.returnValue = saved ? saved.ref : null;
+  } catch {
+    e.returnValue = null;
+  }
+});
+
+ipcMain.handle('fc:images:loadAll', async () => loadAllFlashcardImages(flashcardImagesDir(dataDir())));
+
+ipcMain.handle('fc:images:restoreAll', async (_e, imageMap) => {
+  try {
+    return restoreAllFlashcardImages(flashcardImagesDir(dataDir()), imageMap);
+  } catch (err) {
+    return { ok: false, restoredCount: 0, skipped: [String((err && err.message) || err)] };
   }
 });
 
@@ -1481,7 +1429,7 @@ async function fetchHtml(url) {
   try { return new TextDecoder(charset === 'iso-8859-1' ? 'windows-1252' : charset).decode(buf); } catch { return buf.toString('utf8'); }
 }
 
-const pciMeta = new Map(); // slug -> { date?: string, time?: string, publishedAt?: number }
+const pciMeta = new Map(); // slug -> { date?: string, time?: string, publishedAt?: number, noTime?: boolean }
 let pciMetaLoaded = false;
 const pciMetaFile = () => path.join(dataDir(), 'pci-news-meta.json');
 
@@ -1498,6 +1446,7 @@ function loadPciMeta() {
           date: typeof val.date === 'string' ? val.date : undefined,
           time: typeof val.time === 'string' ? val.time : undefined,
           publishedAt: typeof val.publishedAt === 'number' && Number.isFinite(val.publishedAt) ? val.publishedAt : undefined,
+          noTime: val.noTime === true ? true : undefined,
         });
       }
     }
@@ -1515,12 +1464,19 @@ function savePciMeta() {
 
 function setPciMeta(slug, patch) {
   const prev = pciMeta.get(slug) || {};
+  const nextTime = patch.time || prev.time;
+  const nextNoTime = nextTime ? undefined : (patch.noTime === true || prev.noTime === true ? true : undefined);
   const next = {
     date: patch.date || prev.date,
-    time: patch.time || prev.time,
+    time: nextTime,
     publishedAt: patch.publishedAt || prev.publishedAt,
+    ...(nextNoTime ? { noTime: true } : {}),
   };
-  const changed = next.date !== prev.date || next.time !== prev.time || next.publishedAt !== prev.publishedAt;
+  const changed =
+    next.date !== prev.date ||
+    next.time !== prev.time ||
+    next.publishedAt !== prev.publishedAt ||
+    Boolean(next.noTime) !== Boolean(prev.noTime);
   if (changed) {
     pciMeta.delete(slug);
     pciMeta.set(slug, next);
@@ -1550,10 +1506,10 @@ async function fetchArticlePublished(url) {
       headers: { 'User-Agent': CHROME_UA(), 'Accept-Language': 'pt-BR,pt;q=0.9' },
       signal: ctrl.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) return { ok: false, pub: null };
     if (!res.body || typeof res.body.getReader !== 'function') {
       const html = await res.text();
-      return parsePciPublished(html);
+      return { ok: true, pub: parsePciPublished(html) };
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
@@ -1568,15 +1524,15 @@ async function fetchArticlePublished(url) {
         const found = parsePciPublished(text);
         if (found) {
           reader.cancel().catch(() => {});
-          return found;
+          return { ok: true, pub: found };
         }
       }
     } finally {
       reader.cancel().catch(() => {});
     }
-    return parsePciPublished(text);
+    return { ok: true, pub: parsePciPublished(text) };
   } catch {
-    return null;
+    return { ok: false, pub: null };
   } finally {
     clearTimeout(timer);
   }
@@ -1643,19 +1599,27 @@ ipcMain.handle('news:pci', async (_e, region) => {
     });
     const items = allItems.slice(0, 120);
 
-    const missing = items.filter((i) => !i.date || !i.time || !i.publishedAt);
+    const missing = items.filter((i) => {
+      const meta = pciMeta.get(i.slug);
+      if (meta?.noTime) return false;
+      return !i.date || !i.time || !i.publishedAt;
+    });
     if (missing.length) {
       let cursor = 0;
       const concurrency = Math.min(12, missing.length);
       await Promise.all(Array.from({ length: concurrency }, async () => {
         while (cursor < missing.length) {
           const it = missing[cursor++];
-          const pub = await fetchArticlePublished(it.url);
+          const fetched = await fetchArticlePublished(it.url);
+          if (!fetched.ok) continue;
+          const pub = fetched.pub;
           if (pub) {
             it.date = pub.date;
             if (pub.time) it.time = pub.time;
             if (pub.publishedAt) it.publishedAt = pub.publishedAt;
-            if (setPciMeta(it.slug, pub)) metaDirty = true;
+            if (setPciMeta(it.slug, { ...pub, ...(pub.time ? {} : { noTime: true }) })) metaDirty = true;
+          } else {
+            if (setPciMeta(it.slug, { date: it.date, noTime: true })) metaDirty = true;
           }
         }
       }));
@@ -1677,12 +1641,12 @@ ipcMain.handle('news:pci', async (_e, region) => {
 
 /* ---------- Atualização automática (GitHub Releases) ---------- */
 const { spawn } = require('child_process');
-const { fetchLatestRelease, newer } = require('./updater.cjs');
+const { fetchLatestRelease, newer, verifyFileSha256 } = require('./updater.cjs');
 const UPDATE_REPO = process.env.VERTICE_UPDATE_REPO || (() => { try { return require('../package.json').vertice.updateRepo; } catch { return ''; } })();
 const UPDATE_API = process.env.VERTICE_UPDATE_API || 'https://api.github.com';
 const RELEASE_PAGE_URL = /^[\w.-]+\/[\w.-]+$/.test(UPDATE_REPO) ? `https://github.com/${UPDATE_REPO}/releases/latest` : '';
 const updatesEnabled = () => (!!process.env.VERTICE_UPDATE_API || app.isPackaged) && (process.platform === 'win32' || !!process.env.VERTICE_UPDATE_API) && /^[\w.-]+\/[\w.-]+$/.test(UPDATE_REPO) && !UPDATE_REPO.startsWith('OWNER/');
-let update = { state: 'idle', version: null, notes: '', progress: 0, file: null, error: null, checkedAt: 0 };
+let update = { state: 'idle', version: null, notes: '', progress: 0, file: null, sha256: null, error: null, checkedAt: 0 };
 const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return app.getVersion(); } })();
 const sendUpdate = () => BrowserWindow.getAllWindows().forEach((w) => { if (!w.isDestroyed()) w.webContents.send('update:state', { ...update, current: APP_VERSION, releaseUrl: RELEASE_PAGE_URL }); });
 
@@ -1703,10 +1667,22 @@ async function checkForUpdate(manual) {
     update.checkedAt = Date.now();
     const asset = rel.asset;
     if (!newer(rel.tag || rel.version, APP_VERSION) || !asset || !asset.url) { update = { ...update, state: 'latest' }; sendUpdate(); return; }
-    update = { ...update, state: 'downloading', version: rel.version || String(rel.tag || '').replace(/^v/i, ''), notes: String(rel.notes || '').slice(0, 2000), progress: 0 };
+    const expectedSha256 = asset.sha256 ? String(asset.sha256).trim().toLowerCase() : '';
+    if (!expectedSha256) {
+      throw new Error('Arquivo SHA-256 do instalador não encontrado nesta versão. Baixe manualmente no GitHub.');
+    }
+    update = { ...update, state: 'downloading', version: rel.version || String(rel.tag || '').replace(/^v/i, ''), notes: String(rel.notes || '').slice(0, 2000), progress: 0, sha256: expectedSha256 };
     sendUpdate();
     const target = path.join(app.getPath('temp'), path.basename(asset.name));
-    if (asset.size > 0 && fs.existsSync(target) && fs.statSync(target).size === asset.size) { update = { ...update, state: 'ready', file: target, progress: 1 }; sendUpdate(); return; }
+    if (fs.existsSync(target) && (asset.size === 0 || fs.statSync(target).size === asset.size)) {
+      const existingCheck = await verifyFileSha256(target, expectedSha256);
+      if (existingCheck.ok) {
+        update = { ...update, state: 'ready', file: target, sha256: expectedSha256, progress: 1 };
+        sendUpdate();
+        return;
+      }
+      try { fs.unlinkSync(target); } catch {}
+    }
     const dl = await net.fetch(asset.url, { headers: { 'User-Agent': `Vertice-App/${APP_VERSION}` }, redirect: 'follow' });
     if (!dl.ok || !dl.body) throw new Error('Falha ao baixar a atualização.');
     const headerSize = Number((dl.headers && dl.headers.get && dl.headers.get('content-length')) || 0);
@@ -1725,14 +1701,19 @@ async function checkForUpdate(manual) {
     await new Promise((r) => out.end(r));
     out = null;
     if (totalSize && fs.statSync(tmp).size !== totalSize) { fs.unlinkSync(tmp); throw new Error('Download incompleto. Tentaremos de novo mais tarde.'); }
+    const hashCheck = await verifyFileSha256(tmp, expectedSha256);
+    if (!hashCheck.ok) {
+      fs.unlinkSync(tmp);
+      throw new Error('Verificação SHA-256 falhou. O instalador baixado foi descartado por segurança.');
+    }
     fs.renameSync(tmp, target);
     tmp = '';
-    update = { ...update, state: 'ready', file: target, progress: 1 };
+    update = { ...update, state: 'ready', file: target, sha256: expectedSha256, progress: 1 };
     sendUpdate();
   } catch (e) {
     if (out) { try { out.destroy(); } catch {} }
     if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
-    update = { ...update, state: 'error', error: String((e && e.message) || e) };
+    update = { ...update, state: 'error', file: null, sha256: null, error: String((e && e.message) || e) };
     sendUpdate();
   }
 }
@@ -1740,7 +1721,14 @@ async function checkForUpdate(manual) {
 ipcMain.handle('update:check', async () => { await checkForUpdate(true); return true; });
 ipcMain.handle('update:get', async () => ({ ...update, current: APP_VERSION, enabled: updatesEnabled(), releaseUrl: RELEASE_PAGE_URL }));
 ipcMain.handle('update:install', async () => {
-  if (update.state !== 'ready' || !update.file || !fs.existsSync(update.file)) return false;
+  if (update.state !== 'ready' || !update.file || !fs.existsSync(update.file) || !update.sha256) return false;
+  const check = await verifyFileSha256(update.file, update.sha256);
+  if (!check.ok) {
+    try { fs.unlinkSync(update.file); } catch {}
+    update = { ...update, state: 'error', file: null, sha256: null, error: 'Verificação SHA-256 falhou antes de instalar. Baixe novamente.' };
+    sendUpdate();
+    return false;
+  }
   // instala em silêncio e reabre o Vértice ao terminar
   spawn(update.file, ['/S', '--relaunch'], { detached: true, stdio: 'ignore' }).unref();
   setTimeout(() => app.quit(), 300);
@@ -1986,21 +1974,28 @@ ipcMain.handle('ai:injectWebview', async (_e, payload) => {
       const maxWait = validImages.length > 0 ? 5500 : 1600;
       const clicked = await wc.executeJavaScript(`((maxWaitMs) => {
         ${FIND_AI_COMPOSER_HELPERS}
-        const badLabel = /microfone|voice|mic|imagem|image|foto|photo|anex|upload|mais|plus|add|limpar|clear|fechar|close|remover|remove|parar|stop|lente|lens|câmera|camera|arquivo|file/i;
-        const goodLabel = /enviar|send|pesquisar|search|submit|perguntar|ir|go/i;
+        const badLabel = /(?:^|[^\\p{L}\\p{N}])(?:microfone|voice|mic|imagem|image|foto|photo|anex\\p{L}*|upload|mais|plus|add|limpar|clear|fechar|close|remover|remove|parar|stop|lente|lens|câmera|camera|arquivo|file)(?:$|[^\\p{L}\\p{N}])/iu;
+        const goodLabel = /(?:^|[^\\p{L}\\p{N}])(?:enviar|send|pesquisar|search|submit|perguntar|ask|ir|go)(?:$|[^\\p{L}\\p{N}])/iu;
         const findSubmit = () => {
           const el = findComposer();
+          if (!el) return null;
+          const form = el.closest('form');
           const scopes = [];
-          if (el) {
-            const form = el.closest('form');
-            if (form) scopes.push(form);
-            if (el.parentElement?.parentElement) scopes.push(el.parentElement.parentElement);
-            if (el.parentElement?.parentElement?.parentElement) scopes.push(el.parentElement.parentElement.parentElement);
+          if (form) {
+            scopes.push(form);
+          } else {
+            // Sem <form> explícito (ex.: composer em shadow/div): limita estritamente aos ancestrais imediatos do campo, nunca o documento inteiro
+            let cur = el.parentElement;
+            for (let depth = 0; depth < 3 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+              if (cur.tagName === 'MAIN' || cur.tagName === 'HEADER' || cur.tagName === 'NAV' || cur.tagName === 'FOOTER') break;
+              scopes.push(cur);
+              cur = cur.parentElement;
+            }
           }
-          scopes.push(document);
           for (const scope of scopes) {
             const btns = collectAll(scope, 'button, [role="button"]').filter(isVis);
             for (const b of btns) {
+              if (form && b.closest('form') !== form) continue;
               if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
               const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).trim();
               if (badLabel.test(label)) continue;
@@ -2053,265 +2048,6 @@ ipcMain.handle('ai:injectWebview', async (_e, payload) => {
   } catch {
     preserveFallbackClipboard();
     return { ok: false, reason: 'inject-error' };
-  }
-});
-
-/* ---------- IA no Navegador (Gemini) ---------- */
-const AI_SYSTEM_INSTRUCTION = [
-  'Você é um tutor especialista em estudos para concursos públicos no Brasil, integrado ao navegador do app Vértice.',
-  'Responda sempre em português do Brasil, de forma clara, direta, didática e bem organizada em Markdown.',
-  'Quando o estudante enviar um trecho selecionado de uma página:',
-  '- Explique o significado central em linguagem acessível, sem enrolação.',
-  '- Destaque termos técnicos, regras, exceções ou pegadinhas comuns em provas quando fizer sentido.',
-  '- Quando o estudante enviar imagens (prints de questões, gráficos, tabelas, fórmulas ou esquemas), leia com atenção todos os detalhes visuais e responda de forma didática.',
-  '- Use parágrafos curtos e tópicos objetivos (entre 100 e 220 palavras na primeira explicação, salvo se o estudante pedir mais detalhes).',
-  '- Se o trecho ou imagem parecer incompleto ou ambíguo, explique com base no que está visível e sinalize brevemente o contexto que pode estar faltando.',
-  '- Nunca invente artigos de lei, súmulas ou dados que não tenha certeza.',
-].join('\n');
-
-function parseInlineImages(raw) {
-  if (!Array.isArray(raw)) return [];
-  const out = [];
-  for (const item of raw.slice(0, 4)) {
-    if (typeof item !== 'string') continue;
-    const m = DATA_URL_IMAGE_RE.exec(item.trim());
-    if (!m) continue;
-    const mimeType = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
-    const data = m[2].replace(/\s+/g, '');
-    if (!data || data.length > 8_000_000) continue;
-    out.push({ mimeType, data });
-  }
-  return out;
-}
-
-let genaiModPromise = null;
-ipcMain.handle('ai:explain', async (_e, payload) => {
-  const body = payload && typeof payload === 'object' ? payload : {};
-  const excerpt = typeof body.excerpt === 'string' ? body.excerpt.trim().slice(0, 4000) : '';
-  const question = typeof body.question === 'string' ? body.question.trim().slice(0, 1000) : '';
-  const images = parseInlineImages(body.images);
-  const pageTitle = typeof body.pageTitle === 'string' ? body.pageTitle.trim().slice(0, 200) : '';
-  const pageUrl = typeof body.pageUrl === 'string' ? body.pageUrl.trim().slice(0, 500) : '';
-  const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
-
-  if (!excerpt && !question && images.length === 0) {
-    return { ok: false, error: 'Selecione um trecho, cole uma imagem ou escreva uma dúvida para perguntar à IA.' };
-  }
-
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    return { ok: false, noKey: true, error: 'Chave da API Gemini não configurada neste ambiente.' };
-  }
-
-  try {
-    if (!genaiModPromise) genaiModPromise = import('@google/genai');
-    const { GoogleGenAI, ThinkingLevel } = await genaiModPromise;
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-
-    const buildPrompt = (q, hasImgs) => {
-      const lines = [];
-      if (pageTitle) lines.push(`Página: ${pageTitle}`);
-      if (pageUrl && /^https?:/i.test(pageUrl)) {
-        try { lines.push(`Site: ${new URL(pageUrl).hostname}`); } catch {}
-      }
-      if (excerpt) lines.push('', 'Trecho selecionado:', '"""', excerpt, '"""');
-      const fallbackPrompt = hasImgs
-        ? (excerpt
-            ? 'Explique este trecho e a imagem enviada de forma clara e objetiva para quem está estudando para concurso.'
-            : 'Analise a imagem enviada e explique o conteúdo de forma clara e objetiva para quem está estudando para concurso.')
-        : 'Explique este trecho de forma clara e objetiva para quem está estudando para concurso.';
-      lines.push('', q || fallbackPrompt);
-      return lines.join('\n');
-    };
-
-    const history = rawHistory
-      .map((t) => {
-        if (!t || (t.role !== 'user' && t.role !== 'model')) return null;
-        const text = typeof t.text === 'string' ? t.text.trim().slice(0, 4000) : '';
-        const imgs = t.role === 'user' ? parseInlineImages(t.images) : [];
-        if (!text && imgs.length === 0) return null;
-        const parts = [];
-        for (const img of imgs) parts.push({ inlineData: img });
-        parts.push({ text: text || 'Analise a imagem enviada.' });
-        return { role: t.role, parts };
-      })
-      .filter(Boolean);
-
-    const buildCurrentParts = (text) => {
-      const parts = [];
-      for (const img of images) parts.push({ inlineData: img });
-      parts.push({ text });
-      return parts;
-    };
-
-    let contents;
-    if (history.length > 0) {
-      contents = [];
-      if (excerpt && history[0].role === 'model') {
-        contents.push({ role: 'user', parts: [{ text: buildPrompt('', false) }] });
-      }
-      contents.push(...history);
-      if (question || images.length > 0) {
-        const curText = question || 'Analise a imagem enviada e explique de forma clara e objetiva.';
-        contents.push({ role: 'user', parts: buildCurrentParts(curText) });
-      }
-    } else {
-      contents = [{ role: 'user', parts: buildCurrentParts(buildPrompt(question, images.length > 0)) }];
-    }
-
-    let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents,
-          config: {
-            systemInstruction: AI_SYSTEM_INSTRUCTION,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        const text = (response.text || '').trim();
-        if (!text) throw new Error('Resposta vazia do Gemini.');
-        return { ok: true, text, model: 'gemini-4-hydrogen' };
-      } catch (err) {
-        lastErr = err;
-        const st = Number(err?.status || 0);
-        if (attempt < 2 && (st === 429 || (st >= 500 && st < 600))) {
-          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastErr;
-  } catch (err) {
-    const msg = String(err?.message || err);
-    if (/PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
-      return { ok: false, error: 'Chave da API Gemini inválida ou sem permissão.' };
-    }
-    if (/RESOURCE_EXHAUSTED/i.test(msg)) {
-      return { ok: false, error: 'Limite de requisições da API Gemini atingido no momento. Tente novamente em instantes.' };
-    }
-    return { ok: false, error: 'Não foi possível consultar o Gemini agora. Tente novamente.' };
-  }
-});
-
-const AI_FLASHCARD_INSTRUCTION = [
-  'Você é um especialista em elaboração de flashcards de alta retenção para concursos públicos no Brasil.',
-  'Crie flashcards atômicos, curtos, diretos e fiéis ao texto fornecido — sem inventar artigos, prazos ou dados.',
-  'Use HTML simples nos campos (<b>, <i>, <u>, <br>) seguindo esta convenção visual de cores do estudante:',
-  '- <b>negrito</b> (verde): regra principal, conceito-chave, resposta central.',
-  '- <i>itálico</i> (azul): termos técnicos, latim, exemplos ou detalhes complementares.',
-  '- <u>sublinhado</u> (vermelho): exceções, proibições, prazos críticos ou pegadinhas de prova.',
-  'Para cards do tipo "cloze", coloque o texto com omissões no campo "front" usando a sintaxe {{c1::trecho omitido}} (e opcionalmente {{c2::...}}) e deixe "back" vazio.',
-  'Para cards do tipo "basic", coloque uma pergunta direta em "front" e a resposta concisa em "back".',
-  'O campo "extra" é opcional para uma observação curta, súmula ou bizu.',
-].join('\n');
-
-ipcMain.handle('ai:generateFlashcards', async (_e, payload) => {
-  const body = payload && typeof payload === 'object' ? payload : {};
-  const text = typeof body.text === 'string' ? body.text.trim().slice(0, 6000) : '';
-  const subjectName = typeof body.subjectName === 'string' ? body.subjectName.trim().slice(0, 120) : '';
-  const topicTitle = typeof body.topicTitle === 'string' ? body.topicTitle.trim().slice(0, 160) : '';
-  const mode = body.mode === 'cloze' || body.mode === 'basic' ? body.mode : 'mixed';
-  const count = Math.max(1, Math.min(6, Number(body.count) || 3));
-
-  if (!text) {
-    return { ok: false, error: 'Envie um trecho ou texto de estudo para gerar flashcards.' };
-  }
-
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) {
-    return { ok: false, noKey: true, error: 'Chave da API Gemini não configurada neste ambiente.' };
-  }
-
-  try {
-    if (!genaiModPromise) genaiModPromise = import('@google/genai');
-    const { GoogleGenAI, ThinkingLevel, Type } = await genaiModPromise;
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-
-    const modeHint =
-      mode === 'cloze'
-        ? 'Crie todos os cards no formato "cloze" (omissão de palavras).'
-        : mode === 'basic'
-          ? 'Crie todos os cards no formato "basic" (frente e verso).'
-          : 'Misture formato "basic" e "cloze" escolhendo o melhor para cada ponto.';
-
-    const promptLines = [
-      subjectName ? `Matéria: ${subjectName}` : '',
-      topicTitle ? `Assunto: ${topicTitle}` : '',
-      `Quantidade desejada: ${count} flashcards. ${modeHint}`,
-      '',
-      'Texto base:',
-      '"""',
-      text,
-      '"""',
-    ].filter(Boolean).join('\n');
-
-    let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: promptLines,
-          config: {
-            systemInstruction: AI_FLASHCARD_INSTRUCTION,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  kind: { type: Type.STRING, description: '"basic" ou "cloze"' },
-                  front: { type: Type.STRING, description: 'Pergunta ou texto com {{c1::...}} em HTML simples (<b>, <i>, <u>, <br>).' },
-                  back: { type: Type.STRING, description: 'Resposta concisa em HTML simples (vazio quando kind for "cloze").' },
-                  extra: { type: Type.STRING, description: 'Observação ou bizu curto opcional.' },
-                },
-                required: ['kind', 'front', 'back'],
-              },
-            },
-          },
-        });
-        const raw = (response.text || '[]').trim();
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) throw new Error('Formato inválido.');
-        const cards = parsed
-          .filter((x) => x && typeof x === 'object' && typeof x.front === 'string' && x.front.trim())
-          .slice(0, 6)
-          .map((x) => ({
-            kind: x.kind === 'cloze' ? 'cloze' : 'basic',
-            front: String(x.front).trim(),
-            back: x.kind === 'cloze' ? '' : String(x.back || '').trim(),
-            extra: typeof x.extra === 'string' && x.extra.trim() ? x.extra.trim() : undefined,
-          }));
-        return { ok: true, cards };
-      } catch (err) {
-        lastErr = err;
-        const st = Number(err?.status || 0);
-        if (attempt < 2 && (st === 429 || (st >= 500 && st < 600))) {
-          await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastErr;
-  } catch (err) {
-    const msg = String(err?.message || err);
-    if (/PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
-      return { ok: false, error: 'Chave da API Gemini inválida ou sem permissão.' };
-    }
-    if (/RESOURCE_EXHAUSTED/i.test(msg)) {
-      return { ok: false, error: 'Limite de requisições da API Gemini atingido no momento. Tente novamente em instantes.' };
-    }
-    return { ok: false, error: 'Não foi possível gerar os flashcards com o Gemini agora. Tente novamente.' };
   }
 });
 

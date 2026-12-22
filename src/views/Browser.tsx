@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, ListChecks, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
@@ -7,11 +7,13 @@ import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { flashcardImageHtml } from '../lib/fsrs';
 import { startScreenSnip } from '../lib/snip';
-import { hostOf } from '../lib/util';
+import { hostOf, inkHex, pct } from '../lib/util';
+import { questionAccuracyColor } from '../lib/questionReview';
 import { useDelayedUnmount } from '../lib/motion';
 import {
   EXTRACT_WEB_SIGNALS_JS,
   detectStudyContextFromWebSignals,
+  getWebStudyContext,
   resolvePdfStudyContext,
   resolveSummaryStudyContext,
   setWebStudyContext,
@@ -20,9 +22,10 @@ import {
 } from '../lib/studyDetect';
 import { getBindingLabel, matchesKeybinding, type KeyEventLike } from '../lib/keybindings';
 import { hasOpenBlockingOverlay, hasOpenBlockingPopup, isTextInputTarget } from '../lib/uiGuards';
-import { useMenu } from '../components/ui';
-import { PdfReader } from './Pdfs';
-import { SummaryReader } from './Summaries';
+import { Modal, Select, useMenu } from '../components/ui';
+
+const PdfReader = lazy(() => import('./Pdfs').then((m) => ({ default: m.PdfReader })));
+const SummaryReader = lazy(() => import('./Summaries').then((m) => ({ default: m.SummaryReader })));
 
 const NEW = 'vertice:new';
 const frames = new Map<string, any>();
@@ -34,7 +37,7 @@ export function openNewTab() {
 }
 
 export default function Browser({ visible }: { visible: boolean }) {
-  const { tabs, active, closedHistory, activate, close, closeOthers, reopenClosed, duplicate, togglePin, cycleTab, patch, move } = useWeb();
+  const { tabs, active, closedHistory, activate, close, closeOthers, reopenClosed, duplicate, togglePin, patch, move } = useWeb();
   const webPdfId = useStore((s) => s.webPdfId);
   const webSummaryId = useStore((s) => s.webSummaryId);
   const pdfsRaw = useStore((s) => s.data.pdfs);
@@ -73,6 +76,13 @@ export default function Browser({ visible }: { visible: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [dragTab, setDragTab] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
   const [suppressTabAnim, setSuppressTabAnim] = useState(false);
+  const [logQModal, setLogQModal] = useState<{
+    subjectId?: string;
+    topicId?: string;
+    detected: boolean;
+    sourceUrl?: string;
+    sourceTitle?: string;
+  } | null>(null);
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const addrRef = useRef<HTMLInputElement>(null);
@@ -90,6 +100,39 @@ export default function Browser({ visible }: { visible: boolean }) {
 
   // Mantém a ordem de montagem dos <webview> estável para que arrastar abas nunca recarregue a página
   const liveTabs = useMemo(() => tabs.filter((t) => !t.closing), [tabs]);
+  const [loadedTabIds, setLoadedTabIds] = useState<Set<string>>(() => (
+    visible && active ? new Set([active]) : new Set()
+  ));
+
+  useEffect(() => {
+    if (!visible || !active) return;
+    setLoadedTabIds((prev) => {
+      if (prev.has(active)) return prev;
+      const next = new Set(prev);
+      next.add(active);
+      return next;
+    });
+  }, [visible, active]);
+
+  useEffect(() => {
+    const alive = new Set(liveTabs.map((t) => t.id));
+    setLoadedTabIds((prev) => {
+      let changed = false;
+      for (const id of prev) {
+        if (!alive.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (alive.has(id)) next.add(id);
+      }
+      return next;
+    });
+  }, [liveTabs]);
+
   const orderedStageTabs = useMemo(() => {
     const byId = new Map(liveTabs.map((t) => [t.id, t]));
     const nextOrder = frameOrderRef.current.filter((id) => byId.has(id));
@@ -719,6 +762,32 @@ export default function Browser({ visible }: { visible: boolean }) {
             spellCheck={false} aria-label="Endereço" />
         </form>
         <button
+          className="web-pdf-btn"
+          onClick={() => {
+            if (tab?.id) probeActiveRef.current(tab.id, true);
+            const fallbackCtx = tab && tab.current !== NEW
+              ? detectStudyContextFromWebSignals({ title: tab.title, url: tab.current }, subjects)
+              : {};
+            const liveCtx = getWebStudyContext();
+            const ctx: WebStudyContext = {
+              subjectId: lastDetectedCtxRef.current.subjectId || liveCtx.subjectId || fallbackCtx.subjectId,
+              topicId: lastDetectedCtxRef.current.topicId || liveCtx.topicId || fallbackCtx.topicId,
+            };
+            setLogQModal({
+              subjectId: ctx.subjectId,
+              topicId: ctx.topicId,
+              detected: Boolean(ctx.subjectId),
+              sourceUrl: tab && tab.current !== NEW ? tab.current : undefined,
+              sourceTitle: tab && tab.current !== NEW ? (tab.title || hostOf(tab.current)) : undefined,
+            });
+          }}
+          title="Registrar total e acertos de questões feitas neste site"
+          aria-label="Registrar questões"
+        >
+          <ListChecks size={14} />
+          <span>Registrar questões</span>
+        </button>
+        <button
           className={`web-pdf-btn${webSummary ? ' on' : ''}`}
           onClick={openSummaryMenu}
           title={webSummary ? `Resumo ao lado: ${webSummary.title}` : 'Abrir um resumo ao lado do navegador'}
@@ -749,9 +818,12 @@ export default function Browser({ visible }: { visible: boolean }) {
           onMouseDown={() => setPaneFocus('web')}
           onContextMenu={handleStageContextMenu}
         >
-          {orderedStageTabs.map((t) => (t.current === NEW && t.url === NEW
-            ? (t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null)
-            : (
+          {orderedStageTabs.map((t) => {
+            if (t.current === NEW && t.url === NEW) {
+              return t.id === active ? <NewTab key={t.id} onPick={(url, title, favicon) => patch(t.id, { url: normalizeUrl(url), current: normalizeUrl(url), title, favicon, loading: true })} /> : null;
+            }
+            if (!loadedTabIds.has(t.id) && !(visible && t.id === active)) return null;
+            return (
               <Frame
                 key={t.id + t.url}
                 tab={t}
@@ -759,7 +831,8 @@ export default function Browser({ visible }: { visible: boolean }) {
                 onProbe={(id, force) => probeActiveRef.current(id, force)}
                 onFocusWeb={() => setPaneFocus('web')}
               />
-            )))}
+            );
+          })}
           {!tab && <NewTab onPick={(url, title, favicon) => useWeb.getState().open(url, { title, favicon })} />}
         </div>
         {activeSide && (
@@ -772,6 +845,7 @@ export default function Browser({ visible }: { visible: boolean }) {
               onMouseDown={startResize}
             />
             <div className={`web-pdf-pane${sideClosing ? ' closing' : ''}`} onMouseDown={() => setPaneFocus('pdf')}>
+              <Suspense fallback={null}>
               {activeSide.kind === 'pdf' ? (
                 <PdfReader
                   key={activeSide.doc.id}
@@ -794,6 +868,7 @@ export default function Browser({ visible }: { visible: boolean }) {
                   onCloseSplit={() => openWebSummary(null)}
                 />
               )}
+              </Suspense>
             </div>
           </>
         )}
@@ -802,7 +877,154 @@ export default function Browser({ visible }: { visible: boolean }) {
       {sumMenu.node}
       {tabCtxMenu.node}
       {stageCtxMenu.node}
+      {logQModal && (
+        <LogBrowserQuestionsModal
+          initial={logQModal}
+          onClose={() => setLogQModal(null)}
+        />
+      )}
     </div>
+  );
+}
+
+function LogBrowserQuestionsModal({
+  initial,
+  onClose,
+}: {
+  initial: { subjectId?: string; topicId?: string; detected: boolean; sourceUrl?: string; sourceTitle?: string };
+  onClose: () => void;
+}) {
+  const subjects = useStore((s) => s.data.subjects);
+  const { addQuestionLog, notify } = useStore.getState();
+
+  const [subjectId, setSubjectId] = useState<string>(initial.subjectId || '');
+  const [topicId, setTopicId] = useState<string>(initial.topicId || '');
+  const [totalStr, setTotalStr] = useState<string>('');
+  const [correctStr, setCorrectStr] = useState<string>('');
+
+  const selectedSubject = useMemo(
+    () => subjects.find((s) => s.id === subjectId) || null,
+    [subjects, subjectId],
+  );
+
+  const total = Math.floor(Number(totalStr));
+  const correct = Math.floor(Number(correctStr));
+  const totalValid = totalStr.trim() !== '' && Number.isFinite(total) && total >= 1 && total <= 5000;
+  const correctValid = correctStr.trim() !== '' && Number.isFinite(correct) && correct >= 0 && (!totalValid || correct <= total);
+  const canSave = totalValid && correctValid;
+  const rate = canSave ? pct(correct, total) : null;
+  const exceedsTotal = totalValid && correctStr.trim() !== '' && Number.isFinite(correct) && correct > total;
+
+  const submit = (close: () => void) => {
+    if (!canSave) return;
+    addQuestionLog({
+      subjectId: subjectId || undefined,
+      topicId: subjectId && topicId ? topicId : undefined,
+      total,
+      correct,
+      sourceUrl: initial.sourceUrl,
+      sourceTitle: initial.sourceTitle,
+    });
+    notify(`${correct}/${total} ${total === 1 ? 'questão registrada' : 'questões registradas'} (${pct(correct, total)}%).`);
+    close();
+  };
+
+  return (
+    <Modal
+      title="Registrar questões"
+      onClose={onClose}
+      footer={(close) => (
+        <>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
+          <button className="btn primary" disabled={!canSave} onClick={() => submit(close)}>
+            Salvar registro
+          </button>
+        </>
+      )}
+    >
+      {(close) => (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div>
+              <label className="label" htmlFor="web-q-total">Total de questões</label>
+              <input
+                id="web-q-total"
+                type="number"
+                min={1}
+                max={5000}
+                className="field num"
+                autoFocus
+                placeholder="Ex.: 20"
+                value={totalStr}
+                onChange={(e) => setTotalStr(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && canSave) submit(close); }}
+              />
+            </div>
+            <div>
+              <label className="label" htmlFor="web-q-correct">Acertos</label>
+              <input
+                id="web-q-correct"
+                type="number"
+                min={0}
+                max={totalValid ? total : 5000}
+                className="field num"
+                placeholder="Ex.: 16"
+                value={correctStr}
+                onChange={(e) => setCorrectStr(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && canSave) submit(close); }}
+              />
+            </div>
+          </div>
+
+          {exceedsTotal ? (
+            <p className="hint" style={{ color: 'var(--red)', margin: 0 }}>
+              Os acertos não podem ser maiores que o total de questões.
+            </p>
+          ) : rate !== null ? (
+            <p className="hint num" style={{ margin: 0 }}>
+              Aproveitamento: <b style={{ color: questionAccuracyColor(rate) }}>{rate}%</b> ({correct} {correct === 1 ? 'acerto' : 'acertos'} · {total - correct} {total - correct === 1 ? 'erro' : 'erros'})
+            </p>
+          ) : null}
+
+          <div>
+            <label className="label">Matéria</label>
+            <Select
+              value={subjectId}
+              onChange={(val) => {
+                setSubjectId(val);
+                setTopicId('');
+              }}
+              ariaLabel="Matéria das questões"
+              options={[
+                { value: '', label: 'Sem matéria' },
+                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+              ]}
+            />
+          </div>
+
+          {selectedSubject && selectedSubject.topics.length > 0 && (
+            <div>
+              <label className="label">Assunto</label>
+              <Select
+                value={topicId}
+                onChange={(val) => setTopicId(val)}
+                ariaLabel="Assunto das questões"
+                options={[
+                  { value: '', label: 'Sem assunto específico' },
+                  ...selectedSubject.topics.map((t) => ({ value: t.id, label: t.title })),
+                ]}
+              />
+            </div>
+          )}
+
+          <p className="hint" style={{ margin: 0 }}>
+            {initial.detected
+              ? 'Matéria e assunto preenchidos automaticamente pela página atual. Entra nas estatísticas do Início, de Matérias e de Questões.'
+              : 'Entra nas mesmas estatísticas do Início, de Matérias e de Questões.'}
+          </p>
+        </>
+      )}
+    </Modal>
   );
 }
 
@@ -857,7 +1079,7 @@ function Frame({
       </div>
     );
   }
-  return <webview ref={ref} className={`web-frame${active ? ' on' : ''}`} src={tab.url} partition="persist:vertice-web" allowpopups />;
+  return <webview ref={ref} className={`web-frame${active ? ' on' : ''}`} src={tab.url} partition="persist:vertice-web" allowpopups="true" />;
 }
 
 function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: string) => void }) {

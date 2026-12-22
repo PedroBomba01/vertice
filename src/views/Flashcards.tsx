@@ -76,12 +76,12 @@ import {
   isBuriedToday,
   isSameMultiCardNote,
   normalizeTagPath,
+  parseLearningStepsDetailed,
   parseTagInput,
   previewRatings,
   removeTagPathFromList,
   renameTagPathInList,
   renderAllClozesHtml,
-  renderClozeHtml,
   renderFlashcardHtml,
   renderInteractiveFlashcardHtml,
   resolveDeckFlashcardSettings,
@@ -409,7 +409,10 @@ export default function Flashcards({
     return () => clearInterval(id);
   }, [hasLearningCards, reviewScope]);
 
-  const todayIndex = useMemo(() => indexTodayLogsByDeck(allLogs, nowTick), [allLogs, nowTick]);
+  const todayIndex = useMemo(
+    () => indexTodayLogsByDeck(allLogs, nowTick, fcSettings.dayRolloverHour),
+    [allLogs, nowTick, fcSettings.dayRolloverHour],
+  );
   const todayCounts = useMemo(
     () => (scopeSubjectId ? todayCountsForDecks(todayIndex, [scopeSubjectId]) : todayIndex.all),
     [todayIndex, scopeSubjectId],
@@ -1257,6 +1260,7 @@ export default function Flashcards({
               logs={allLogs}
               now={nowTick}
               scopeSubjectId={scopeSubjectId}
+              rolloverHour={fcSettings.dayRolloverHour}
             />
             </>
           ) : (
@@ -1640,18 +1644,20 @@ function ReviewsPerDayChart({
   logs,
   now,
   scopeSubjectId,
+  rolloverHour,
 }: {
   logs: FlashcardReviewLog[];
   now: number;
   scopeSubjectId?: string;
+  rolloverHour?: number;
 }) {
   const [rangeDays, setRangeDays] = useState<14 | 30 | 90>(30);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [hover, setHover] = useState<number | null>(null);
 
   const series = useMemo(
-    () => buildDailyReviewSeries(logs, rangeDays, now, scopeSubjectId),
-    [logs, rangeDays, now, scopeSubjectId],
+    () => buildDailyReviewSeries(logs, rangeDays, now, scopeSubjectId, rolloverHour),
+    [logs, rangeDays, now, scopeSubjectId, rolloverHour],
   );
 
   const summary = useMemo(() => {
@@ -2506,6 +2512,7 @@ function DeckSettingsModal({
   const [desiredRetention, setDesiredRetention] = useState(effective.desiredRetention);
   const [maxIntervalDraft, setMaxIntervalDraft] = useState(String(effective.maxIntervalDays));
   const [learningSteps, setLearningSteps] = useState(effective.learningSteps);
+  const [stepsError, setStepsError] = useState<string | null>(null);
   const [burySiblings, setBurySiblings] = useState(effective.burySiblings);
 
   const hasCustom = Boolean(override);
@@ -2520,8 +2527,19 @@ function DeckSettingsModal({
       ? Math.max(1, Math.min(36500, parsedMax))
       : effective.maxIntervalDays;
     if (resolvedMax !== globalSettings.maxIntervalDays) next.maxIntervalDays = resolvedMax;
-    if (learningSteps.trim() && learningSteps.trim() !== globalSettings.learningSteps) {
-      next.learningSteps = learningSteps.trim();
+    const cleanSteps = learningSteps.trim();
+    if (cleanSteps) {
+      const parsedSteps = parseLearningStepsDetailed(cleanSteps);
+      if (!parsedSteps.valid) {
+        const msg = parsedSteps.error || 'Passos inválidos. Use m, h ou d (ex.: 1m 10m ou 10m 1d).';
+        setStepsError(msg);
+        useStore.getState().notify(msg);
+        return;
+      }
+      setStepsError(null);
+      if (parsedSteps.normalized !== globalSettings.learningSteps) {
+        next.learningSteps = parsedSteps.normalized;
+      }
     }
     if (burySiblings !== globalSettings.burySiblings) next.burySiblings = burySiblings;
     onSave(Object.keys(next).length > 0 ? next : null);
@@ -2613,14 +2631,15 @@ function DeckSettingsModal({
         <div className="fc-deck-set-row">
           <div>
             <div className="t">Passos de aprendizagem</div>
-            <div className="d">Padrão global: {globalSettings.learningSteps}</div>
+            <div className="d">Aceita m, h e d (ex.: 10m 1d). Padrão global: {globalSettings.learningSteps}</div>
+            {stepsError && <div className="d" style={{ color: 'var(--red)', marginTop: 4 }}>{stepsError}</div>}
           </div>
           <input
             className="field"
-            style={{ width: 110 }}
+            style={{ width: 120 }}
             value={learningSteps}
-            onChange={(e) => setLearningSteps(e.target.value)}
-            placeholder="1 10"
+            onChange={(e) => { setLearningSteps(e.target.value); if (stepsError) setStepsError(null); }}
+            placeholder="1m 10m"
           />
         </div>
         <div className="fc-deck-set-row">
@@ -2786,12 +2805,14 @@ function ReviewSession({
     [fcSettings, scope.subjectId],
   );
 
+  const examDate = useStore((s) => s.data.settings.examDate);
+
   const scopeTodayCounts = useMemo(() => {
-    const idx = indexTodayLogsByDeck(allLogs || [], now);
+    const idx = indexTodayLogsByDeck(allLogs || [], now, fcSettings.dayRolloverHour);
     if (scope.subjectIds?.length) return todayCountsForDecks(idx, scope.subjectIds);
     if (scope.subjectId) return todayCountsForDecks(idx, [scope.subjectId]);
     return idx.all;
-  }, [allLogs, now, scope.subjectId, scope.subjectIds]);
+  }, [allLogs, now, fcSettings.dayRolloverHour, scope.subjectId, scope.subjectIds]);
 
   const breakdown = useMemo(
     () =>
@@ -2858,8 +2879,8 @@ function ReviewSession({
     [fcSettings, currentCard],
   );
   const previews = useMemo(
-    () => (currentCard ? previewRatings(currentCard, now, currentCardSettings) : null),
-    [currentCard, now, currentCardSettings],
+    () => (currentCard ? previewRatings(currentCard, now, currentCardSettings, examDate) : null),
+    [currentCard, now, currentCardSettings, examDate],
   );
 
   const scopeFallbackSubjectId =

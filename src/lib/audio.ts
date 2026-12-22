@@ -333,18 +333,3 @@ export function setAmbient(id: AmbientId, volume: number) {
   gain.gain.setTargetAtTime(volume * 0.9, c.currentTime, 0.25);
   layers[id] = { src, gain };
 }
-
-export function chime() {
-  const c = ac();
-  const t = c.currentTime;
-  [[880, 0], [1318.5, 0.18], [1760, 0.36]].forEach(([f, dt]) => {
-    const o = c.createOscillator();
-    const g = c.createGain();
-    o.type = 'sine'; o.frequency.value = f;
-    g.gain.setValueAtTime(0, t + dt);
-    g.gain.linearRampToValueAtTime(0.18, t + dt + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dt + 1.4);
-    o.connect(g); g.connect(c.destination);
-    o.start(t + dt); o.stop(t + dt + 1.5);
-  });
-}

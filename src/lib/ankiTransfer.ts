@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import type { Flashcard, FlashcardKind, FlashcardOcclusion, FlashcardSettings, Subject } from './types';
+import type { Flashcard, FlashcardKind, FlashcardOcclusion, FlashcardSettings, FlashcardState, Subject } from './types';
 import {
   extractClozeIndices,
   extractOcclusionGroups,
@@ -12,6 +12,16 @@ import {
   sanitizeFlashcardOcclusion,
   stripHtmlToText,
 } from './fsrs';
+
+export interface ImportedCardScheduling {
+  state: FlashcardState;
+  dueAt: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  stability?: number;
+  difficulty?: number;
+}
 
 export interface ImportedCardDraft {
   kind: FlashcardKind;
@@ -26,6 +36,8 @@ export interface ImportedCardDraft {
   deckTopic?: string;
   noteType?: string;
   guid?: string;
+  scheduling?: ImportedCardScheduling;
+  schedulingByCloze?: Record<number, ImportedCardScheduling>;
 }
 
 export interface DetectedAnkiDeck {
@@ -39,6 +51,7 @@ export interface ParsedAnkiImport {
   format: 'json' | 'anki-txt' | 'apkg' | 'delimited';
   detectedDecks: DetectedAnkiDeck[];
   hasDeckColumn: boolean;
+  hasScheduling?: boolean;
   skippedCount: number;
   error?: string;
 }
@@ -415,7 +428,7 @@ export function normalizeAnkiHtml(raw: string, isHtml = true): string {
         'tbody', 'tr', 'th', 'td', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'img',
       ],
       ALLOWED_ATTR: ['class', 'style', 'color', 'alt', 'src'],
-      ALLOWED_URI_REGEXP: /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i,
+      ALLOWED_URI_REGEXP: /^(?:data:image\/(?:png|jpeg|jpg|webp|gif);base64,|vertice-fc-img:\/\/img\/[a-f0-9]{64}\.(?:png|jpg|jpeg|webp|gif|bmp|avif|svg)$)/i,
     });
     normalized = normalizeAnkiHtmlDom(preSafe);
   } else {

@@ -6,6 +6,43 @@ import { DEMO_SUMMARY_ASSETS } from './demo';
 import { restoreLocalPrefs, snapshotLocalPrefs } from './localPrefs';
 import { captureRectInBrowser, type CaptureRect } from './snip';
 import type { WebKeybindingDescriptor } from './keybindings';
+import {
+  buildBackupZip,
+  unpackBackupZip,
+  type BackupPdfNotesEntry,
+  type PreparedBackup,
+} from './backup';
+import type { FlashcardReviewLog } from './types';
+
+export type { BackupPdfNotesEntry, PreparedBackup };
+
+export type DataLoadResult =
+  | { status: 'ok'; data: any; attempts?: number }
+  | { status: 'missing'; attempts?: number }
+  | {
+      status: 'recovered';
+      data: any;
+      backupDate: string;
+      backupFile: string;
+      backupTimestamp: number;
+      error: string;
+      attempts?: number;
+    }
+  | {
+      status: 'error';
+      error: string;
+      attempts?: number;
+    };
+
+export interface PowerPausePayload {
+  reason: 'suspend' | 'lock-screen';
+  at: number;
+}
+
+export interface ExportBackupResult {
+  ok: boolean;
+  skipped?: string[];
+}
 
 export type WebKeyPayload = {
   key: string;
@@ -71,35 +108,25 @@ export type AiExplainResult =
   | { ok: true; text: string; model?: string }
   | { ok: false; error: string; noKey?: boolean };
 
-export interface AiFlashcardRequest {
-  text: string;
-  subjectName?: string;
-  topicTitle?: string;
-  mode?: 'mixed' | 'basic' | 'cloze';
-  count?: number;
-}
-
-export interface AiGeneratedFlashcard {
-  kind: 'basic' | 'cloze';
-  front: string;
-  back: string;
-  extra?: string;
-}
-
-export type AiFlashcardResult =
-  | { ok: true; cards: AiGeneratedFlashcard[] }
-  | { ok: false; error: string; noKey?: boolean };
-
 export interface Bridge {
   native: boolean;
   platform: string;
-  load(): Promise<any | null>;
-  save(data: any): Promise<{ ok: boolean; error?: string }>;
+  load(): Promise<DataLoadResult>;
+  resolveDataRecovery?(action: 'retry' | 'unlock'): Promise<DataLoadResult | { ok: boolean }>;
+  save(data: any): Promise<{ ok: boolean; error?: string; blocked?: boolean }>;
   saveSync(data: any): boolean;
   onDownload(fn: (p: { ok: boolean; path: string; name: string; pdf: boolean }) => void): (() => void) | void;
   openDataFolder(): Promise<string>;
-  exportBackup(json: string): Promise<boolean>;
-  importBackup(): Promise<string | null>;
+  exportBackup(json: string, pdfs?: { path: string; name: string }[]): Promise<ExportBackupResult>;
+  importBackup(): Promise<PreparedBackup | null>;
+  applyBackupExtras(prepared: PreparedBackup): Promise<{ skipped: string[] }>;
+  pickBackupFolder(): Promise<string | null>;
+  writeAutoBackup(opts: {
+    dir: string;
+    json: string;
+    pdfs?: { path: string; name: string }[];
+    maxKeep?: number;
+  }): Promise<{ ok: boolean; filePath?: string; fileName?: string; skipped?: string[]; error?: string }>;
   notify(title: string, body: string): Promise<boolean>;
   external(url: string): Promise<boolean>;
   pdfPick(): Promise<{ path: string; name: string }[]>;
@@ -114,14 +141,14 @@ export interface Bridge {
   audioPick(): Promise<{ path: string; name: string }[]>;
   audioRead(p: string): Promise<{ ok: true; data: Uint8Array; mime: string } | { ok: false; error: string }>;
   youtubeMeta(videoId: string): Promise<string | null>;
-  videoPick(): Promise<{ path: string; name: string }[]>;
-  videoPickFolder(): Promise<{ path: string; name: string }[]>;
-  videoRegister(paths: string[]): Promise<boolean>;
-  videoStreamUrl(p: string): string | null;
-  videoExists(p: string): Promise<boolean>;
-  videoOpenExternal(p: string): Promise<boolean>;
-  videoReveal(p: string): Promise<boolean>;
-  youtubePlaylist(listId: string): Promise<{ videoId: string; title: string }[]>;
+  fcLogsLoad(): Promise<FlashcardReviewLog[]>;
+  fcLogsAppend(log: FlashcardReviewLog): Promise<boolean>;
+  fcLogsDelete(id: string): Promise<boolean>;
+  fcLogsMigrate(logs: FlashcardReviewLog[]): Promise<FlashcardReviewLog[]>;
+  fcLogsReplace(logs: FlashcardReviewLog[]): Promise<boolean>;
+  fcImageSaveSync(dataUrl: string): string | null;
+  fcImagesLoadAll(): Promise<{ images: Record<string, string>; skipped: string[] }>;
+  fcImagesRestoreAll(images: Record<string, string>): Promise<{ skipped: string[] }>;
   newsPci(region: string): Promise<{ ok: true; items: { id?: string; url: string; title: string; date?: string; time?: string; publishedAt?: number; image?: string }[]; fetchedAt: number } | { ok: false; error: string }>;
   updateCheck(): Promise<boolean>;
   updateGet(): Promise<UpdateState>;
@@ -140,10 +167,11 @@ export interface Bridge {
   captureRect(rect: CaptureRect): Promise<string | null>;
   askAi(payload: AiExplainRequest, signal?: AbortSignal): Promise<AiExplainResult>;
   injectAiWebview?(payload: { webContentsId: number; text?: string; images?: string[]; autoSubmit?: boolean }): Promise<{ ok: boolean; submitted?: boolean; reason?: string }>;
-  generateFlashcards(payload: AiFlashcardRequest, signal?: AbortSignal): Promise<AiFlashcardResult>;
   setTheme?(theme: 'dark' | 'light'): Promise<boolean>;
   timerSync?(state: TimerOverlayState): void;
   onTimerAction?(fn: (action: 'pause') => void): (() => void) | void;
+  onPowerPause?(fn: (payload: PowerPausePayload) => void): (() => void) | void;
+  getSystemIdleTime?(): Promise<number>;
   summarySaveAssets(summaryId: string, assets: SummaryAssetFile[]): Promise<boolean>;
   summaryLoadAssets(summaryId: string): Promise<Record<string, string>>;
   summaryDeleteAssets(summaryId: string): Promise<boolean>;
@@ -153,7 +181,7 @@ export interface Bridge {
   summaryExport(opts: { summaryId: string; fileName: string; markdown: string }): Promise<boolean>;
 }
 
-const w = window as any;
+const w = (typeof window !== 'undefined' ? window : {}) as any;
 const KEY = 'vertice-data';
 const SUMMARY_ASSET_PREFIX = 'vertice-summary-assets:';
 const VALID_SUMMARY_ID = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -348,71 +376,6 @@ async function buildSummaryZip(fileName: string, markdown: string, assets: Recor
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-async function buildBackupZip(
-  json: string,
-  allAssets: Record<string, Record<string, string>>,
-  localPrefs?: Record<string, string>,
-): Promise<Uint8Array> {
-  const zip = new JSZip();
-  zip.file('vertice-data.json', json);
-  if (localPrefs && Object.keys(localPrefs).length > 0) {
-    zip.file('vertice-prefs.json', JSON.stringify(localPrefs, null, 2));
-  }
-  for (const [summaryId, map] of Object.entries(allAssets)) {
-    if (!VALID_SUMMARY_ID.test(summaryId)) continue;
-    for (const [relPath, dataUrl] of Object.entries(map)) {
-      const clean = sanitizeRelPath(relPath);
-      if (!clean || !IMG_MIME_BY_EXT[extOf(clean)]) continue;
-      const bytes = dataUrlToBytes(dataUrl);
-      if (bytes) zip.file(`resumos/${summaryId}/${clean}`, bytes);
-    }
-  }
-  return zip.generateAsync({ type: 'uint8array' });
-}
-
-async function unpackBackupZip(
-  bytes: Uint8Array,
-): Promise<{ json: string; allAssets: Record<string, Record<string, string>>; localPrefs?: Record<string, string> } | null> {
-  try {
-    const zip = await JSZip.loadAsync(bytes);
-    const dataEntry = zip.file('vertice-data.json') || Object.values(zip.files).find((f) => !f.dir && /\.json$/i.test(f.name) && f.name !== 'vertice-prefs.json');
-    if (!dataEntry) return null;
-    const json = await dataEntry.async('string');
-    let localPrefs: Record<string, string> | undefined;
-    const prefsEntry = zip.file('vertice-prefs.json');
-    if (prefsEntry) {
-      try {
-        const parsed = JSON.parse(await prefsEntry.async('string'));
-        if (parsed && typeof parsed === 'object') localPrefs = parsed;
-      } catch {}
-    }
-    const allAssets: Record<string, Record<string, string>> = {};
-    let count = 0;
-    let totalBytes = 0;
-    for (const ent of Object.values(zip.files)) {
-      if (ent.dir || count >= MAX_IMPORT_FILES * 5 || totalBytes >= MAX_IMPORT_TOTAL_BYTES * 2) continue;
-      const safe = sanitizeRelPath(ent.name);
-      if (!safe || !safe.startsWith('resumos/')) continue;
-      const parts = safe.split('/');
-      if (parts.length < 3) continue;
-      const summaryId = parts[1];
-      if (!VALID_SUMMARY_ID.test(summaryId)) continue;
-      const rel = parts.slice(2).join('/');
-      const mime = IMG_MIME_BY_EXT[extOf(rel)];
-      if (!mime) continue;
-      const buf = await ent.async('uint8array');
-      if (buf.byteLength > MAX_ASSET_BYTES) continue;
-      totalBytes += buf.byteLength;
-      count++;
-      allAssets[summaryId] = allAssets[summaryId] || {};
-      allAssets[summaryId][rel] = `data:${mime};base64,${bytesToBase64(buf)}`;
-    }
-    return { json, allAssets, localPrefs };
-  } catch {
-    return null;
-  }
-}
-
 function openExternalUrlSafe(raw: string) {
   const href = /^https?:/i.test(raw) ? raw : 'https://' + raw;
   const a = document.createElement('a');
@@ -448,10 +411,60 @@ function readAsDataURL(f: File): Promise<string> {
 }
 
 // Na prévia, PDFs, áudios e imagens grandes de resumos ficam no cache local (e localStorage)
+const FC_LOGS_KEY = 'vertice-flashcard-logs';
 const memPdfs = new Map<string, Uint8Array>();
 const memAudio = new Map<string, { data: Uint8Array; mime: string }>();
-const memVideoUrls = new Map<string, string>();
 const memSummaryAssets = new Map<string, Record<string, string>>();
+
+function parseWebFlashcardLogsJsonl(raw: string): FlashcardReviewLog[] {
+  const byId = new Map<string, FlashcardReviewLog>();
+  const order: string[] = [];
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const obj = JSON.parse(t);
+      if (!obj || typeof obj !== 'object') continue;
+      if (obj.op === 'del' && typeof obj.id === 'string') {
+        byId.delete(obj.id);
+        continue;
+      }
+      if (typeof obj.id !== 'string' || !obj.id) continue;
+      if (!byId.has(obj.id)) order.push(obj.id);
+      byId.set(obj.id, obj as FlashcardReviewLog);
+    } catch {}
+  }
+  const out: FlashcardReviewLog[] = [];
+  for (const id of order) {
+    const item = byId.get(id);
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+function serializeWebFlashcardLogsJsonl(logs: FlashcardReviewLog[]): string {
+  const lines: string[] = [];
+  for (const log of logs || []) {
+    if (!log || typeof log !== 'object' || typeof log.id !== 'string' || !log.id) continue;
+    lines.push(JSON.stringify(log));
+  }
+  return lines.length ? `${lines.join('\n')}\n` : '';
+}
+
+function webReadFlashcardLogsRaw(): string {
+  try {
+    return localStorage.getItem(FC_LOGS_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function webWriteFlashcardLogsRaw(raw: string): void {
+  try {
+    if (!raw) localStorage.removeItem(FC_LOGS_KEY);
+    else localStorage.setItem(FC_LOGS_KEY, raw);
+  } catch {}
+}
 
 function webLoadSummaryAssets(summaryId: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -528,10 +541,78 @@ function pickLocalFiles(accept: string, directory = false): Promise<File[]> {
   });
 }
 
+function webLoadAllPdfNotes(pdfs?: { path: string; name: string }[]): { entries: BackupPdfNotesEntry[]; skipped: string[] } {
+  const entries: BackupPdfNotesEntry[] = [];
+  const skipped: string[] = [];
+  const seen = new Set<string>();
+  const addFromPath = (p: string, name?: string) => {
+    const key = p.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    try {
+      const raw = localStorage.getItem('vertice-pdf:' + p);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const fileName = p.split(/[\\/]/).pop() || name || 'documento.pdf';
+        entries.push({ path: p, fileName, notes: parsed });
+      }
+    } catch {
+      skipped.push(`Anotações de ${name || p}: falha ao ler`);
+    }
+  };
+  for (const item of pdfs || []) addFromPath(item.path, item.name);
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith('vertice-pdf:')) continue;
+      addFromPath(k.slice('vertice-pdf:'.length));
+    }
+  } catch {}
+  return { entries, skipped };
+}
+
+function webRestoreAllPdfNotes(entries: BackupPdfNotesEntry[]): { skipped: string[] } {
+  const skipped: string[] = [];
+  for (const entry of entries || []) {
+    if (!entry?.path || !Array.isArray(entry.notes) || !entry.notes.length) continue;
+    try {
+      localStorage.setItem('vertice-pdf:' + entry.path, JSON.stringify(entry.notes));
+    } catch {
+      skipped.push(`Anotações de ${entry.fileName || entry.path}: falha ao gravar`);
+    }
+  }
+  return { skipped };
+}
+
+let webLastActivityAt = Date.now();
+if (typeof window !== 'undefined' && !w.vertice) {
+  const touch = () => { webLastActivityAt = Date.now(); };
+  for (const ev of ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'] as const) {
+    window.addEventListener(ev, touch, { passive: true });
+  }
+}
+
 const web: Bridge = {
   native: false,
   platform: 'web',
-  async load() { try { const s = localStorage.getItem(KEY); return s ? JSON.parse(s) : null; } catch { return null; } },
+  async load(): Promise<DataLoadResult> {
+    try {
+      const s = localStorage.getItem(KEY);
+      if (s === null) return { status: 'missing' };
+      const parsed = JSON.parse(s);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { status: 'error', error: 'Dados salvos no navegador estão inválidos.' };
+      }
+      return { status: 'ok', data: parsed };
+    } catch (e: any) {
+      return { status: 'error', error: String(e?.message || e) };
+    }
+  },
+  async resolveDataRecovery(action) {
+    if (action === 'retry') return web.load();
+    return { ok: true };
+  },
   async save(data) {
     try {
       localStorage.setItem(KEY, JSON.stringify(data));
@@ -543,31 +624,55 @@ const web: Bridge = {
   saveSync(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch { return false; } },
   onDownload() { return () => {}; },
   async openDataFolder() { return 'localStorage'; },
-  async exportBackup(json) {
+  async exportBackup(json, pdfs) {
     const stamp = new Date().toISOString().slice(0, 10);
     const allAssets = webLoadAllSummaryAssets();
     const prefs = snapshotLocalPrefs();
-    const hasExtra = Object.values(allAssets).some((m) => Object.keys(m).length > 0) || Object.keys(prefs).length > 0;
+    const pdfNotesRes = webLoadAllPdfNotes(pdfs);
+    const flashcardLogsRaw = webReadFlashcardLogsRaw();
+    const hasExtra =
+      Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
+      Object.keys(prefs).length > 0 ||
+      pdfNotesRes.entries.length > 0 ||
+      Boolean(flashcardLogsRaw.trim());
     if (hasExtra) {
-      const bytes = await buildBackupZip(json, allAssets, prefs);
-      downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `vertice-backup-${stamp}.zip`);
+      const built = await buildBackupZip(json, allAssets, prefs, pdfNotesRes.entries, {
+        flashcardLogsRaw,
+      });
+      downloadBlob(new Blob([built.bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `vertice-backup-${stamp}.zip`);
+      return { ok: true, skipped: [...pdfNotesRes.skipped, ...built.skipped] };
     } else {
       downloadBlob(new Blob([json], { type: 'application/json' }), `vertice-backup-${stamp}.json`);
+      return { ok: true, skipped: pdfNotesRes.skipped };
     }
-    return true;
   },
   async importBackup() {
     const f = await pickLocalFile('.zip,.json');
     if (!f) return null;
     if (/\.zip$/i.test(f.name)) {
-      const unpacked = await unpackBackupZip(new Uint8Array(await f.arrayBuffer()));
-      if (!unpacked) return null;
-      webRestoreAllSummaryAssets(unpacked.allAssets);
-      if (unpacked.localPrefs) restoreLocalPrefs(unpacked.localPrefs);
-      return unpacked.json;
+      return unpackBackupZip(new Uint8Array(await f.arrayBuffer()));
     }
-    return f.text();
+    return { json: await f.text(), allAssets: {}, pdfNotes: [], skipped: [] };
   },
+  async applyBackupExtras(prepared) {
+    const skipped: string[] = [];
+    if (prepared.allAssets && Object.keys(prepared.allAssets).length > 0) {
+      webRestoreAllSummaryAssets(prepared.allAssets);
+    }
+    if (prepared.pdfNotes && prepared.pdfNotes.length > 0) {
+      skipped.push(...webRestoreAllPdfNotes(prepared.pdfNotes).skipped);
+    }
+    if (typeof prepared.flashcardLogsRaw === 'string') {
+      const parsed = parseWebFlashcardLogsJsonl(prepared.flashcardLogsRaw);
+      webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(parsed));
+    }
+    if (prepared.localPrefs) {
+      restoreLocalPrefs(prepared.localPrefs);
+    }
+    return { skipped };
+  },
+  async pickBackupFolder() { return null; },
+  async writeAutoBackup() { return { ok: false, error: 'Disponível apenas no app instalado.' }; },
   async notify(title, body) {
     try {
       if ('Notification' in window) {
@@ -633,35 +738,46 @@ const web: Bridge = {
       return typeof j?.title === 'string' && j.title.trim() ? j.title.trim() : null;
     } catch { return null; }
   },
-  async videoPick() {
-    const files = await pickLocalFiles('video/*,.mp4,.m4v,.webm,.mkv,.mov,.ogv,.avi');
-    const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
-    return [...files]
-      .sort((a, b) => collator.compare(a.name, b.name))
-      .map((f) => {
-        const key = `web-video:${Date.now()}-${Math.random().toString(36).slice(2, 7)}/${f.name}`;
-        memVideoUrls.set(key, URL.createObjectURL(f));
-        return { path: key, name: f.name.replace(/\.[^.]+$/, '') };
-      });
+  async fcLogsLoad() {
+    return parseWebFlashcardLogsJsonl(webReadFlashcardLogsRaw());
   },
-  async videoPickFolder() {
-    const files = await pickLocalFiles('video/*,.mp4,.m4v,.webm,.mkv,.mov,.ogv,.avi', true);
-    const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
-    return [...files]
-      .filter((f) => /\.(mp4|m4v|webm|mkv|mov|ogv|avi)$/i.test(f.name))
-      .sort((a, b) => collator.compare(a.name, b.name))
-      .map((f) => {
-        const key = `web-video:${Date.now()}-${Math.random().toString(36).slice(2, 7)}/${f.name}`;
-        memVideoUrls.set(key, URL.createObjectURL(f));
-        return { path: key, name: f.name.replace(/\.[^.]+$/, '') };
-      });
+  async fcLogsAppend(log) {
+    if (!log?.id) return false;
+    const prev = webReadFlashcardLogsRaw();
+    const sep = prev && !prev.endsWith('\n') ? '\n' : '';
+    webWriteFlashcardLogsRaw(`${prev}${sep}${JSON.stringify(log)}\n`);
+    return true;
   },
-  async videoRegister() { return true; },
-  videoStreamUrl(p) { return memVideoUrls.get(p) || null; },
-  async videoExists(p) { return memVideoUrls.has(p); },
-  async videoOpenExternal() { return false; },
-  async videoReveal() { return false; },
-  async youtubePlaylist() { return []; },
+  async fcLogsDelete(id) {
+    if (!id) return false;
+    const prev = webReadFlashcardLogsRaw();
+    const sep = prev && !prev.endsWith('\n') ? '\n' : '';
+    webWriteFlashcardLogsRaw(`${prev}${sep}${JSON.stringify({ op: 'del', id })}\n`);
+    return true;
+  },
+  async fcLogsMigrate(logs) {
+    const existing = parseWebFlashcardLogsJsonl(webReadFlashcardLogsRaw());
+    if (!logs?.length) return existing;
+    const seen = new Set(existing.map((l) => l.id));
+    const missing = logs.filter((l) => l?.id && !seen.has(l.id));
+    if (!missing.length) return existing;
+    const merged = [...existing, ...missing].sort((a, b) => (a.reviewedAt || 0) - (b.reviewedAt || 0));
+    webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(merged));
+    return merged;
+  },
+  async fcLogsReplace(logs) {
+    webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(logs || []));
+    return true;
+  },
+  fcImageSaveSync(dataUrl) {
+    return typeof dataUrl === 'string' && dataUrl.trim() ? dataUrl.trim() : null;
+  },
+  async fcImagesLoadAll() {
+    return { images: {}, skipped: [] };
+  },
+  async fcImagesRestoreAll() {
+    return { skipped: [] };
+  },
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
   onWebAskAi() { return () => {}; },
@@ -700,35 +816,11 @@ const web: Bridge = {
   async injectAiWebview() {
     return { ok: false, reason: 'not-native' };
   },
-  async generateFlashcards(payload, signal) {
-    try {
-      const res = await fetch('/api/ai/flashcards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal,
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.ok && Array.isArray(data.cards)) {
-        return { ok: true, cards: data.cards };
-      }
-      return {
-        ok: false,
-        noKey: Boolean(data?.noKey),
-        error: typeof data?.error === 'string' && data.error.trim()
-          ? data.error
-          : 'Não foi possível gerar flashcards com IA agora.',
-      };
-    } catch (err: any) {
-      if (err?.name === 'AbortError') {
-        return { ok: false, error: 'Geração cancelada.' };
-      }
-      return { ok: false, error: 'Falha de conexão com o serviço de IA. Tente novamente.' };
-    }
-  },
   async setTheme() { return true; },
   timerSync() {},
   onTimerAction() { return () => {}; },
+  onPowerPause() { return () => {}; },
+  async getSystemIdleTime() { return Math.max(0, Math.floor((Date.now() - webLastActivityAt) / 1000)); },
   async summarySaveAssets(summaryId, assets) {
     webSaveSummaryAssets(summaryId, assets);
     return true;
@@ -872,14 +964,45 @@ export const bridge: Bridge = w.vertice
   ? {
       native: true,
       ...w.vertice,
-      videoPick: () => (typeof w.vertice.videoPick === 'function' ? w.vertice.videoPick() : Promise.resolve([])),
-      videoPickFolder: () => (typeof w.vertice.videoPickFolder === 'function' ? w.vertice.videoPickFolder() : Promise.resolve([])),
-      videoRegister: (paths: string[]) => (typeof w.vertice.videoRegister === 'function' ? w.vertice.videoRegister(paths) : Promise.resolve(true)),
-      videoStreamUrl: (p: string) => (p ? `vertice-video://local/?p=${encodeURIComponent(p)}` : null),
-      videoExists: (p: string) => (typeof w.vertice.videoExists === 'function' ? w.vertice.videoExists(p) : Promise.resolve(false)),
-      videoOpenExternal: (p: string) => (typeof w.vertice.videoOpenExternal === 'function' ? w.vertice.videoOpenExternal(p) : Promise.resolve(false)),
-      videoReveal: (p: string) => (typeof w.vertice.videoReveal === 'function' ? w.vertice.videoReveal(p) : Promise.resolve(false)),
-      youtubePlaylist: (listId: string) => (typeof w.vertice.youtubePlaylist === 'function' ? w.vertice.youtubePlaylist(listId) : Promise.resolve([])),
+      fcLogsLoad: async () => {
+        if (typeof w.vertice.fcLogsLoad === 'function') {
+          const res = await w.vertice.fcLogsLoad();
+          return Array.isArray(res) ? res : [];
+        }
+        return [];
+      },
+      fcLogsAppend: (log: FlashcardReviewLog) =>
+        typeof w.vertice.fcLogsAppend === 'function' ? w.vertice.fcLogsAppend(log) : Promise.resolve(false),
+      fcLogsDelete: (id: string) =>
+        typeof w.vertice.fcLogsDelete === 'function' ? w.vertice.fcLogsDelete(id) : Promise.resolve(false),
+      fcLogsMigrate: async (logs: FlashcardReviewLog[]) => {
+        if (typeof w.vertice.fcLogsMigrate === 'function') {
+          const res = await w.vertice.fcLogsMigrate(logs);
+          return Array.isArray(res) ? res : logs;
+        }
+        return logs;
+      },
+      fcLogsReplace: (logs: FlashcardReviewLog[]) =>
+        typeof w.vertice.fcLogsReplace === 'function' ? w.vertice.fcLogsReplace(logs) : Promise.resolve(false),
+      fcImageSaveSync: (dataUrl: string) =>
+        typeof w.vertice.fcImageSaveSync === 'function' ? w.vertice.fcImageSaveSync(dataUrl) : dataUrl,
+      fcImagesLoadAll: async () => {
+        if (typeof w.vertice.fcImagesLoadAll === 'function') {
+          const res = await w.vertice.fcImagesLoadAll();
+          return {
+            images: res?.images && typeof res.images === 'object' ? res.images : {},
+            skipped: Array.isArray(res?.skipped) ? res.skipped : [],
+          };
+        }
+        return { images: {}, skipped: [] };
+      },
+      fcImagesRestoreAll: async (images: Record<string, string>) => {
+        if (typeof w.vertice.fcImagesRestoreAll === 'function') {
+          const res = await w.vertice.fcImagesRestoreAll(images);
+          return { skipped: Array.isArray(res?.skipped) ? res.skipped : [] };
+        }
+        return { skipped: [] };
+      },
       onWebAskAi: (fn: (p: WebAskAiPayload) => void) => (w.vertice.onWebAskAi ? w.vertice.onWebAskAi(fn) : () => {}),
       onWebSearchCards: (fn: (p: WebSearchCardsPayload) => void) => (w.vertice.onWebSearchCards ? w.vertice.onWebSearchCards(fn) : () => {}),
       onWebFlashcard: (fn: (p: WebFlashcardPayload) => void) => (w.vertice.onWebFlashcard ? w.vertice.onWebFlashcard(fn) : () => {}),
@@ -894,43 +1017,145 @@ export const bridge: Bridge = w.vertice
         }
         return captureRectInBrowser(rect);
       },
-      askAi: async (payload: AiExplainRequest) => {
-        if (typeof w.vertice.askAi === 'function') return w.vertice.askAi(payload);
-        return { ok: false, noKey: true, error: 'Recurso de IA indisponível nesta versão.' };
-      },
+      askAi: async () => ({ ok: false, noKey: true, error: 'Use o Modo IA.' }),
       injectAiWebview: async (payload: { webContentsId: number; text?: string; images?: string[]; autoSubmit?: boolean }) => {
         if (typeof w.vertice.injectAiWebview === 'function') return w.vertice.injectAiWebview(payload);
         return { ok: false, reason: 'unavailable' };
       },
-      generateFlashcards: async (payload: AiFlashcardRequest) => {
-        if (typeof w.vertice.generateFlashcards === 'function') return w.vertice.generateFlashcards(payload);
-        return { ok: false, noKey: true, error: 'Geração de flashcards com IA indisponível nesta versão.' };
+      async load(): Promise<DataLoadResult> {
+        const res = await w.vertice.load();
+        if (res && typeof res === 'object' && typeof res.status === 'string') return res as DataLoadResult;
+        if (res === null || res === undefined) return { status: 'missing' };
+        return { status: 'ok', data: res };
       },
-      async pdfFromDrop(f: File) { const p = w.vertice.pathForFile(f); return p && p.toLowerCase().endsWith('.pdf') ? p : null; },
-      async exportBackup(json: string) {
-        const allAssets: Record<string, Record<string, string>> = (await w.vertice.summaryLoadAllAssets?.()) || {};
-        const prefs = snapshotLocalPrefs();
-        const hasExtra = Object.values(allAssets).some((m) => Object.keys(m).length > 0) || Object.keys(prefs).length > 0;
-        if (hasExtra) {
-          const bytes = await buildBackupZip(json, allAssets, prefs);
-          return w.vertice.exportBackup({ ext: 'zip', bytes });
+      async resolveDataRecovery(action: 'retry' | 'unlock') {
+        if (typeof w.vertice.resolveDataRecovery === 'function') {
+          return w.vertice.resolveDataRecovery(action);
         }
-        return w.vertice.exportBackup({ ext: 'json', text: json });
+        return action === 'retry' ? bridge.load() : { ok: true };
       },
-      async importBackup() {
+      onPowerPause: (fn: (payload: PowerPausePayload) => void) =>
+        typeof w.vertice.onPowerPause === 'function' ? w.vertice.onPowerPause(fn) : () => {},
+      getSystemIdleTime: () =>
+        typeof w.vertice.getSystemIdleTime === 'function' ? w.vertice.getSystemIdleTime() : Promise.resolve(0),
+      async pdfFromDrop(f: File) { const p = w.vertice.pathForFile(f); return p && p.toLowerCase().endsWith('.pdf') ? p : null; },
+      async exportBackup(json: string, pdfs?: { path: string; name: string }[]): Promise<ExportBackupResult> {
+        const rawAssets = await w.vertice.summaryLoadAllAssets?.();
+        const allAssets: Record<string, Record<string, string>> =
+          rawAssets && typeof rawAssets === 'object' && 'assets' in rawAssets
+            ? (rawAssets.assets || {})
+            : (rawAssets || {});
+        const assetSkipped: string[] =
+          rawAssets && typeof rawAssets === 'object' && Array.isArray(rawAssets.skipped)
+            ? rawAssets.skipped
+            : [];
+        const rawNotes = pdfs?.length ? await w.vertice.pdfNotesLoadAll?.(pdfs) : null;
+        const pdfNotes: BackupPdfNotesEntry[] = Array.isArray(rawNotes?.entries) ? rawNotes.entries : [];
+        const notesSkipped: string[] = Array.isArray(rawNotes?.skipped) ? rawNotes.skipped : [];
+        const loadedLogs: FlashcardReviewLog[] = typeof w.vertice.fcLogsLoad === 'function'
+          ? (await w.vertice.fcLogsLoad()) || []
+          : [];
+        const flashcardLogsRaw = serializeWebFlashcardLogsJsonl(loadedLogs);
+        const rawFcImgs = typeof w.vertice.fcImagesLoadAll === 'function' ? await w.vertice.fcImagesLoadAll() : null;
+        const flashcardImages: Record<string, string> =
+          rawFcImgs?.images && typeof rawFcImgs.images === 'object' ? rawFcImgs.images : {};
+        const fcImgSkipped: string[] = Array.isArray(rawFcImgs?.skipped) ? rawFcImgs.skipped : [];
+        const prefs = snapshotLocalPrefs();
+        const hasExtra =
+          Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
+          Object.keys(prefs).length > 0 ||
+          pdfNotes.length > 0 ||
+          Boolean(flashcardLogsRaw.trim()) ||
+          Object.keys(flashcardImages).length > 0;
+        if (hasExtra) {
+          const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
+            flashcardLogsRaw,
+            flashcardImages,
+          });
+          const ok = await w.vertice.exportBackup({ ext: 'zip', bytes: built.bytes });
+          return { ok: Boolean(ok), skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped, ...built.skipped] };
+        }
+        const ok = await w.vertice.exportBackup({ ext: 'json', text: json });
+        return { ok: Boolean(ok), skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped] };
+      },
+      async importBackup(): Promise<PreparedBackup | null> {
         const res = await w.vertice.importBackup();
         if (!res) return null;
-        if (typeof res === 'string') return res;
+        if (typeof res === 'string') return { json: res, allAssets: {}, pdfNotes: [], skipped: [] };
         if (res.ext === 'zip' && res.bytes) {
-          const unpacked = await unpackBackupZip(res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes));
-          if (!unpacked) return null;
-          if (Object.keys(unpacked.allAssets).length > 0) {
-            await w.vertice.summaryRestoreAllAssets?.(unpacked.allAssets);
-          }
-          if (unpacked.localPrefs) restoreLocalPrefs(unpacked.localPrefs);
-          return unpacked.json;
+          return unpackBackupZip(res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(res.bytes));
         }
-        return typeof res.text === 'string' ? res.text : null;
+        if (typeof res.text === 'string') {
+          return { json: res.text, allAssets: {}, pdfNotes: [], skipped: [] };
+        }
+        return null;
+      },
+      async applyBackupExtras(prepared: PreparedBackup): Promise<{ skipped: string[] }> {
+        const skipped: string[] = [];
+        if (prepared.allAssets && Object.keys(prepared.allAssets).length > 0) {
+          const res = await w.vertice.summaryRestoreAllAssets?.(prepared.allAssets);
+          if (res && typeof res === 'object' && Array.isArray(res.skipped)) {
+            skipped.push(...res.skipped);
+          }
+        }
+        if (prepared.pdfNotes && prepared.pdfNotes.length > 0) {
+          const res = await w.vertice.pdfNotesRestoreAll?.(prepared.pdfNotes);
+          if (res && typeof res === 'object' && Array.isArray(res.skipped)) {
+            skipped.push(...res.skipped);
+          }
+        }
+        if (prepared.flashcardImages && Object.keys(prepared.flashcardImages).length > 0) {
+          const res = await w.vertice.fcImagesRestoreAll?.(prepared.flashcardImages);
+          if (res && typeof res === 'object' && Array.isArray(res.skipped)) {
+            skipped.push(...res.skipped);
+          }
+        }
+        if (typeof prepared.flashcardLogsRaw === 'string') {
+          const parsedLogs = parseWebFlashcardLogsJsonl(prepared.flashcardLogsRaw);
+          await w.vertice.fcLogsReplace?.(parsedLogs);
+        }
+        if (prepared.localPrefs) {
+          restoreLocalPrefs(prepared.localPrefs);
+        }
+        return { skipped };
+      },
+      async pickBackupFolder() {
+        return typeof w.vertice.backupPickFolder === 'function' ? w.vertice.backupPickFolder() : null;
+      },
+      async writeAutoBackup({ dir, json, pdfs, maxKeep = 8 }) {
+        if (typeof w.vertice.backupWriteAuto !== 'function') {
+          return { ok: false, error: 'Recurso indisponível nesta versão.' };
+        }
+        const rawAssets = await w.vertice.summaryLoadAllAssets?.();
+        const allAssets: Record<string, Record<string, string>> =
+          rawAssets && typeof rawAssets === 'object' && 'assets' in rawAssets
+            ? (rawAssets.assets || {})
+            : (rawAssets || {});
+        const assetSkipped: string[] =
+          rawAssets && typeof rawAssets === 'object' && Array.isArray(rawAssets.skipped)
+            ? rawAssets.skipped
+            : [];
+        const rawNotes = pdfs?.length ? await w.vertice.pdfNotesLoadAll?.(pdfs) : null;
+        const pdfNotes: BackupPdfNotesEntry[] = Array.isArray(rawNotes?.entries) ? rawNotes.entries : [];
+        const notesSkipped: string[] = Array.isArray(rawNotes?.skipped) ? rawNotes.skipped : [];
+        const loadedLogs: FlashcardReviewLog[] = typeof w.vertice.fcLogsLoad === 'function'
+          ? (await w.vertice.fcLogsLoad()) || []
+          : [];
+        const flashcardLogsRaw = serializeWebFlashcardLogsJsonl(loadedLogs);
+        const rawFcImgs = typeof w.vertice.fcImagesLoadAll === 'function' ? await w.vertice.fcImagesLoadAll() : null;
+        const flashcardImages: Record<string, string> =
+          rawFcImgs?.images && typeof rawFcImgs.images === 'object' ? rawFcImgs.images : {};
+        const fcImgSkipped: string[] = Array.isArray(rawFcImgs?.skipped) ? rawFcImgs.skipped : [];
+        const prefs = snapshotLocalPrefs();
+        const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
+          flashcardLogsRaw,
+          flashcardImages,
+        });
+        const res = await w.vertice.backupWriteAuto({ dir, bytes: built.bytes, maxKeep });
+        return {
+          ...res,
+          skipped: [...assetSkipped, ...notesSkipped, ...fcImgSkipped, ...built.skipped],
+        };
       },
       async summaryPickImport(kind: 'file' | 'folder') {
         const res = await w.vertice.summaryPickImport(kind);

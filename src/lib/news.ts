@@ -181,7 +181,7 @@ export const useNews = create<NewsState>((set, get) => ({
   async fetchRegion(region, force, quiet) {
     const { feeds } = get();
     const cur = feeds[region];
-    const hasMeta = cur?.items?.some((i) => Boolean(i.date && i.time));
+    const hasMeta = Boolean(cur?.items?.length && cur.items.some((i) => Boolean(i.date || i.publishedAt)));
     if (!force && cur && cur.v === FEED_VERSION && hasMeta && Date.now() - cur.fetchedAt < 15 * 60000) {
       if (!quiet) set({ status: 'ok' });
       return;

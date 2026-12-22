@@ -7,8 +7,6 @@
 :root[data-theme='light'] .mini { background: #ffffff; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
 :root[data-theme='light'] .mini .mini-subj { background-color: var(--raise); }
 :root[data-theme='light'] .btn.primary { color: #ffffff; }
-:root[data-theme='light'] .timer-wrap.pause .btn.primary { color: #ffffff; background: var(--water); border-color: var(--water); }
-:root[data-theme='light'] .timer-wrap.pause .btn.primary:hover { background: #0369a1; border-color: #0369a1; }
 :root[data-theme='light'] .tool.on { color: #ffffff; }
 :root[data-theme='light'] .toggle[aria-checked='true']::after { background: #ffffff; }
 :root[data-theme='light'] .field { background: #ffffff; border-color: rgba(15, 23, 42, 0.14); }
@@ -43,7 +41,6 @@
 :root[data-theme='light'] .mark.soft .ink { background: color-mix(in srgb, var(--ink) 32%, transparent); color: var(--text); }
 :root[data-theme='light'] .task.done .tt { text-decoration-color: rgba(15, 23, 42, 0.3); }
 :root[data-theme='light'] .clock.idle { color: #334155; }
-:root[data-theme='light'] .timer-wrap.pause .clock:not(.idle) { color: var(--water); }
 :root[data-theme='light'] .station.on .pb { color: #ffffff; }
 :root[data-theme='light'] .web-address { background: #ffffff; border-color: rgba(15, 23, 42, 0.14); color: var(--text); }
 :root[data-theme='light'] .web-address:focus { border-color: var(--fire); }

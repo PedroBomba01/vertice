@@ -2,17 +2,20 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { Download, FolderOpen, RotateCcw, Upload } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
+import { collectPdfEntriesForBackup, executeBackupRestore } from '../lib/backup';
 import { defaultSettings, emptyData } from '../lib/demo';
 import { clearAllLocalPrefs } from '../lib/localPrefs';
 import { useWeb } from '../lib/web';
 import { useNews } from '../lib/news';
-import { fmtMinutes } from '../lib/util';
+import { fmtMinutes, shortDate } from '../lib/util';
 import type { FlashcardFormatColor, FlashcardSettings, Settings } from '../lib/types';
 import {
+  DEFAULT_DAY_ROLLOVER_HOUR,
   DEFAULT_FLASHCARD_SETTINGS,
   FORMAT_COLORS,
   flashcardColorVars,
   formatColorHex,
+  parseLearningStepsDetailed,
   resolveFlashcardSettings,
 } from '../lib/fsrs';
 import { Toggle } from '../components/ui';
@@ -33,32 +36,54 @@ function Stepper({ value, onChange, min, max, step = 1, fmt }: { value: number; 
 
 export default function SettingsView() {
   const s = useStore((x) => x.data.settings);
-  const { updateSettings, updateFlashcardSettings, replaceData, notify, loadDemo, setSettingsTab } = useStore.getState();
+  const { updateSettings, updateFlashcardSettings, replaceData, restoreBackupData, notify, loadDemo, setSettingsTab } = useStore.getState();
   const tab = useStore((x) => x.settingsTab);
   const set = (p: Partial<Settings>) => updateSettings(p);
   const fc = resolveFlashcardSettings(s.flashcards);
   const setFc = (p: Partial<FlashcardSettings>) => updateFlashcardSettings(p);
   const [learnStepsDraft, setLearnStepsDraft] = useState(fc.learningSteps);
   const [relearnStepsDraft, setRelearnStepsDraft] = useState(fc.relearningSteps);
+  const [learnStepsErr, setLearnStepsErr] = useState<string | null>(null);
+  const [relearnStepsErr, setRelearnStepsErr] = useState<string | null>(null);
   const [maxIntervalDraft, setMaxIntervalDraft] = useState(String(fc.maxIntervalDays));
-  useEffect(() => { setLearnStepsDraft(fc.learningSteps); }, [fc.learningSteps]);
-  useEffect(() => { setRelearnStepsDraft(fc.relearningSteps); }, [fc.relearningSteps]);
+  useEffect(() => { setLearnStepsDraft(fc.learningSteps); setLearnStepsErr(null); }, [fc.learningSteps]);
+  useEffect(() => { setRelearnStepsDraft(fc.relearningSteps); setRelearnStepsErr(null); }, [fc.relearningSteps]);
   useEffect(() => { setMaxIntervalDraft(String(fc.maxIntervalDays)); }, [fc.maxIntervalDays]);
   const commitLearnSteps = () => {
     const clean = learnStepsDraft.trim();
     if (!clean) {
+      setLearnStepsErr(null);
       setLearnStepsDraft(fc.learningSteps);
       return;
     }
-    setFc({ learningSteps: clean });
+    const parsed = parseLearningStepsDetailed(clean);
+    if (!parsed.valid) {
+      const msg = parsed.error || 'Passos de aprendizagem inválidos. Use m, h ou d (ex.: 1m 10m ou 10m 1d).';
+      setLearnStepsErr(msg);
+      notify(msg);
+      return;
+    }
+    setLearnStepsErr(null);
+    setLearnStepsDraft(parsed.normalized);
+    setFc({ learningSteps: parsed.normalized });
   };
   const commitRelearnSteps = () => {
     const clean = relearnStepsDraft.trim();
     if (!clean) {
+      setRelearnStepsErr(null);
       setRelearnStepsDraft(fc.relearningSteps);
       return;
     }
-    setFc({ relearningSteps: clean });
+    const parsed = parseLearningStepsDetailed(clean);
+    if (!parsed.valid) {
+      const msg = parsed.error || 'Passos de reaprendizagem inválidos. Use m, h ou d (ex.: 10m ou 10m 1d).';
+      setRelearnStepsErr(msg);
+      notify(msg);
+      return;
+    }
+    setRelearnStepsErr(null);
+    setRelearnStepsDraft(parsed.normalized);
+    setFc({ relearningSteps: parsed.normalized });
   };
   const commitMaxInterval = () => {
     const parsed = Number.parseInt(maxIntervalDraft.trim(), 10);
@@ -83,22 +108,48 @@ export default function SettingsView() {
 
   const exportBackup = async () => {
     const currentData = useStore.getState().data;
-    if (await bridge.exportBackup(JSON.stringify(currentData, null, 2))) notify('Backup completo exportado.');
+    const pdfs = collectPdfEntriesForBackup(currentData);
+    const payload = { ...currentData, flashcardLogs: [] };
+    const res = await bridge.exportBackup(JSON.stringify(payload, null, 2), pdfs);
+    if (!res.ok) return;
+    if (res.skipped && res.skipped.length > 0) {
+      notify(`Backup exportado, mas ${res.skipped.length} item(ns) ficaram de fora.`);
+    } else {
+      notify('Backup completo exportado.');
+    }
   };
   const importBackup = async () => {
-    const json = await bridge.importBackup();
-    if (!json) return;
-    try {
-      const d = JSON.parse(json);
-      if (!d || typeof d !== 'object' || !Array.isArray(d.subjects)) throw new Error();
-      const merged = { ...emptyData(), ...d, settings: { ...defaultSettings, ...(d.settings || {}) } };
-      if (await ask('Restaurar este backup?', { text: 'Os dados atuais serão substituídos pelos do arquivo.', action: 'Restaurar backup' })) {
-        replaceData(merged);
+    const prepared = await bridge.importBackup();
+    if (!prepared) return;
+    const outcome = await executeBackupRestore(prepared, {
+      confirm: () =>
+        ask('Restaurar este backup?', {
+          text: 'Os dados atuais serão substituídos pelos do arquivo.',
+          action: 'Restaurar backup',
+        }),
+      applyExtras: (p) => bridge.applyBackupExtras(p),
+      replaceData: async (raw) => {
+        const merged = {
+          ...emptyData(),
+          ...raw,
+          settings: { ...defaultSettings, ...((raw as any).settings || {}) },
+        };
+        await restoreBackupData(merged, { hasBackupLogs: typeof prepared.flashcardLogsRaw === 'string' });
+      },
+      reloadStorage: () => {
         useWeb.getState().reloadFromStorage();
         useNews.getState().reloadFromStorage();
+      },
+    });
+    if (outcome.status === 'invalid') {
+      notify('Esse arquivo não é um backup do Vértice.');
+    } else if (outcome.status === 'restored') {
+      if (outcome.skipped.length > 0) {
+        notify(`Backup restaurado, mas ${outcome.skipped.length} item(ns) ficaram de fora.`);
+      } else {
         notify('Backup restaurado.');
       }
-    } catch { notify('Esse arquivo não é um backup do Vértice.'); }
+    }
   };
 
   const subtitle =
@@ -207,30 +258,71 @@ export default function SettingsView() {
             </div>
           </div>
           <div className="set-row">
-            <div><div className="t">Passos de aprendizagem</div><div className="d">Intervalos em minutos antes de graduar um card novo (ex.: 1 10).</div></div>
+            <div>
+              <div className="t">Ajustar à data da prova</div>
+              <div className="d">
+                {s.examDate
+                  ? `Limita o intervalo dos flashcards para nenhum card vencer depois de ${shortDate(s.examDate)}.`
+                  : 'Limita o intervalo dos flashcards para nenhum card vencer depois da prova. Defina a data da prova na aba Preferências.'}
+              </div>
+            </div>
             <div className="c">
-              <input
-                className="field"
-                style={{ width: 120 }}
-                value={learnStepsDraft}
-                onChange={(e) => setLearnStepsDraft(e.target.value)}
-                onBlur={commitLearnSteps}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
-                placeholder="1 10"
+              <Toggle
+                label="Ajustar à data da prova"
+                on={Boolean(fc.clampToExamDate)}
+                onChange={(v) => setFc({ clampToExamDate: v })}
               />
             </div>
           </div>
           <div className="set-row">
-            <div><div className="t">Passos de reaprendizagem</div><div className="d">Intervalos em minutos quando você erra um card já em revisão (ex.: 10).</div></div>
+            <div>
+              <div className="t">Virada do dia dos flashcards</div>
+              <div className="d">Hora em que começa o próximo dia de revisão dos flashcards (padrão: 4h).</div>
+            </div>
+            <div className="c">
+              <Stepper
+                value={fc.dayRolloverHour ?? DEFAULT_DAY_ROLLOVER_HOUR}
+                min={0}
+                max={23}
+                step={1}
+                fmt={(v) => `${v}h`}
+                onChange={(v) => setFc({ dayRolloverHour: v })}
+              />
+            </div>
+          </div>
+          <div className="set-row">
+            <div>
+              <div className="t">Passos de aprendizagem</div>
+              <div className="d">Aceita minutos (m), horas (h) e dias (d), ex.: 1m 10m ou 10m 1d.</div>
+              {learnStepsErr && <div className="d" style={{ color: 'var(--red)', marginTop: 4 }}>{learnStepsErr}</div>}
+            </div>
             <div className="c">
               <input
                 className="field"
-                style={{ width: 120 }}
+                style={{ width: 132 }}
+                value={learnStepsDraft}
+                onChange={(e) => { setLearnStepsDraft(e.target.value); if (learnStepsErr) setLearnStepsErr(null); }}
+                onBlur={commitLearnSteps}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
+                placeholder="1m 10m"
+              />
+            </div>
+          </div>
+          <div className="set-row">
+            <div>
+              <div className="t">Passos de reaprendizagem</div>
+              <div className="d">Quando você erra um card em revisão. Aceita m, h e d (ex.: 10m ou 10m 1d).</div>
+              {relearnStepsErr && <div className="d" style={{ color: 'var(--red)', marginTop: 4 }}>{relearnStepsErr}</div>}
+            </div>
+            <div className="c">
+              <input
+                className="field"
+                style={{ width: 132 }}
                 value={relearnStepsDraft}
-                onChange={(e) => setRelearnStepsDraft(e.target.value)}
+                onChange={(e) => { setRelearnStepsDraft(e.target.value); if (relearnStepsErr) setRelearnStepsErr(null); }}
                 onBlur={commitRelearnSteps}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.currentTarget.blur(); } }}
-                placeholder="10"
+                placeholder="10m"
               />
             </div>
           </div>
@@ -280,11 +372,50 @@ export default function SettingsView() {
 
         <section className="set-group">
           <h2 className="sec">Dados</h2>
-          <p>Tudo fica salvo neste computador. O backup exporta um arquivo .zip com seus dados, preferências locais (abas, rascunhos, zoom) e imagens dos resumos.</p>
-          <div className="set-row"><div><div className="t">Backup</div><div className="d">Matérias, arquivos, flashcards, questões, resumos (com imagens), redações, tarefas, atalhos de teclado, preferências e histórico de estudo.</div></div><div className="c"><button className="btn" onClick={exportBackup}><Download />Exportar</button><button className="btn" onClick={importBackup}><Upload />Importar</button></div></div>
+          <p>Tudo fica salvo neste computador. O backup exporta um arquivo .zip com seus dados, histórico de revisões, imagens dos flashcards e resumos, anotações dos PDFs e preferências locais.</p>
+          <div className="set-row"><div><div className="t">Backup</div><div className="d">Matérias, arquivos, anotações dos PDFs, flashcards (com imagens e histórico), questões, resumos (com imagens), redações, tarefas, atalhos de teclado, preferências e histórico de estudo.</div></div><div className="c"><button className="btn" onClick={exportBackup}><Download />Exportar</button><button className="btn" onClick={importBackup}><Upload />Importar</button></div></div>
+          {bridge.native && (
+            <div className="set-row">
+              <div>
+                <div className="t">Backup automático semanal</div>
+                <div className="d">
+                  {s.autoBackupDir
+                    ? `Pasta: ${s.autoBackupDir}${s.autoBackupLastAt ? ` · Último em ${new Date(s.autoBackupLastAt).toLocaleDateString('pt-BR')}` : ''} · Mantém os 8 mais recentes.`
+                    : 'Salva um arquivo .zip por semana na pasta escolhida, mantendo os 8 mais recentes.'}
+                </div>
+              </div>
+              <div className="c">
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    const dir = await bridge.pickBackupFolder();
+                    if (!dir) return;
+                    set({ autoBackupDir: dir, autoBackupEnabled: true });
+                    notify('Pasta de backup automático definida.');
+                  }}
+                >
+                  <FolderOpen />Escolher pasta
+                </button>
+                <Toggle
+                  label="Backup automático semanal"
+                  on={Boolean(s.autoBackupEnabled && s.autoBackupDir)}
+                  onChange={async (v) => {
+                    if (v && !s.autoBackupDir) {
+                      const dir = await bridge.pickBackupFolder();
+                      if (!dir) return;
+                      set({ autoBackupDir: dir, autoBackupEnabled: true });
+                      notify('Backup automático semanal ativado.');
+                      return;
+                    }
+                    set({ autoBackupEnabled: v });
+                  }}
+                />
+              </div>
+            </div>
+          )}
           {bridge.native && <div className="set-row"><div><div className="t">Pasta dos dados</div></div><div className="c"><button className="btn" onClick={() => bridge.openDataFolder()}><FolderOpen />Abrir pasta</button></div></div>}
           <div className="set-row"><div><div className="t">Dados de exemplo</div><div className="d">Substitui tudo por um edital fictício para explorar.</div></div><div className="c"><button className="btn" onClick={async () => { if (await ask('Carregar dados de exemplo?', { text: 'Suas matérias, arquivos, flashcards, questões, resumos, redações, tarefas e histórico serão substituídos. Exporte um backup antes se quiser guardar.', action: 'Carregar exemplo' })) loadDemo(); }}>Carregar exemplo</button></div></div>
-          <div className="set-row"><div><div className="t">Apagar tudo</div><div className="d">Remove matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas, preferências e histórico.</div></div><div className="c"><button className="btn danger" onClick={async () => { if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) { const cur = useStore.getState().data; for (const pdf of cur.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); } for (const sum of cur.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); } for (const tr of cur.trash || []) { if (tr.kind === 'pdf' && tr.doc.path) bridge.pdfNotesSet(tr.doc.path, []).catch(() => {}); if (tr.kind === 'summary') bridge.summaryDeleteAssets(tr.summary.id).catch(() => {}); } clearAllLocalPrefs(); useWeb.getState().reset(); useNews.getState().reset(); replaceData({ version: 1, subjects: [], tasks: [], sessions: [], stations: [], hiddenStations: [], lastAudio: undefined, pdfs: [], openPdfIds: [], editalPdfId: undefined, playlists: [], essays: [], essayThemes: [], questions: [], summaries: [], flashcards: [], flashcardLogs: [], videos: [], lastStudied: undefined, trash: [], settings: s, seeded: true, welcomed: true }); notify('Todos os dados foram apagados.'); } }}>Apagar dados</button></div></div>
+          <div className="set-row"><div><div className="t">Apagar tudo</div><div className="d">Remove matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas, preferências e histórico.</div></div><div className="c"><button className="btn danger" onClick={async () => { if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) { const cur = useStore.getState().data; for (const pdf of cur.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); } for (const sum of cur.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); } for (const tr of cur.trash || []) { if (tr.kind === 'pdf' && tr.doc.path) bridge.pdfNotesSet(tr.doc.path, []).catch(() => {}); if (tr.kind === 'summary') bridge.summaryDeleteAssets(tr.summary.id).catch(() => {}); } bridge.fcLogsReplace([]).catch(() => {}); clearAllLocalPrefs(); useWeb.getState().reset(); useNews.getState().reset(); replaceData({ version: 1, subjects: [], tasks: [], sessions: [], stations: [], hiddenStations: [], lastAudio: undefined, pdfs: [], openPdfIds: [], editalPdfId: undefined, playlists: [], essays: [], essayThemes: [], questions: [], questionLogs: [], summaries: [], flashcards: [], flashcardLogs: [], lastStudied: undefined, trash: [], settings: s, seeded: true, welcomed: true }); notify('Todos os dados foram apagados.'); } }}>Apagar dados</button></div></div>
         </section>
         <p className="faint" style={{ fontSize: 12 }}>Rádios: Venice Classic, France Musique, FIP Jazz, YourClassical, FluxFM, REYFM, Hunter.FM, MGT Gospel, Teomidia e Radio Swiss. Personalize ou adicione atalhos de teclado na aba Atalhos.</p>
       </div>

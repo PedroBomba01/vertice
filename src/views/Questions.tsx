@@ -11,7 +11,7 @@ import { loadPdf } from '../lib/pdf';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { markdownToFlashcardHtml } from '../lib/fsrs';
 import { ask } from '../lib/confirm';
-import { dayKey, inkHex, parseJsonFromAiResponse, pct, shortDate, subjectPctColor, uid } from '../lib/util';
+import { dayKey, inkHex, parseJsonFromAiResponse, pct, shortDate, uid } from '../lib/util';
 import type {
   EssayBanca, QuestionDifficulty, QuestionFormat,
   QuestionOption, StudyQuestion,
@@ -19,6 +19,7 @@ import type {
 import { Collapse, Empty, Mark, Modal, Select, inkVar } from '../components/ui';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 import { detectStudyContextFromWebSignals, resolveQuestionStudyContext, resolveValidSubjectId } from '../lib/studyDetect';
+import { aggregateQuestionStats, getQuestionReviewState, questionAccuracyColor } from '../lib/questionReview';
 
 /* ================= constantes ================= */
 
@@ -169,9 +170,13 @@ export default function Questions({
   scopeTopicId?: string;
 } = {}) {
   const allQuestions = useStore((s) => s.data.questions) || [];
+  const allQuestionLogs = useStore((s) => s.data.questionLogs) || [];
   const subjects = useStore((s) => s.data.subjects);
   const questionJump = useStore((s) => s.questionJump);
-  const { addQuestions, answerQuestion, updateQuestion, removeQuestion, resetQuestionAttempts, notify } = useStore.getState();
+  const questionsFilterIntent = useStore((s) => s.questionsFilterIntent);
+  const minuteTick = useStore((s) => Math.floor(s.now / 60000));
+  const today = useMemo(() => dayKey(minuteTick * 60000 + 59999), [minuteTick]);
+  const { addQuestions, answerQuestion, updateQuestion, removeQuestion, resetQuestionAttempts, clearQuestionsFilterIntent, notify } = useStore.getState();
 
   const isTopicScoped = Boolean(scopeSubjectId && scopeTopicId);
   const questions = useMemo(() => {
@@ -184,25 +189,44 @@ export default function Questions({
     return allQuestions;
   }, [allQuestions, scopeSubjectId, scopeTopicId]);
 
+  const scopedLogs = useMemo(() => {
+    if (scopeSubjectId && scopeTopicId) {
+      return allQuestionLogs.filter((l) => l.subjectId === scopeSubjectId && l.topicId === scopeTopicId);
+    }
+    if (scopeSubjectId) {
+      return allQuestionLogs.filter((l) => l.subjectId === scopeSubjectId);
+    }
+    return allQuestionLogs;
+  }, [allQuestionLogs, scopeSubjectId, scopeTopicId]);
+
   const [genOpen, setGenOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'caderno' | 'lista'>('caderno');
   const [activeIndex, setActiveIndex] = useState(0);
 
   // Filtros
-  const [statusFilter, setStatusFilter] = useState<'all' | 'unanswered' | 'correct' | 'wrong' | 'bookmarked'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'review-due' | 'unanswered' | 'correct' | 'wrong' | 'bookmarked'>('all');
   const [subjectFilter, setSubjectFilter] = useState<string>('all');
   const [bancaFilter, setBancaFilter] = useState<string>('all');
   const [aiFilter, setAiFilter] = useState<string>('all');
   const [q, setQ] = useState('');
 
-  // Estatísticas globais do histórico
+  useEffect(() => {
+    if (!questionsFilterIntent) return;
+    setStatusFilter(questionsFilterIntent.status);
+    setSubjectFilter('all');
+    setBancaFilter('all');
+    setAiFilter('all');
+    setQ('');
+    setActiveIndex(0);
+    clearQuestionsFilterIntent();
+  }, [questionsFilterIntent, clearQuestionsFilterIntent]);
+
+  // Estatísticas globais do histórico (banco + registradas no navegador)
   const stats = useMemo(() => {
     let resolvedQuestions = 0;
     let lastCorrectCount = 0;
     let lastWrongCount = 0;
-    let totalAttempts = 0;
-    let totalHits = 0;
-    let totalMisses = 0;
+    let dueTodayCount = 0;
 
     for (const item of questions) {
       const atts = item.attempts || [];
@@ -212,32 +236,39 @@ export default function Questions({
         if (last.correct) lastCorrectCount++;
         else lastWrongCount++;
       }
-      for (const a of atts) {
-        totalAttempts++;
-        if (a.correct) totalHits++;
-        else totalMisses++;
+      if (getQuestionReviewState(item, today).isDueToday) {
+        dueTodayCount++;
       }
     }
 
-    const hitRate = totalAttempts > 0 ? pct(totalHits, totalAttempts) : 0;
+    const agg = aggregateQuestionStats(questions, scopedLogs);
+    const webLoggedTotal = scopedLogs.reduce((acc, l) => acc + Math.max(0, Math.round(l.total || 0)), 0);
+    const totalAttempts = agg.overall.total;
+    const totalHits = agg.overall.correct;
+    const totalMisses = totalAttempts - totalHits;
+    const hitRate = agg.overall.pct ?? 0;
+
     return {
       total: questions.length,
       resolvedQuestions,
       unanswered: questions.length - resolvedQuestions,
       lastCorrectCount,
       lastWrongCount,
+      dueTodayCount,
+      webLoggedTotal,
       totalAttempts,
       totalHits,
       totalMisses,
       hitRate,
     };
-  }, [questions]);
+  }, [questions, scopedLogs, today]);
 
   const filtered = useMemo(() => {
     const query = q.trim().toLowerCase();
     return questions.filter((item) => {
       const atts = item.attempts || [];
       const last = atts[atts.length - 1];
+      if (statusFilter === 'review-due' && !getQuestionReviewState(item, today).isDueToday) return false;
       if (statusFilter === 'unanswered' && atts.length > 0) return false;
       if (statusFilter === 'correct' && (!last || !last.correct)) return false;
       if (statusFilter === 'wrong' && (!last || last.correct)) return false;
@@ -257,7 +288,7 @@ export default function Questions({
       }
       return true;
     });
-  }, [questions, statusFilter, subjectFilter, bancaFilter, aiFilter, q]);
+  }, [questions, statusFilter, subjectFilter, bancaFilter, aiFilter, q, today]);
 
   useEffect(() => {
     if (!questionJump) return;
@@ -333,8 +364,28 @@ export default function Questions({
       }
       map.set(key, cur);
     }
-    return [...map.values()].sort((a, b) => b.total - a.total);
-  }, [questions, subjects]);
+    for (const log of scopedLogs) {
+      if (!log.subjectId) continue;
+      const subj = subjects.find((s) => s.id === log.subjectId);
+      if (!subj) continue;
+      const tot = Math.max(0, Math.round(log.total || 0));
+      if (tot <= 0) continue;
+      const hit = Math.max(0, Math.min(tot, Math.round(log.correct || 0)));
+      const cur = map.get(subj.id) || {
+        key: subj.id,
+        name: subj.name,
+        ink: subj.ink,
+        total: 0,
+        resolved: 0,
+        hits: 0,
+        attempts: 0,
+      };
+      cur.attempts += tot;
+      cur.hits += hit;
+      map.set(subj.id, cur);
+    }
+    return [...map.values()].sort((a, b) => (b.total + b.attempts) - (a.total + a.attempts));
+  }, [questions, scopedLogs, subjects]);
 
   const customSubjectsList = useMemo(() => {
     const s = new Set<string>();
@@ -355,7 +406,13 @@ export default function Questions({
             {stats.totalAttempts > 0 && (
               <>
                 <span className="sep">·</span>
-                <span style={{ color: subjectPctColor(stats.hitRate) }}><b>{stats.hitRate}%</b> acerto</span>
+                <span style={{ color: questionAccuracyColor(stats.hitRate) }}><b>{stats.hitRate}%</b> acerto</span>
+              </>
+            )}
+            {stats.dueTodayCount > 0 && (
+              <>
+                <span className="sep">·</span>
+                <span style={{ color: 'var(--amber)' }}><b>{stats.dueTodayCount}</b> para revisar hoje</span>
               </>
             )}
             {stats.unanswered > 0 && (
@@ -366,6 +423,17 @@ export default function Questions({
             )}
           </div>
           <div className="actions">
+            {stats.dueTodayCount > 0 && (
+              <button
+                className={`btn sm${statusFilter === 'review-due' ? ' primary' : ''}`}
+                onClick={() => {
+                  setStatusFilter(statusFilter === 'review-due' ? 'all' : 'review-due');
+                  setActiveIndex(0);
+                }}
+              >
+                <RotateCcw />Para revisar hoje ({stats.dueTodayCount})
+              </button>
+            )}
             {stats.lastWrongCount > 0 && (
               <button
                 className={`btn sm${statusFilter === 'wrong' ? ' primary' : ''}`}
@@ -389,6 +457,18 @@ export default function Questions({
             <p>Envie qualquer lei seca, norma técnica ou PDF como fonte para o Gemini ou o Claude criarem questões interativas com explicação alternativa por alternativa.</p>
           </div>
           <div className="actions">
+            {stats.dueTodayCount > 0 && (
+              <button
+                className={`btn${statusFilter === 'review-due' ? ' primary' : ''}`}
+                onClick={() => {
+                  setStatusFilter(statusFilter === 'review-due' ? 'all' : 'review-due');
+                  setActiveIndex(0);
+                }}
+                title="Questões erradas agendadas para revisão hoje (ciclo de 1, 3, 7 e 15 dias)"
+              >
+                <RotateCcw />Para revisar hoje ({stats.dueTodayCount})
+              </button>
+            )}
             {stats.lastWrongCount > 0 && (
               <button
                 className={`btn${statusFilter === 'wrong' ? ' primary' : ''}`}
@@ -418,11 +498,13 @@ export default function Questions({
             <small>{stats.resolvedQuestions} {stats.resolvedQuestions === 1 ? 'resolvida' : 'resolvidas'}</small>
           </div>
           <div className="k-sub">
-            {stats.unanswered > 0
-              ? `${stats.unanswered} ${stats.unanswered === 1 ? 'inédita pendente' : 'inéditas pendentes'}`
-              : stats.total > 0
-                ? 'Todas as questões já foram resolvidas'
-                : 'Gere seu primeiro caderno a partir de uma fonte'}
+            {stats.dueTodayCount > 0
+              ? `${stats.dueTodayCount} ${stats.dueTodayCount === 1 ? 'questão para revisar hoje' : 'questões para revisar hoje'}`
+              : stats.unanswered > 0
+                ? `${stats.unanswered} ${stats.unanswered === 1 ? 'inédita pendente' : 'inéditas pendentes'}`
+                : stats.total > 0
+                  ? 'Todas as questões já foram resolvidas'
+                  : 'Gere seu primeiro caderno a partir de uma fonte'}
           </div>
         </div>
 
@@ -430,16 +512,16 @@ export default function Questions({
           <div className="k-label">Aproveitamento geral</div>
           <div
             className="k-value num"
-            style={{ color: stats.totalAttempts > 0 ? subjectPctColor(stats.hitRate) : undefined }}
+            style={{ color: stats.totalAttempts > 0 ? questionAccuracyColor(stats.hitRate) : undefined }}
           >
             {stats.totalAttempts > 0 ? <>{stats.hitRate}<small style={{ color: 'inherit' }}>%</small></> : '—'}
           </div>
-          <div className={`goal${stats.hitRate >= 80 ? ' met' : ''}`}>
-            <i style={{ width: `${Math.min(100, stats.hitRate)}%` }} />
+          <div className={`goal${stats.hitRate > 80 ? ' met' : ''}`}>
+            <i style={{ width: `${Math.min(100, stats.hitRate)}%`, background: stats.totalAttempts > 0 ? questionAccuracyColor(stats.hitRate) : undefined }} />
           </div>
           <div className="k-sub num">
             {stats.totalAttempts > 0
-              ? `${stats.totalHits} ${stats.totalHits === 1 ? 'acerto' : 'acertos'} · ${stats.totalMisses} ${stats.totalMisses === 1 ? 'erro' : 'erros'} (${stats.totalAttempts} tentativas)`
+              ? `${stats.totalHits} ${stats.totalHits === 1 ? 'acerto' : 'acertos'} · ${stats.totalMisses} ${stats.totalMisses === 1 ? 'erro' : 'erros'}${stats.webLoggedTotal > 0 ? ` (${stats.webLoggedTotal} do navegador)` : ''}`
               : 'Responda questões para registrar sua precisão'}
           </div>
         </div>
@@ -517,15 +599,17 @@ export default function Questions({
                       <div className="q-subj-card-top">
                         <i className="dot" style={sb.ink ? inkVar(sb.ink) : undefined} />
                         <span className="q-subj-card-name">{sb.name}</span>
-                        <b className="num" style={{ color: rate !== null ? subjectPctColor(rate) : 'var(--text-3)' }}>
+                        <b className="num" style={{ color: rate !== null ? questionAccuracyColor(rate) : 'var(--text-3)' }}>
                           {rate !== null ? `${rate}%` : '—'}
                         </b>
                       </div>
                       <div className="q-subj-bar">
-                        <i style={{ width: `${rate ?? 0}%`, background: rate !== null ? subjectPctColor(rate) : 'var(--line-2)' }} />
+                        <i style={{ width: `${rate ?? 0}%`, background: rate !== null ? questionAccuracyColor(rate) : 'var(--line-2)' }} />
                       </div>
                       <div className="q-subj-card-sub num">
-                        {sb.resolved}/{sb.total} {sb.total === 1 ? 'questão' : 'questões'}
+                        {sb.total > 0
+                          ? `${sb.resolved}/${sb.total} ${sb.total === 1 ? 'questão' : 'questões'}`
+                          : `${sb.attempts} ${sb.attempts === 1 ? 'registrada' : 'registradas'}`}
                       </div>
                     </button>
                   );
@@ -539,6 +623,9 @@ export default function Questions({
               <button aria-pressed={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); setActiveIndex(0); }}>
                 Todas<span className="count">{questions.length}</span>
               </button>
+              <button aria-pressed={statusFilter === 'review-due'} onClick={() => { setStatusFilter('review-due'); setActiveIndex(0); }}>
+                Para revisar hoje<span className="count">{stats.dueTodayCount}</span>
+              </button>
               <button aria-pressed={statusFilter === 'unanswered'} onClick={() => { setStatusFilter('unanswered'); setActiveIndex(0); }}>
                 Não resolvidas<span className="count">{stats.unanswered}</span>
               </button>
@@ -549,7 +636,7 @@ export default function Questions({
                 Erros<span className="count">{stats.lastWrongCount}</span>
               </button>
               <button aria-pressed={statusFilter === 'bookmarked'} onClick={() => { setStatusFilter('bookmarked'); setActiveIndex(0); }}>
-                Revisão<span className="count">{questions.filter((x) => x.bookmarked).length}</span>
+                Favoritas<span className="count">{questions.filter((x) => x.bookmarked).length}</span>
               </button>
             </div>
 
@@ -738,16 +825,21 @@ function QuestionRunnerCard({
   const subject = subjects.find((s) => s.id === question.subjectId);
   const topic = subject?.topics.find((t) => t.id === question.topicId);
   const banca = getBanca(question.banca);
+  const today = dayKey();
+  const reviewState = getQuestionReviewState(question, today);
 
   const attempts = question.attempts || [];
   const lastAttempt = attempts[attempts.length - 1] || null;
-
-  const [selectedId, setSelectedId] = useState<string>(lastAttempt?.selectedOptionId || '');
-  const [eliminated, setEliminated] = useState<Set<string>>(() => new Set(lastAttempt?.eliminatedIds || []));
-  const [submittedResult, setSubmittedResult] = useState<{ chosenId: string; correct: boolean } | null>(() =>
-    lastAttempt ? { chosenId: lastAttempt.selectedOptionId, correct: lastAttempt.correct } : null,
+  const startFreshForDueReview = Boolean(
+    reviewState.isDueToday && lastAttempt && dayKey(lastAttempt.answeredAt) < today,
   );
-  const [showExplanations, setShowExplanations] = useState<boolean>(!!lastAttempt);
+
+  const [selectedId, setSelectedId] = useState<string>(startFreshForDueReview ? '' : (lastAttempt?.selectedOptionId || ''));
+  const [eliminated, setEliminated] = useState<Set<string>>(() => new Set(startFreshForDueReview ? [] : (lastAttempt?.eliminatedIds || [])));
+  const [submittedResult, setSubmittedResult] = useState<{ chosenId: string; correct: boolean } | null>(() =>
+    (!startFreshForDueReview && lastAttempt) ? { chosenId: lastAttempt.selectedOptionId, correct: lastAttempt.correct } : null,
+  );
+  const [showExplanations, setShowExplanations] = useState<boolean>(!startFreshForDueReview && !!lastAttempt);
   const [showSource, setShowSource] = useState<boolean>(false);
   const [showNote, setShowNote] = useState<boolean>(!!question.userNote);
   const [noteDraft, setNoteDraft] = useState<string>(question.userNote || '');
@@ -802,6 +894,22 @@ function QuestionRunnerCard({
           ) : null}
           <span className={`q-badge ai-${question.aiSource}`}>{aiLabel}</span>
           <span className="q-badge">{diffLabel}</span>
+          {reviewState.isDueToday ? (
+            <span
+              className="q-badge num"
+              style={{ color: 'var(--amber)', borderColor: 'color-mix(in srgb, var(--amber) 45%, transparent)' }}
+              title="Agendada para revisar hoje (ciclo 1, 3, 7 e 15 dias)"
+            >
+              Revisar hoje · {reviewState.intervalDays}d
+            </span>
+          ) : reviewState.stage !== null && reviewState.daysUntilDue !== null ? (
+            <span
+              className="q-badge num"
+              title={`Próxima revisão em ${reviewState.dueDay} (etapa de ${reviewState.intervalDays} dias)`}
+            >
+              Revisão em {reviewState.daysUntilDue} {reviewState.daysUntilDue === 1 ? 'dia' : 'dias'} ({reviewState.intervalDays}d)
+            </span>
+          ) : null}
           {question.sourceTitle && (
             <span className="q-source-ref" title={question.sourceTitle}>
               <BookOpen size={12} />{question.sourceTitle}

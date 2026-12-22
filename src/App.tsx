@@ -1,18 +1,19 @@
-import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { BookOpenCheck, CheckSquare, Layers, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
-import Pdfs from './views/Pdfs';
-import Highlights from './views/Highlights';
-import Questions from './views/Questions';
-import Essays from './views/Essays';
-import News from './views/News';
-import Flashcards from './views/Flashcards';
 import { useNews, unseenCount } from './lib/news';
-import Browser from './views/Browser';
 import { useWeb } from './lib/web';
 import { ANKI_SUBJECT_ID, timerTotalElapsed, useStore } from './lib/store';
+import { IDLE_PROMPT_SECONDS } from './lib/timer';
+import {
+  collectPdfEntriesForBackup,
+  executeBackupRestore,
+  formatBackupDateBr,
+  isWeeklyBackupDue,
+} from './lib/backup';
+import { defaultSettings, emptyData } from './lib/demo';
 import { bridge } from './lib/bridge';
 import { getVisibleStations } from './lib/audio';
-import { fmtStopwatch, inkHex } from './lib/util';
+import { fmtMinutes, fmtStopwatch, inkHex } from './lib/util';
 import { buildReviewQueue } from './lib/fsrs';
 import {
   resolveEssaySubjectId,
@@ -42,14 +43,22 @@ import { SnipOverlayHost } from './components/SnipOverlay';
 import { setFcSidebarCollapsed } from './lib/fcDrawerLayout';
 import { detectSidebarAutoMode, resolveEffectiveSidebarCollapsed } from './lib/sidebarAuto';
 import { hasOpenBlockingOverlay, isTextInputTarget, shouldBlockFocusSpace } from './lib/uiGuards';
-import { useConfirm } from './lib/confirm';
+import { ask, useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
 import Dashboard from './views/Dashboard';
-import Edital from './views/Edital';
 import Tasks from './views/Tasks';
-import Focus from './views/Focus';
-import SettingsView from './views/Settings';
-import Welcome from './views/Welcome';
+
+const Pdfs = lazy(() => import('./views/Pdfs'));
+const Highlights = lazy(() => import('./views/Highlights'));
+const Questions = lazy(() => import('./views/Questions'));
+const Essays = lazy(() => import('./views/Essays'));
+const News = lazy(() => import('./views/News'));
+const Flashcards = lazy(() => import('./views/Flashcards'));
+const Browser = lazy(() => import('./views/Browser'));
+const Edital = lazy(() => import('./views/Edital'));
+const Focus = lazy(() => import('./views/Focus'));
+const SettingsView = lazy(() => import('./views/Settings'));
+const Welcome = lazy(() => import('./views/Welcome'));
 
 const NAV_TOP: { id: View; label: string; icon: any; kbId: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, kbId: 'nav:inicio' },
@@ -66,6 +75,7 @@ const NAV_BOTTOM: { id: View; label: string; icon: any; kbId: string }[] = [
 
 export default function App() {
   const loaded = useStore((s) => s.loaded);
+  const dataRecovery = useStore((s) => s.dataRecovery);
   const view = useStore((s) => s.view);
   const subjectId = useStore((s) => s.subjectId);
   const topicId = useStore((s) => s.topicId);
@@ -87,12 +97,25 @@ export default function App() {
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
   const activeWebTab = useWeb((s) => s.tabs.find((t) => t.id === s.active && !t.closing) ?? null);
-  const isNew = useStore((s) => !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
+  const isNew = useStore((s) => !s.dataRecovery && !s.data.welcomed && s.data.subjects.length === 0 && s.data.tasks.length === 0);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed);
   const sidebarAutoOverride = useStore((s) => s.sidebarAutoOverride);
   const manualSessionOpen = useStore((s) => s.manualSessionOpen);
   const lastTimerSyncRef = useRef('');
   const lastMuteVolRef = useRef(0.6);
+  const [idlePrompt, setIdlePrompt] = useState<{ idleStartedAt: number; returnedAt: number | null } | null>(null);
+  const idlePromptRef = useRef<{ idleStartedAt: number; returnedAt: number | null } | null>(null);
+  const lastIdleResolvedAtRef = useRef(0);
+  const [recoveryModalDismissed, setRecoveryModalDismissed] = useState(false);
+  const autoBackupRunningRef = useRef(false);
+
+  useEffect(() => {
+    idlePromptRef.current = idlePrompt;
+  }, [idlePrompt]);
+
+  useEffect(() => {
+    setRecoveryModalDismissed(false);
+  }, [dataRecovery?.status]);
 
   const autoSidebarMode = useMemo(
     () =>
@@ -180,8 +203,101 @@ export default function App() {
     const offAction = bridge.onTimerAction?.((action) => {
       if (action === 'pause') useStore.getState().pause();
     });
-    return () => { clearInterval(id); offAction?.(); };
+    const offPower = bridge.onPowerPause?.(({ reason, at }) => {
+      useStore.getState().pauseAt(at, reason);
+      if (idlePromptRef.current && idlePromptRef.current.returnedAt === null) {
+        setIdlePrompt((cur) => (cur && cur.returnedAt === null ? { ...cur, returnedAt: at } : cur));
+      }
+    });
+    return () => {
+      clearInterval(id);
+      offAction?.();
+      offPower?.();
+    };
   }, []);
+
+  // Verifica inatividade do computador (15 min) enquanto o cronômetro está rodando
+  useEffect(() => {
+    if (!loaded || !bridge.getSystemIdleTime) return;
+    let cancelled = false;
+    const checkIdle = async () => {
+      const st = useStore.getState();
+      const curPrompt = idlePromptRef.current;
+      const nowMs = Date.now();
+      let idleSec = 0;
+      try {
+        idleSec = Number(await bridge.getSystemIdleTime!()) || 0;
+      } catch {
+        return;
+      }
+      if (cancelled) return;
+
+      if (curPrompt) {
+        if (!st.timer.running && timerTotalElapsed(st.timer, nowMs) === 0) {
+          setIdlePrompt(null);
+          return;
+        }
+        if (curPrompt.returnedAt === null && idleSec < 5) {
+          setIdlePrompt((cur) => (cur && cur.returnedAt === null ? { ...cur, returnedAt: nowMs } : cur));
+        }
+        return;
+      }
+
+      if (!st.timer.running) return;
+      if (idleSec < IDLE_PROMPT_SECONDS) return;
+
+      const minStart = st.timer.runStartedAt ?? st.timer.startedAt ?? nowMs;
+      const idleStartedAt = Math.max(minStart, nowMs - idleSec * 1000);
+      const effectiveIdleMs = nowMs - idleStartedAt;
+      if (effectiveIdleMs < IDLE_PROMPT_SECONDS * 1000) return;
+      if (idleStartedAt <= lastIdleResolvedAtRef.current) return;
+
+      setIdlePrompt({ idleStartedAt, returnedAt: null });
+    };
+
+    const id = setInterval(() => { void checkIdle(); }, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [loaded]);
+
+  // Backup automático semanal (apenas no app instalado e sem bloqueio de recuperação)
+  useEffect(() => {
+    if (!loaded || dataRecovery || !bridge.native) return;
+    if (!settings.autoBackupEnabled || !settings.autoBackupDir) return;
+
+    const runIfDue = async () => {
+      if (autoBackupRunningRef.current) return;
+      const st = useStore.getState();
+      if (!st.loaded || st.writeLocked || st.dataRecovery) return;
+      if (!isWeeklyBackupDue(st.data.settings, Date.now())) return;
+      autoBackupRunningRef.current = true;
+      try {
+        const res = await bridge.writeAutoBackup({
+          dir: st.data.settings.autoBackupDir!,
+          json: JSON.stringify(st.data, null, 2),
+          pdfs: collectPdfEntriesForBackup(st.data),
+          maxKeep: 8,
+        });
+        if (res.ok) {
+          useStore.getState().updateSettings({ autoBackupLastAt: Date.now() });
+          if (res.skipped && res.skipped.length > 0) {
+            useStore.getState().notify(`Backup semanal salvo, mas ${res.skipped.length} item(ns) ficaram de fora.`);
+          }
+        }
+      } finally {
+        autoBackupRunningRef.current = false;
+      }
+    };
+
+    const initial = setTimeout(() => { void runIfDue(); }, 6000);
+    const interval = setInterval(() => { void runIfDue(); }, 6 * 60 * 60 * 1000);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [loaded, dataRecovery, settings.autoBackupEnabled, settings.autoBackupDir, settings.autoBackupLastAt]);
 
   // Reconhecimento automático da matéria em estudo (mantém a última matéria em telas neutras)
   useEffect(() => {
@@ -190,8 +306,6 @@ export default function App() {
 
     if (view === 'edital') {
       if (topicId && subjectId) {
-        detected = resolveValidSubjectId(subjectId, subjects);
-      } else if (courseTab === 'materias' && subjectId) {
         detected = resolveValidSubjectId(subjectId, subjects);
       }
     } else if (view === 'pdf') {
@@ -209,7 +323,7 @@ export default function App() {
     if (detected) {
       useStore.getState().reportStudySubject(detected);
     }
-  }, [loaded, view, subjectId, topicId, courseTab, materialsTab, pdfOpen, summaryOpen, pdfs, summaries, subjects]);
+  }, [loaded, view, subjectId, topicId, materialsTab, pdfOpen, summaryOpen, pdfs, summaries, subjects]);
 
   useEffect(() => {
     const elapsed = timerTotalElapsed(timer, now);
@@ -402,9 +516,127 @@ export default function App() {
   }, []);
 
   if (!loaded) return <div className="app" />;
-  if (isNew) return <div className={bridge.native ? '' : 'web'}><div className="drag" /><Welcome /></div>;
+
+  const handleImportBackupFromRecovery = async () => {
+    const prepared = await bridge.importBackup();
+    if (!prepared) return;
+    const outcome = await executeBackupRestore(prepared, {
+      confirm: () =>
+        ask('Restaurar este backup?', {
+          text: 'O backup escolhido vai substituir os dados atuais e o arquivo anterior será preservado.',
+          action: 'Restaurar backup',
+        }),
+      applyExtras: (p) => bridge.applyBackupExtras(p),
+      replaceData: async (raw) => {
+        const merged = {
+          ...emptyData(),
+          ...raw,
+          settings: { ...defaultSettings, ...((raw as any).settings || {}) },
+        };
+        await useStore.getState().restoreBackupData(merged);
+      },
+      reloadStorage: () => {
+        useWeb.getState().reloadFromStorage();
+        useNews.getState().reloadFromStorage();
+      },
+    });
+    if (outcome.status === 'invalid') {
+      useStore.getState().notify('Esse arquivo não é um backup do Vértice.');
+    } else if (outcome.status === 'restored') {
+      if (outcome.skipped.length > 0) {
+        useStore.getState().notify(`Backup restaurado, mas ${outcome.skipped.length} item(ns) ficaram de fora.`);
+      } else {
+        useStore.getState().notify('Backup restaurado.');
+      }
+    }
+  };
+
+  if (dataRecovery?.status === 'error') {
+    return (
+      <div className={`app${bridge.native ? '' : ' web'}`}>
+        <div className="drag" />
+        <div className="main-wrap">
+          <main className="main">
+            <div className="page">
+              <div className="empty" style={{ paddingTop: 120, maxWidth: 540, margin: '0 auto' }}>
+                <h3>Não consegui ler seus dados</h3>
+                <p>
+                  O arquivo <code>vertice-data.json</code> não pôde ser lido após 3 tentativas e nenhuma cópia automática pôde ser carregada. O arquivo original não foi alterado.
+                </p>
+                {dataRecovery.error && (
+                  <p className="faint" style={{ fontSize: 12 }}>{dataRecovery.error}</p>
+                )}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginTop: 12 }}>
+                  <button className="btn primary" onClick={() => void useStore.getState().retryDataLoad()}>
+                    Tentar de novo
+                  </button>
+                  <button className="btn" onClick={() => void handleImportBackupFromRecovery()}>
+                    Importar backup
+                  </button>
+                  {bridge.native && (
+                    <button className="btn" onClick={() => void bridge.openDataFolder()}>
+                      Abrir pasta dos dados
+                    </button>
+                  )}
+                  <button
+                    className="btn danger"
+                    onClick={async () => {
+                      if (
+                        await ask('Começar do zero?', {
+                          text: 'O arquivo atual será mantido com uma cópia de segurança na pasta de dados e o app abrirá vazio.',
+                          action: 'Começar do zero',
+                          danger: true,
+                        })
+                      ) {
+                        await useStore.getState().startFreshAfterError();
+                      }
+                    }}
+                  >
+                    Começar do zero
+                  </button>
+                </div>
+              </div>
+            </div>
+          </main>
+        </div>
+        <ToastHost />
+        <ConfirmHost />
+      </div>
+    );
+  }
+
+  if (isNew) {
+    return (
+      <div className={bridge.native ? '' : 'web'}>
+        <div className="drag" />
+        <Suspense fallback={null}>
+          <Welcome />
+        </Suspense>
+      </div>
+    );
+  }
 
   const sidebarHint = getBindingLabel('global:sidebar', settings.keybindings);
+  const idleEndAt = idlePrompt ? (idlePrompt.returnedAt ?? now) : 0;
+  const idleDurationMs = idlePrompt ? Math.max(0, idleEndAt - idlePrompt.idleStartedAt) : 0;
+  const idleDurationMinutes = Math.max(1, Math.round(idleDurationMs / 60000));
+  const recoveredDateBr = dataRecovery?.status === 'recovered' ? formatBackupDateBr(dataRecovery.backupDate) : '';
+
+  const handleKeepIdle = () => {
+    lastIdleResolvedAtRef.current = Date.now();
+    setIdlePrompt(null);
+  };
+  const handleDeductIdle = () => {
+    const cur = idlePromptRef.current;
+    if (cur) {
+      const endAt = cur.returnedAt ?? Date.now();
+      const ms = Math.max(0, endAt - cur.idleStartedAt);
+      useStore.getState().deductIdleTime(ms);
+      useStore.getState().notify(`${fmtMinutes(Math.max(1, Math.round(ms / 60000)))} descontados do cronômetro.`);
+    }
+    lastIdleResolvedAtRef.current = Date.now();
+    setIdlePrompt(null);
+  };
 
   return (
     <div className={`app${bridge.native ? '' : ' web'}${effectiveSidebarCollapsed ? ' side-collapsed' : ''}`}>
@@ -413,23 +645,60 @@ export default function App() {
         <Sidebar />
       </div>
       <div className="main-wrap">
-        <Guard key={view}>
-        {view === 'pdf' && <Pdfs />}
-        {view === 'noticias' && <News />}
-        {view !== 'web' && view !== 'pdf' && view !== 'noticias' && (
-          <main className="main" key={view}>
-            {view === 'inicio' && <Dashboard />}
-            {view === 'edital' && <Edital />}
-            {view === 'flashcards' && <Flashcards />}
-            {view === 'marcacoes' && <Highlights />}
-            {view === 'questoes' && <Questions />}
-            {view === 'redacoes' && <Essays />}
-            {view === 'foco' && <Focus />}
-            {view === 'ajustes' && <SettingsView />}
-          </main>
+        {dataRecovery?.status === 'recovered' && recoveryModalDismissed && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '8px 16px',
+              borderBottom: '1px solid var(--line)',
+              background: 'var(--bg-1)',
+              fontSize: 12.5,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>
+              Cópia de <b>{recoveredDateBr}</b> aberta (somente leitura — o arquivo original não foi alterado).
+            </span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button className="btn ghost" onClick={() => void useStore.getState().retryDataLoad()}>
+                Tentar ler original
+              </button>
+              {bridge.native && (
+                <button className="btn ghost" onClick={() => void bridge.openDataFolder()}>
+                  Abrir pasta
+                </button>
+              )}
+              <button className="btn primary" onClick={() => void useStore.getState().acceptRecoveredData()}>
+                Usar esta cópia
+              </button>
+            </div>
+          </div>
         )}
+        <Guard key={view}>
+        <Suspense fallback={<div className="page" />}>
+          {view === 'pdf' && <Pdfs />}
+          {view === 'noticias' && <News />}
+          {view !== 'web' && view !== 'pdf' && view !== 'noticias' && (
+            <main className="main" key={view}>
+              {view === 'inicio' && <Dashboard />}
+              {view === 'edital' && <Edital />}
+              {view === 'flashcards' && <Flashcards />}
+              {view === 'marcacoes' && <Highlights />}
+              {view === 'questoes' && <Questions />}
+              {view === 'redacoes' && <Essays />}
+              {view === 'foco' && <Focus />}
+              {view === 'ajustes' && <SettingsView />}
+            </main>
+          )}
+        </Suspense>
         </Guard>
-        <Browser visible={view === 'web'} />
+        <Suspense fallback={null}>
+          <Browser visible={view === 'web'} />
+        </Suspense>
       </div>
       <button
         type="button"
@@ -445,6 +714,54 @@ export default function App() {
       <Tasks />
       <CommandPalette />
       {manualSessionOpen && <SessionModal onClose={() => useStore.getState().setManualSessionOpen(false)} />}
+      {dataRecovery?.status === 'recovered' && !recoveryModalDismissed && (
+        <Modal
+          title={`Cópia de ${recoveredDateBr} aberta`}
+          onClose={() => setRecoveryModalDismissed(true)}
+          footer={
+            <>
+              <button className="btn ghost" onClick={() => void useStore.getState().retryDataLoad()}>
+                Tentar ler original
+              </button>
+              {bridge.native && (
+                <button className="btn ghost" onClick={() => void bridge.openDataFolder()}>
+                  Abrir pasta
+                </button>
+              )}
+              <button className="btn" onClick={() => setRecoveryModalDismissed(true)}>
+                Ver dados primeiro
+              </button>
+              <button className="btn primary" autoFocus onClick={() => void useStore.getState().acceptRecoveredData()}>
+                Usar esta cópia
+              </button>
+            </>
+          }
+        >
+          <p className="muted" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>
+            Não consegui ler o arquivo principal (<code>vertice-data.json</code>) após 3 tentativas. Abri a cópia automática mais recente de <b>{recoveredDateBr}</b>. Nada será salvo por cima do arquivo original até você decidir.
+          </p>
+        </Modal>
+      )}
+      {idlePrompt && (
+        <Modal
+          title="Você ficou sem usar o computador"
+          onClose={handleKeepIdle}
+          footer={
+            <>
+              <button className="btn ghost" onClick={handleKeepIdle}>
+                Manter tempo
+              </button>
+              <button className="btn primary" autoFocus onClick={handleDeductIdle}>
+                Descontar {fmtMinutes(idleDurationMinutes)}
+              </button>
+            </>
+          }
+        >
+          <p className="muted" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>
+            O computador ficou sem uso por <b>{fmtMinutes(idleDurationMinutes)}</b> enquanto o cronômetro contava. Se você estava lendo ou assistindo aula, pode manter esse tempo.
+          </p>
+        </Modal>
+      )}
       <BrowserAiWidget />
       <FlashcardDraftHost />
       <FlashcardSearchDrawerHost />

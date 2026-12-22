@@ -1,9 +1,13 @@
 'use strict';
 
+const fs = require('fs');
+const crypto = require('crypto');
+
 const DEFAULT_API_BASE = 'https://api.github.com';
 const DEFAULT_WEB_BASE = 'https://github.com';
 const DEFAULT_RAW_BASE = 'https://raw.githubusercontent.com';
 const ASSET_NAME_RE = /^Vertice-Setup-.*\.exe$/i;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 
 function normalizeVersion(v) {
   return String(v || '').trim().replace(/^v/i, '');
@@ -39,6 +43,67 @@ function extractInstallerFromExpandedHtml(html, webBase) {
   return { name, url };
 }
 
+function parseSha256Text(text, expectedFileName) {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const targetLower = expectedFileName ? String(expectedFileName).trim().toLowerCase() : '';
+
+  if (targetLower) {
+    for (const line of lines) {
+      if (line.toLowerCase().includes(targetLower)) {
+        const m = line.match(/\b([a-f0-9]{64})\b/i);
+        if (m) return m[1].toLowerCase();
+      }
+    }
+  }
+  for (const line of lines) {
+    const m = line.match(/^(?:SHA256\s*\([^)]*\)\s*=\s*)?([a-f0-9]{64})(?:\s+|$)/i) || line.match(/\b([a-f0-9]{64})\b/i);
+    if (m) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+    stream.on('error', reject);
+  });
+}
+
+async function verifyFileSha256(filePath, expectedHex) {
+  const expected = String(expectedHex || '').trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(expected)) {
+    return { ok: false, expected, actual: null, error: 'Hash SHA-256 esperado inválido.' };
+  }
+  try {
+    const actual = await computeFileSha256(filePath);
+    return { ok: actual === expected, expected, actual };
+  } catch (err) {
+    return { ok: false, expected, actual: null, error: String((err && err.message) || err) };
+  }
+}
+
+async function fetchAssetSha256({ fetchImpl, shaUrl, expectedFileName, appVersion }) {
+  if (!shaUrl) return null;
+  const ua = `Vertice-App/${appVersion || '1.0.0'}`;
+  try {
+    const res = await fetchImpl(shaUrl, {
+      headers: { 'User-Agent': ua },
+      redirect: 'follow',
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    return parseSha256Text(text, expectedFileName);
+  } catch {
+    return null;
+  }
+}
+
 function formatGitHubError(status, rateRemaining) {
   if (status === 404) return 'Nenhuma versão publicada ainda.';
   if (status === 403 || status === 429) {
@@ -52,7 +117,7 @@ function formatGitHubError(status, rateRemaining) {
 
 /**
  * Resolve a última release via github.com (sem passar pelo limite de 60 req/h da api.github.com).
- * Retorna { tag, version, notes, asset: { name, url, size } | null } ou lança erro.
+ * Retorna { tag, version, notes, asset: { name, url, size, sha256, sha256Url } | null } ou lança erro.
  */
 async function resolveLatestViaWeb({ fetchImpl, repo, appVersion, webBase = DEFAULT_WEB_BASE, rawBase = DEFAULT_RAW_BASE }) {
   const ua = `Vertice-App/${appVersion || '1.0.0'}`;
@@ -135,6 +200,14 @@ async function resolveLatestViaWeb({ fetchImpl, repo, appVersion, webBase = DEFA
     // Se HEAD falhar por proxy/firewall, seguimos tentando baixar o URL direto no fluxo principal
   }
 
+  const sha256Url = `${assetUrl}.sha256`;
+  const sha256 = await fetchAssetSha256({
+    fetchImpl,
+    shaUrl: sha256Url,
+    expectedFileName: assetName,
+    appVersion,
+  });
+
   // Notas da versão via raw.githubusercontent.com (best-effort, também sem limite da API REST)
   let notes = '';
   try {
@@ -153,7 +226,7 @@ async function resolveLatestViaWeb({ fetchImpl, repo, appVersion, webBase = DEFA
     tag,
     version,
     notes,
-    asset: { name: assetName, url: assetUrl, size: assetSize },
+    asset: { name: assetName, url: assetUrl, size: assetSize, sha256, sha256Url },
   };
 }
 
@@ -174,14 +247,26 @@ async function resolveLatestViaApi({ fetchImpl, repo, appVersion, apiBase = DEFA
   const rel = await res.json();
   const tag = String(rel.tag_name || '').trim();
   const version = normalizeVersion(tag);
-  const found = (rel.assets || []).find((a) => ASSET_NAME_RE.test(String(a.name || '')));
-  const asset = found
-    ? {
-        name: String(found.name),
-        url: String(found.browser_download_url || ''),
-        size: Number(found.size) || 0,
-      }
-    : null;
+  const assets = Array.isArray(rel.assets) ? rel.assets : [];
+  const found = assets.find((a) => ASSET_NAME_RE.test(String(a.name || '')));
+  let asset = null;
+  if (found) {
+    const name = String(found.name);
+    const shaAsset =
+      assets.find((a) => String(a.name || '').toLowerCase() === `${name.toLowerCase()}.sha256`) ||
+      assets.find((a) => /\.sha256$/i.test(String(a.name || '')));
+    const sha256Url = shaAsset ? String(shaAsset.browser_download_url || '') : null;
+    const sha256 = sha256Url
+      ? await fetchAssetSha256({ fetchImpl, shaUrl: sha256Url, expectedFileName: name, appVersion })
+      : null;
+    asset = {
+      name,
+      url: String(found.browser_download_url || ''),
+      size: Number(found.size) || 0,
+      sha256,
+      sha256Url,
+    };
+  }
   return {
     tag,
     version,
@@ -228,10 +313,15 @@ module.exports = {
   DEFAULT_WEB_BASE,
   DEFAULT_RAW_BASE,
   ASSET_NAME_RE,
+  SHA256_HEX_RE,
   normalizeVersion,
   newer,
   extractTagFromUrl,
   extractInstallerFromExpandedHtml,
+  parseSha256Text,
+  computeFileSha256,
+  verifyFileSha256,
+  fetchAssetSha256,
   formatGitHubError,
   resolveLatestViaWeb,
   resolveLatestViaApi,

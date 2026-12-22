@@ -8,6 +8,7 @@ import {
   resolveAnkiNoteFields,
   type DetectedAnkiDeck,
   type ImportedCardDraft,
+  type ImportedCardScheduling,
   type ParsedAnkiImport,
 } from './ankiTransfer';
 
@@ -603,19 +604,114 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
     const deckMap = readDecksMap(db);
     const modelMap = readModelsMap(db);
 
-    // Mapear cada nota (nid) aos seus cartões reais ({ did, ord }), usando odid para baralhos filtrados
-    const cardsByNid = new Map<string, { did: string; ord: number }[]>();
+    const MS_DAY = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    let colCrtSec = Math.floor(nowMs / 1000);
+    if (hasTable(db, 'col')) {
+      try {
+        const crtRes = db.exec('SELECT crt FROM col LIMIT 1');
+        const v = Number(crtRes[0]?.values?.[0]?.[0]);
+        if (Number.isFinite(v) && v > 0) colCrtSec = v;
+      } catch {
+        // usa data atual como fallback
+      }
+    }
+
+    const convertAnkiScheduling = (row: {
+      type: number;
+      queue: number;
+      due: number;
+      ivl: number;
+      factor: number;
+      reps: number;
+      lapses: number;
+    }): ImportedCardScheduling | undefined => {
+      const hasProgress =
+        row.reps > 0 ||
+        row.lapses > 0 ||
+        row.ivl !== 0 ||
+        row.type === 1 ||
+        row.type === 2 ||
+        row.type === 3;
+      if (!hasProgress) return undefined;
+
+      const state =
+        row.type === 2
+          ? 'review'
+          : row.type === 3
+            ? 'relearning'
+            : row.type === 1
+              ? 'learning'
+              : 'new';
+
+      const scheduledDays = row.ivl > 0 ? Math.max(1, Math.round(row.ivl)) : 0;
+      let dueAt = nowMs;
+      if (state === 'review') {
+        if (Number.isFinite(row.due) && row.due >= -36500 && row.due <= 365000) {
+          dueAt = (colCrtSec + row.due * 86400) * 1000;
+        } else {
+          dueAt = nowMs + scheduledDays * MS_DAY;
+        }
+      } else if (state === 'learning' || state === 'relearning') {
+        if (Number.isFinite(row.due) && row.due > 1_000_000_000) {
+          dueAt = row.due * 1000;
+        } else if (Number.isFinite(row.due) && row.due > 0 && row.due < 365000) {
+          dueAt = (colCrtSec + row.due * 86400) * 1000;
+        } else if (row.ivl < 0) {
+          dueAt = nowMs + Math.abs(row.ivl) * 1000;
+        }
+      }
+
+      const stability = scheduledDays > 0 ? Number(Math.max(0.4, scheduledDays).toFixed(4)) : undefined;
+      const difficulty =
+        Number.isFinite(row.factor) && row.factor >= 1000
+          ? Number(Math.max(1, Math.min(10, 10 - (row.factor - 1300) / 200)).toFixed(4))
+          : undefined;
+
+      return {
+        state,
+        dueAt,
+        scheduledDays,
+        reps: Math.max(0, Math.round(row.reps)),
+        lapses: Math.max(0, Math.round(row.lapses)),
+        stability,
+        difficulty,
+      };
+    };
+
+    // Mapear cada nota (nid) aos seus cartões reais ({ did, ord, scheduling }), usando odid para baralhos filtrados
+    interface ApkgCardRow {
+      did: string;
+      ord: number;
+      scheduling?: ImportedCardScheduling;
+    }
+    const cardsByNid = new Map<string, ApkgCardRow[]>();
     if (hasTable(db, 'cards')) {
       let cardRows: ReturnType<typeof db.exec> = [];
+      let hasSchedCols = false;
       try {
         cardRows = db.exec(
-          'SELECT CAST(nid AS TEXT), CAST(CASE WHEN odid != 0 THEN odid ELSE did END AS TEXT), ord FROM cards ORDER BY ord ASC',
+          'SELECT CAST(nid AS TEXT), CAST(CASE WHEN odid != 0 THEN odid ELSE did END AS TEXT), ord, type, queue, due, ivl, factor, reps, lapses FROM cards ORDER BY ord ASC',
         );
+        hasSchedCols = true;
       } catch {
         try {
-          cardRows = db.exec('SELECT CAST(nid AS TEXT), CAST(did AS TEXT), ord FROM cards ORDER BY ord ASC');
+          cardRows = db.exec(
+            'SELECT CAST(nid AS TEXT), CAST(did AS TEXT), ord, type, queue, due, ivl, factor, reps, lapses FROM cards ORDER BY ord ASC',
+          );
+          hasSchedCols = true;
         } catch {
-          cardRows = db.exec('SELECT CAST(nid AS TEXT), CAST(did AS TEXT), 0 FROM cards');
+          try {
+            cardRows = db.exec(
+              'SELECT CAST(nid AS TEXT), CAST(CASE WHEN odid != 0 THEN odid ELSE did END AS TEXT), ord FROM cards ORDER BY ord ASC',
+            );
+          } catch {
+            try {
+              cardRows = db.exec('SELECT CAST(nid AS TEXT), CAST(did AS TEXT), ord FROM cards ORDER BY ord ASC');
+            } catch {
+              cardRows = db.exec('SELECT CAST(nid AS TEXT), CAST(did AS TEXT), 0 FROM cards');
+            }
+          }
         }
       }
       if (cardRows.length) {
@@ -624,27 +720,45 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
           const did = String(row[1] ?? '');
           const ord = Number(row[2] ?? 0);
           if (!nid) continue;
+          const scheduling = hasSchedCols
+            ? convertAnkiScheduling({
+                type: Number(row[3] ?? 0),
+                queue: Number(row[4] ?? 0),
+                due: Number(row[5] ?? 0),
+                ivl: Number(row[6] ?? 0),
+                factor: Number(row[7] ?? 0),
+                reps: Number(row[8] ?? 0),
+                lapses: Number(row[9] ?? 0),
+              })
+            : undefined;
           let list = cardsByNid.get(nid);
           if (!list) {
             list = [];
             cardsByNid.set(nid, list);
           }
-          list.push({ did, ord });
+          list.push({ did, ord, scheduling });
         }
       }
     }
 
-    const noteRows = db.exec('SELECT CAST(id AS TEXT), guid, CAST(mid AS TEXT), tags, flds FROM notes');
+    let noteRows: ReturnType<typeof db.exec> = [];
+    let hasGuidCol = false;
+    try {
+      noteRows = db.exec('SELECT CAST(id AS TEXT), guid, CAST(mid AS TEXT), tags, flds FROM notes');
+      hasGuidCol = true;
+    } catch {
+      noteRows = db.exec('SELECT CAST(id AS TEXT), CAST(mid AS TEXT), tags, flds FROM notes');
+    }
     const rawNotes: { nid: string; guid?: string; mid: string; rawTags: string; fields: string[] }[] = [];
     const fieldsByModel = new Map<string, string[][]>();
 
     if (noteRows.length) {
       for (const row of noteRows[0].values) {
         const nid = String(row[0] ?? '');
-        const guid = String(row[1] ?? '').trim() || undefined;
-        const mid = String(row[2] ?? '');
-        const rawTags = String(row[3] ?? '').trim();
-        const rawFlds = String(row[4] ?? '');
+        const guid = hasGuidCol ? (String(row[1] ?? '').trim() || undefined) : undefined;
+        const mid = String((hasGuidCol ? row[2] : row[1]) ?? '');
+        const rawTags = String((hasGuidCol ? row[3] : row[2]) ?? '').trim();
+        const rawFlds = String((hasGuidCol ? row[4] : row[3]) ?? '');
         const fields = rawFlds.split('\x1f');
         rawNotes.push({ nid, guid, mid, rawTags, fields });
         let sample = fieldsByModel.get(mid);
@@ -664,6 +778,7 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
 
     const cards: ImportedCardDraft[] = [];
     let skippedCount = 0;
+    let hasScheduling = false;
 
     for (const note of rawNotes) {
       const model = modelMap.get(note.mid);
@@ -696,6 +811,13 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
           continue;
         }
 
+        const schedulingByCloze: Record<number, ImportedCardScheduling> = {};
+        for (const nc of noteCards) {
+          if (nc.scheduling) {
+            schedulingByCloze[nc.ord + 1] = nc.scheduling;
+            hasScheduling = true;
+          }
+        }
         const deckPath = firstCard?.did ? deckMap.get(firstCard.did) : undefined;
         cards.push({
           kind: resolved.kind,
@@ -707,18 +829,19 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
           deckPath: deckPath || undefined,
           noteType: model.name || undefined,
           guid: note.guid,
+          schedulingByCloze: Object.keys(schedulingByCloze).length ? schedulingByCloze : undefined,
         });
         continue;
       }
 
       // Para notas Básicas / Multi-card: iterar pelos `ord` ativos da tabela `cards` (usando o template exato de cada card!)
-      const activeCardTargets: { did?: string; ord: number }[] = [];
+      const activeCardTargets: { did?: string; ord: number; scheduling?: ImportedCardScheduling }[] = [];
       if (noteCards.length > 0) {
         const seenOrd = new Set<number>();
         for (const nc of noteCards) {
           if (seenOrd.has(nc.ord)) continue;
           seenOrd.add(nc.ord);
-          activeCardTargets.push({ did: nc.did, ord: nc.ord });
+          activeCardTargets.push({ did: nc.did, ord: nc.ord, scheduling: nc.scheduling });
         }
       } else {
         activeCardTargets.push({ ord: 0 });
@@ -740,6 +863,20 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
           continue;
         }
 
+        let schedulingByCloze: Record<number, ImportedCardScheduling> | undefined;
+        if (resolved.kind === 'cloze') {
+          const map: Record<number, ImportedCardScheduling> = {};
+          for (const nc of noteCards) {
+            if (nc.scheduling) {
+              map[nc.ord + 1] = nc.scheduling;
+              hasScheduling = true;
+            }
+          }
+          if (Object.keys(map).length) schedulingByCloze = map;
+        } else if (target.scheduling) {
+          hasScheduling = true;
+        }
+
         const deckPath = target.did ? deckMap.get(target.did) : undefined;
         cards.push({
           kind: resolved.kind,
@@ -750,7 +887,11 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
           tags,
           deckPath: deckPath || undefined,
           noteType: model?.name || undefined,
-          guid: note.guid ? (activeCardTargets.length > 1 ? `${note.guid}#${target.ord}` : note.guid) : undefined,
+          guid: note.guid
+            ? (resolved.kind !== 'cloze' && activeCardTargets.length > 1 ? `${note.guid}#${target.ord}` : note.guid)
+            : undefined,
+          scheduling: resolved.kind === 'cloze' ? undefined : target.scheduling,
+          schedulingByCloze,
         });
         emittedForNote++;
 
@@ -791,6 +932,7 @@ export async function parseApkgFile(buffer: ArrayBuffer | Uint8Array): Promise<P
       format: 'apkg',
       detectedDecks,
       hasDeckColumn: detectedDecks.length > 0,
+      hasScheduling,
       skippedCount,
     };
   } finally {

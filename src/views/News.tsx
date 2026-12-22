@@ -128,7 +128,7 @@ function Article({ item }: { item: NewsItem | null }) {
       </div>
       {bridge.native ? (
         <div className="news-frame-wrap">
-          <webview key={item.url} className="news-frame" src={item.url} partition="persist:vertice-web" allowpopups />
+          <webview key={item.url} className="news-frame" src={item.url} partition="persist:vertice-web" allowpopups="true" />
         </div>
       ) : (
         <div className="news-article empty" style={{ border: 0 }}>

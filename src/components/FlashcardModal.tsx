@@ -96,7 +96,7 @@ import { isZipBuffer, parseApkgFile } from '../lib/apkg';
 import { inkHex } from '../lib/util';
 import { hasOpenBlockingOverlay, hasOpenBlockingPopup, isTextInputTarget } from '../lib/uiGuards';
 import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
-import { Check as CheckBox, Modal, Select, useMenu } from './ui';
+import { Check as CheckBox, Modal, Select, Toggle, useMenu } from './ui';
 
 // =============================================================================
 // Editor Rico contentEditable controlado pela barra geral (Ctrl+B/I/U, Cloze, LaTeX)
@@ -2946,7 +2946,7 @@ export function AnkiTransferModal({
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const fcSettings = resolveFlashcardSettings(useStore((s) => s.data.settings.flashcards));
   const colorVars = useMemo(() => flashcardColorVars(fcSettings, theme) as CSSProperties, [fcSettings, theme]);
-  const { addFlashcardsBatch, addSubject, notify } = useStore.getState();
+  const { importFlashcardsBatch, addSubject, notify } = useStore.getState();
 
   const [tab, setTab] = useState<'import' | 'export'>(initialTab);
   const [rawText, setRawText] = useState('');
@@ -2956,12 +2956,30 @@ export function AnkiTransferModal({
   const [subjectId, setSubjectId] = useState(defaultSubjectId || '');
   const [topicId, setTopicId] = useState(defaultTopicId || '');
   const [deckMap, setDeckMap] = useState<Record<string, string>>({});
+  const [duplicateMode, setDuplicateMode] = useState<'update' | 'skip'>('update');
+  const [importScheduling, setImportScheduling] = useState(true);
   const [exportScope, setExportScope] = useState(initialExportScope || defaultSubjectId || 'all');
   const [copiedCss, setCopiedCss] = useState(false);
 
   const selectedSubject = subjects.find((s) => s.id === subjectId);
   const textParsed = useMemo(() => parseAnkiImport(rawText), [rawText]);
   const parsed = apkgParsed ?? textParsed;
+  const existingGuids = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of cards) {
+      const g = c.guid?.trim();
+      if (g) set.add(g);
+    }
+    return set;
+  }, [cards]);
+  const duplicateCount = useMemo(() => {
+    let count = 0;
+    for (const p of parsed.cards) {
+      const g = p.guid?.trim();
+      if (g && existingGuids.has(g)) count++;
+    }
+    return count;
+  }, [parsed.cards, existingGuids]);
   const cssSnippet = useMemo(() => buildAnkiSemanticCss(fcSettings), [fcSettings]);
 
   // Mapeamento automático de subbaralhos do Anki para matérias do Vértice
@@ -3095,6 +3113,7 @@ export function AnkiTransferModal({
         if (matchedTopic) tid = matchedTopic.id;
       }
       return {
+        guid: p.guid,
         kind: p.kind,
         header: p.header,
         front: p.front,
@@ -3104,14 +3123,29 @@ export function AnkiTransferModal({
         tags: p.tags,
         subjectId: sid,
         topicId: tid,
+        scheduling: p.scheduling,
+        schedulingByCloze: p.schedulingByCloze,
       };
     });
 
-    const ids = addFlashcardsBatch(batch);
-    const createdNote = createdSubjectsCount > 0
-      ? ` e ${createdSubjectsCount} ${createdSubjectsCount === 1 ? 'matéria criada' : 'matérias criadas'}`
-      : '';
-    notify(`${ids.length} ${ids.length === 1 ? 'flashcard importado' : 'flashcards importados'}${createdNote}.`);
+    const res = importFlashcardsBatch(batch, {
+      duplicateMode,
+      importScheduling: Boolean(parsed.hasScheduling && importScheduling),
+    });
+    const parts: string[] = [];
+    if (res.created > 0) {
+      parts.push(`${res.created} ${res.created === 1 ? 'card importado' : 'cards importados'}`);
+    }
+    if (res.updated > 0) {
+      parts.push(`${res.updated} ${res.updated === 1 ? 'atualizado mantendo o progresso' : 'atualizados mantendo o progresso'}`);
+    }
+    if (res.skipped > 0) {
+      parts.push(`${res.skipped} ${res.skipped === 1 ? 'pulado' : 'pulados'}`);
+    }
+    if (createdSubjectsCount > 0) {
+      parts.push(`${createdSubjectsCount} ${createdSubjectsCount === 1 ? 'matéria criada' : 'matérias criadas'}`);
+    }
+    notify(parts.length > 0 ? `${parts.join(', ')}.` : 'Nenhum card novo para importar.');
     closeModal();
   };
 
@@ -3294,6 +3328,48 @@ export function AnkiTransferModal({
                     ]}
                   />
                 </div>
+              </div>
+            )}
+
+            {(duplicateCount > 0 || parsed.hasScheduling) && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--line)', background: 'var(--bg-2)' }}>
+                {duplicateCount > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>
+                        {duplicateCount} {duplicateCount === 1 ? 'nota já existe na coleção' : 'notas já existem na coleção'}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                        Escolha se quer atualizar o texto preservando o histórico de revisões ou pular.
+                      </div>
+                    </div>
+                    <div className="seg" role="group" aria-label="Notas já existentes">
+                      <button type="button" aria-pressed={duplicateMode === 'update'} onClick={() => setDuplicateMode('update')}>
+                        Atualizar texto mantendo progresso
+                      </button>
+                      <button type="button" aria-pressed={duplicateMode === 'skip'} onClick={() => setDuplicateMode('skip')}>
+                        Pular
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {parsed.hasScheduling && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>
+                        Importar agendamento do Anki
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-3)' }}>
+                        Traz intervalo, vencimento, repetições e lapsos dos cartões já revisados.
+                      </div>
+                    </div>
+                    <Toggle
+                      label="Importar agendamento do Anki"
+                      on={importScheduling}
+                      onChange={setImportScheduling}
+                    />
+                  </div>
+                )}
               </div>
             )}
 

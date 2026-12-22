@@ -1,18 +1,21 @@
 import { create } from 'zustand';
-import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardOcclusion, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, Session, Settings, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, VideoLesson, View } from './types';
+import type { Data, Essay, EssayThemeItem, Flashcard, FlashcardDeckOverride, FlashcardKind, FlashcardOcclusion, FlashcardRating, FlashcardReviewLog, FlashcardSettings, FlashcardSource, LastAudio, LastStudied, PdfDoc, PdfExcerpt, PlaylistTrack, QuestionPracticeLog, Session, Settings, Station, StudyQuestion, Subject, Summary, Task, Topic, TrashItem, View } from './types';
+import type { ImportedCardScheduling } from './ankiTransfer';
 import { KEYBINDING_DEF_MAP, normalizeBinding, sanitizeKeybindingsMap } from './keybindings';
-import { bridge } from './bridge';
+import { bridge, type DataLoadResult } from './bridge';
+import { computeNextQuestionReview } from './questionReview';
 import { emptyData, defaultSettings, demoData, createDemoSummaries } from './demo';
 import { fmtMinutes, newTopic, nextInk, uid } from './util';
 import * as audio from './audio';
-import { useWeb, normalizeUrl } from './web';
 import type { AmbientId } from './audio';
 import {
   ANKI_SUBJECT_ID,
   commitTimerCycle,
+  deductTimerIdle,
   freshTimer,
+  pauseTimerAt,
+  processTimerTick,
   restoreTimer,
-  rolloverTimerIfNewDay,
   sessionTimestampForDay,
   switchTimerSubject,
   timerBucketKey,
@@ -53,6 +56,7 @@ export type TopicTab = 'pdfs' | 'resumos' | 'questoes' | 'flashcards' | 'notas';
 
 export interface FlashcardInput {
   kind: FlashcardKind;
+  guid?: string;
   header?: string;
   front: string;
   back: string;
@@ -62,6 +66,20 @@ export interface FlashcardInput {
   topicId?: string;
   tags?: string[];
   source?: FlashcardSource;
+  scheduling?: ImportedCardScheduling;
+  schedulingByCloze?: Record<number, ImportedCardScheduling>;
+}
+
+export interface FlashcardImportOptions {
+  duplicateMode?: 'update' | 'skip';
+  importScheduling?: boolean;
+}
+
+export interface FlashcardImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  ids: string[];
 }
 
 export interface FlashcardUndoSnapshot {
@@ -83,14 +101,29 @@ interface Sound {
   showVideo: boolean;
 }
 
+export type DataRecoveryState =
+  | null
+  | {
+      status: 'recovered';
+      backupDate: string;
+      backupFile: string;
+      backupTimestamp: number;
+      error: string;
+    }
+  | {
+      status: 'error';
+      error: string;
+    };
+
 interface State {
   loaded: boolean;
+  dataRecovery: DataRecoveryState;
+  writeLocked: boolean;
   data: Data;
   view: View;
   subjectId: string | null;
   topicId: string | null;
   topicTab: TopicTab;
-  activeVideoId: string | null;
   courseTab: 'materias' | 'biblioteca';
   libraryTab: LibraryTab;
   returnTopic: { subjectId: string; topicId: string } | null;
@@ -109,7 +142,6 @@ interface State {
   openTopic(subjectId: string, topicId: string, opts?: { tab?: TopicTab }): void;
   closeTopic(): void;
   setTopicTab(tab: TopicTab): void;
-  setActiveVideo(id: string | null): void;
   setReturnTopic(ctx: { subjectId: string; topicId: string } | null): void;
   returnToTopic(): void;
   recordLastStudied(item: Omit<LastStudied, 'at'>): void;
@@ -129,7 +161,11 @@ interface State {
   notify(text: string): void;
   loadDemo(): void;
   startEmpty(): void;
-  replaceData(d: Data): void;
+  replaceData(d: Data, opts?: { preserveDiskLogs?: boolean }): void;
+  restoreBackupData(d: Data, opts?: { hasBackupLogs?: boolean }): Promise<void>;
+  retryDataLoad(): Promise<boolean>;
+  acceptRecoveredData(): Promise<void>;
+  startFreshAfterError(): Promise<void>;
 
   // sessões de estudo (registro manual e edição)
   manualSessionOpen: boolean;
@@ -149,12 +185,6 @@ interface State {
   removeTopic(subjectId: string, topicId: string): void;
   moveTopic(subjectId: string, from: number, to: number): void;
   importEdital(blocks: { subject?: string; topics: { title: string; level: number }[] }[], fallbackSubjectId?: string): number;
-
-  // videoaulas
-  addVideos(items: Omit<VideoLesson, 'id' | 'addedAt' | 'watched'>[]): string[];
-  updateVideo(id: string, patch: Partial<VideoLesson>): void;
-  removeVideo(id: string): void;
-  moveVideo(id: string, dir: -1 | 1): void;
 
   // tarefas
   tasksOpen: boolean;
@@ -178,6 +208,7 @@ interface State {
   movePdfTab(fromId: string, toId: string, after?: boolean): void;
   openPdfPath(path: string, name?: string): void;
   updatePdf(id: string, p: Partial<PdfDoc>): void;
+  relocatePdf(id: string, newPath: string): Promise<boolean>;
   addPdfExcerpt(pdfId: string, ex: Omit<PdfExcerpt, 'id'>): string;
   updatePdfExcerpt(pdfId: string, excerptId: string, patch: Partial<Omit<PdfExcerpt, 'id'>>): void;
   removePdfExcerpt(pdfId: string, excerptId: string): void;
@@ -193,12 +224,17 @@ interface State {
 
   // questões
   questionJump: { id: string; seq: number } | null;
+  questionsFilterIntent: { status: 'review-due'; seq: number } | null;
   jumpToQuestion(id: string): void;
+  openDueQuestions(): void;
+  clearQuestionsFilterIntent(): void;
   addQuestions(items: Omit<StudyQuestion, 'id' | 'createdAt' | 'attempts'>[]): string[];
   answerQuestion(id: string, selectedOptionId: string, eliminatedIds?: string[]): boolean;
   updateQuestion(id: string, patch: Partial<StudyQuestion>): void;
   removeQuestion(id: string): void;
   resetQuestionAttempts(ids?: string[]): void;
+  addQuestionLog(log: Omit<QuestionPracticeLog, 'id' | 'at'> & { at?: number }): string;
+  removeQuestionLog(id: string): void;
 
   // resumos
   summaryOpen: string | null;
@@ -226,6 +262,7 @@ interface State {
   clearFlashcardExploreQuery(): void;
   addFlashcard(input: FlashcardInput): string[];
   addFlashcardsBatch(items: FlashcardInput[]): string[];
+  importFlashcardsBatch(items: FlashcardInput[], opts?: FlashcardImportOptions): FlashcardImportResult;
   updateFlashcard(id: string, patch: Partial<FlashcardInput & { suspended?: boolean; buriedUntil?: string }>): void;
   removeFlashcard(id: string): void;
   removeClozeCard(id: string): void;
@@ -259,6 +296,8 @@ interface State {
   // cronômetro automático
   start(): void;
   pause(): void;
+  pauseAt(at: number, reason?: 'suspend' | 'lock-screen'): void;
+  deductIdleTime(deductMs: number): void;
   reset(): void;
   commitAndReset(): void;
   setTimerSubject(id?: string): void;
@@ -314,17 +353,82 @@ function notifySaveError() {
   lastSaveErrorAt = now;
   useStore.getState().notify('Não consegui salvar seus dados. Verifique o espaço em disco.');
 }
+function stripLogsForDisk(data: Data): Data {
+  if (!data.flashcardLogs || data.flashcardLogs.length === 0) return data;
+  return { ...data, flashcardLogs: [] };
+}
+
+function externalizeHtmlImages(html: string): string {
+  if (!html || !/data:image\//i.test(html)) return html;
+  return html.replace(
+    /(<img\b[^>]*?\bsrc\s*=\s*)(["'])(data:image\/[^"']+)\2/gi,
+    (full, prefix: string, quote: string, dataUrl: string) => {
+      const saved = bridge.fcImageSaveSync(dataUrl);
+      if (!saved || saved === dataUrl) return full;
+      return `${prefix}${quote}${saved}${quote}`;
+    },
+  );
+}
+
+function externalizeOcclusionImage(occ?: FlashcardOcclusion): FlashcardOcclusion | undefined {
+  if (!occ || !occ.image || !/^data:image\//i.test(occ.image)) return occ;
+  const saved = bridge.fcImageSaveSync(occ.image);
+  if (!saved || saved === occ.image) return occ;
+  return { ...occ, image: saved };
+}
+
+function applyImportedScheduling(
+  base: ReturnType<typeof createInitialFlashcardFields>,
+  sched: ImportedCardScheduling | undefined,
+  now: number,
+): ReturnType<typeof createInitialFlashcardFields> {
+  if (!sched) return base;
+  const reps = Math.max(0, Math.round(sched.reps || 0));
+  const lapses = Math.max(0, Math.round(sched.lapses || 0));
+  const scheduledDays = Math.max(0, Math.round(sched.scheduledDays || 0));
+  const dueAt = Number.isFinite(sched.dueAt) ? sched.dueAt : base.dueAt;
+  const stability =
+    typeof sched.stability === 'number' && Number.isFinite(sched.stability) && sched.stability > 0
+      ? sched.stability
+      : (scheduledDays > 0 ? Math.max(0.4, scheduledDays) : base.stability);
+  const difficulty =
+    typeof sched.difficulty === 'number' && Number.isFinite(sched.difficulty) && sched.difficulty >= 1
+      ? Math.max(1, Math.min(10, sched.difficulty))
+      : base.difficulty;
+  const lastReviewAt =
+    reps > 0
+      ? Math.min(now, Math.max(1, dueAt - Math.max(1, scheduledDays) * 86400000))
+      : undefined;
+  return {
+    ...base,
+    state: sched.state || base.state,
+    dueAt,
+    scheduledDays,
+    reps,
+    lapses,
+    stability,
+    difficulty,
+    ...(lastReviewAt ? { lastReviewAt } : {}),
+  };
+}
+
 function runSave(data: Data, force = false) {
+  if (useStore.getState().writeLocked) return;
+  const payload = stripLogsForDisk(data);
   let serialized = '';
   try {
-    serialized = JSON.stringify(data);
+    serialized = JSON.stringify(payload);
   } catch {
     serialized = '';
   }
   if (!force && serialized && serialized === lastSavedPayload) return;
   if (serialized) lastSavedPayload = serialized;
-  Promise.resolve(bridge.save(data))
+  Promise.resolve(bridge.save(payload))
     .then((res) => {
+      if (res && typeof res === 'object' && res.blocked) {
+        lastSavedPayload = '';
+        return;
+      }
       if (!res || (typeof res === 'object' && !res.ok)) {
         lastSavedPayload = '';
         notifySaveError();
@@ -336,20 +440,34 @@ function runSave(data: Data, force = false) {
     });
 }
 function persist(data: Data) {
+  if (useStore.getState().writeLocked) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => runSave(data), 450);
 }
 function persistNow(data: Data) {
+  if (useStore.getState().writeLocked) return;
   clearTimeout(saveTimer);
   runSave(data, true);
 }
 
 function mergeWithEmpty(d: Partial<Data>): Data {
   const base = emptyData();
-  const { shortcuts: _legacyShortcuts, ...rest } = d as Partial<Data> & { shortcuts?: unknown };
-  const mergedSettings = {
+  const { shortcuts: _legacyShortcuts, videos: _legacyVideos, ...rest } = d as Partial<Data> & { shortcuts?: unknown; videos?: unknown };
+  const rawSettings = (rest.settings && typeof rest.settings === 'object' ? rest.settings : {}) as Record<string, unknown>;
+  const {
+    focus: _f,
+    ankiFocus: _af,
+    short: _sh,
+    long: _lg,
+    longEvery: _le,
+    autoStart: _as,
+    chime: _ch,
+    notifications: _nt,
+    ...cleanSettings
+  } = rawSettings;
+  const mergedSettings: Settings = {
     ...defaultSettings,
-    ...(rest.settings && typeof rest.settings === 'object' ? rest.settings : {}),
+    ...(cleanSettings as Partial<Settings>),
     flashcards: resolveFlashcardSettings(rest.settings?.flashcards),
     keybindings: sanitizeKeybindingsMap(rest.settings?.keybindings),
   };
@@ -363,13 +481,13 @@ function mergeWithEmpty(d: Partial<Data>): Data {
     hiddenStations: Array.isArray(rest.hiddenStations) ? rest.hiddenStations : base.hiddenStations,
     pdfs: Array.isArray(rest.pdfs) ? rest.pdfs : base.pdfs,
     openPdfIds: Array.isArray(rest.openPdfIds) ? rest.openPdfIds : base.openPdfIds,
-    videos: Array.isArray(rest.videos) ? rest.videos : base.videos,
     lastStudied: rest.lastStudied && typeof rest.lastStudied === 'object' ? rest.lastStudied : undefined,
     playlists: Array.isArray(rest.playlists) ? rest.playlists : base.playlists,
     lastAudio: rest.lastAudio && typeof rest.lastAudio === 'object' ? rest.lastAudio : undefined,
     essays: Array.isArray(rest.essays) ? rest.essays : base.essays,
     essayThemes: Array.isArray(rest.essayThemes) ? rest.essayThemes : base.essayThemes,
     questions: Array.isArray(rest.questions) ? rest.questions : base.questions,
+    questionLogs: Array.isArray(rest.questionLogs) ? rest.questionLogs : base.questionLogs,
     summaries: Array.isArray(rest.summaries) ? rest.summaries : base.summaries,
     flashcards: Array.isArray(rest.flashcards) ? rest.flashcards : base.flashcards,
     flashcardLogs: Array.isArray(rest.flashcardLogs) ? rest.flashcardLogs : base.flashcardLogs,
@@ -382,16 +500,19 @@ let lastUnloadFlush = 0;
 function flushBeforeUnload() {
   clearTimeout(saveTimer);
   const st = useStore.getState();
-  if (!st.loaded) return;
+  if (!st.loaded || st.writeLocked) return;
   const now = Date.now();
   if (now - lastUnloadFlush < 1000) return;
   lastUnloadFlush = now;
   st.flushTimer();
   clearTimeout(saveTimer);
-  bridge.saveSync(useStore.getState().data);
+  if (useStore.getState().writeLocked) return;
+  bridge.saveSync(stripLogsForDisk(useStore.getState().data));
 }
-window.addEventListener('beforeunload', flushBeforeUnload);
-window.addEventListener('pagehide', flushBeforeUnload);
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', flushBeforeUnload);
+  window.addEventListener('pagehide', flushBeforeUnload);
+}
 
 const readSoundPrefs = (): { radioVolume?: number; lastAudio?: LastAudio } => {
   try {
@@ -433,12 +554,13 @@ export const useStore = create<State>((set, get) => {
 
   return {
     loaded: false,
+    dataRecovery: null,
+    writeLocked: false,
     data: emptyData(),
     view: 'inicio',
     subjectId: null,
     topicId: null,
     topicTab: 'pdfs',
-    activeVideoId: null,
     courseTab: 'materias',
     libraryTab: 'arquivos',
     returnTopic: null,
@@ -454,28 +576,18 @@ export const useStore = create<State>((set, get) => {
     flashcardReviewActive: false,
 
     async init() {
-      let data: Data | null = await bridge.load();
+      const res: DataLoadResult = await bridge.load();
       const wantsDemo = new URLSearchParams(location.search).has('demo') || import.meta.env.VITE_PREVIEW === '1';
-      if (wantsDemo && (!data || !data.subjects?.length)) {
-        data = demoData();
-      }
-      if (data) {
-        const hadSummariesField = Array.isArray(data.summaries);
+
+      const hydrateData = (raw: Data, allowDemoSeed: boolean) => {
+        const hadSummariesField = Array.isArray(raw.summaries);
         const prefs = readSoundPrefs();
-        const { shortcuts: _legacyShortcuts, ...restData } = data as Data & { shortcuts?: unknown };
-        data = {
-          ...emptyData(),
-          ...restData,
-          lastAudio: restData.lastAudio ?? prefs.lastAudio,
-          settings: {
-            ...defaultSettings,
-            ...(restData.settings || {}),
-            flashcards: resolveFlashcardSettings(restData.settings?.flashcards),
-            keybindings: sanitizeKeybindingsMap(restData.settings?.keybindings),
-          },
-        };
+        let data: Data = mergeWithEmpty({
+          ...raw,
+          lastAudio: raw.lastAudio ?? prefs.lastAudio,
+        });
         let seededDemoSummaries = false;
-        if (wantsDemo && !hadSummariesField && data.subjects.length > 0) {
+        if (allowDemoSeed && wantsDemo && !hadSummariesField && data.subjects.length > 0) {
           data = { ...data, summaries: createDemoSummaries(data.subjects) };
           seededDemoSummaries = true;
         }
@@ -483,14 +595,84 @@ export const useStore = create<State>((set, get) => {
         const nextData = restored.dirty
           ? { ...data, sessions: restored.sessions, timer: toSavedTimer(restored.timer, Date.now()) }
           : data;
-        set({ data: nextData, loaded: true, subjectId: nextData.subjects[0]?.id ?? null, timer: restored.timer });
-        if (restored.dirty || seededDemoSummaries) persist(nextData);
-      } else {
+        return { nextData, timer: restored.timer, shouldPersist: restored.dirty || seededDemoSummaries };
+      };
+
+      const mergeLogsReadOnly = (diskLogs: FlashcardReviewLog[], embeddedLogs: FlashcardReviewLog[]): FlashcardReviewLog[] => {
+        if (!embeddedLogs.length) return diskLogs;
+        const seen = new Set(diskLogs.map((l) => l.id));
+        const extra = embeddedLogs.filter((l) => l?.id && !seen.has(l.id));
+        if (!extra.length) return diskLogs;
+        return [...diskLogs, ...extra].sort((a, b) => (a.reviewedAt || 0) - (b.reviewedAt || 0));
+      };
+
+      if (res.status === 'recovered') {
+        const { nextData, timer } = hydrateData(res.data as Data, false);
+        const diskLogs = await bridge.fcLogsLoad().catch(() => []);
+        const combinedLogs = mergeLogsReadOnly(diskLogs, nextData.flashcardLogs || []);
+        set({
+          data: { ...nextData, flashcardLogs: combinedLogs },
+          loaded: true,
+          writeLocked: true,
+          dataRecovery: {
+            status: 'recovered',
+            backupDate: res.backupDate,
+            backupFile: res.backupFile,
+            backupTimestamp: res.backupTimestamp,
+            error: res.error,
+          },
+          subjectId: nextData.subjects[0]?.id ?? null,
+          timer,
+        });
+        return;
+      }
+
+      if (res.status === 'error') {
         const empty = emptyData();
         const prefs = readSoundPrefs();
         set({
           loaded: true,
+          writeLocked: true,
+          dataRecovery: {
+            status: 'error',
+            error: res.error,
+          },
           data: { ...empty, lastAudio: prefs.lastAudio },
+          timer: freshTimer(),
+        });
+        return;
+      }
+
+      let rawData: Data | null = res.status === 'ok' ? (res.data as Data) : null;
+      if (wantsDemo && (!rawData || !rawData.subjects?.length)) {
+        rawData = demoData();
+      }
+
+      if (rawData) {
+        const { nextData, timer, shouldPersist } = hydrateData(rawData, true);
+        const legacyLogs = Array.isArray(rawData.flashcardLogs) ? rawData.flashcardLogs : [];
+        const logs = legacyLogs.length
+          ? await bridge.fcLogsMigrate(legacyLogs).catch(() => legacyLogs)
+          : await bridge.fcLogsLoad().catch(() => []);
+        const finalData: Data = { ...nextData, flashcardLogs: logs };
+        set({
+          data: finalData,
+          loaded: true,
+          writeLocked: false,
+          dataRecovery: null,
+          subjectId: finalData.subjects[0]?.id ?? null,
+          timer,
+        });
+        if (shouldPersist || legacyLogs.length > 0) persist(finalData);
+      } else {
+        const empty = emptyData();
+        const prefs = readSoundPrefs();
+        const logs = await bridge.fcLogsLoad().catch(() => []);
+        set({
+          loaded: true,
+          writeLocked: false,
+          dataRecovery: null,
+          data: { ...empty, lastAudio: prefs.lastAudio, flashcardLogs: logs },
           timer: freshTimer(),
         });
       }
@@ -532,7 +714,6 @@ export const useStore = create<State>((set, get) => {
         subjectId,
         topicId,
         topicTab: tab,
-        activeVideoId: null,
         returnTopic: null,
       });
       if (subj && topic) {
@@ -544,23 +725,8 @@ export const useStore = create<State>((set, get) => {
         });
       }
     },
-    closeTopic() { set({ topicId: null, activeVideoId: null }); },
+    closeTopic() { set({ topicId: null }); },
     setTopicTab(topicTab) { set({ topicTab }); },
-    setActiveVideo(activeVideoId) {
-      set({ activeVideoId });
-      if (activeVideoId) {
-        const v = (get().data.videos || []).find((x) => x.id === activeVideoId);
-        if (v) {
-          get().recordLastStudied({
-            subjectId: v.subjectId,
-            topicId: v.topicId,
-            kind: 'video',
-            itemId: v.id,
-            title: v.title,
-          });
-        }
-      }
-    },
     setReturnTopic(returnTopic) { set({ returnTopic }); },
     returnToTopic() {
       const rt = get().returnTopic;
@@ -654,7 +820,6 @@ export const useStore = create<State>((set, get) => {
         data: d,
         subjectId: d.subjects[0]?.id ?? null,
         topicId: null,
-        activeVideoId: null,
         returnTopic: null,
         pdfOpen: null,
         pdfSplit: null,
@@ -667,19 +832,17 @@ export const useStore = create<State>((set, get) => {
         summaryDraft: null,
         timer: freshTimer(d.subjects[0]?.id),
       });
+      bridge.fcLogsReplace(d.flashcardLogs || []).catch(() => {});
       persist(d);
     },
     startEmpty() { mut((d) => ({ ...d, welcomed: true })); },
-    replaceData(d) {
+    replaceData(d, opts) {
       const data = { ...mergeWithEmpty(d), timer: undefined };
-      const localVideoPaths = (data.videos || []).filter((v) => v.kind === 'local').map((v) => v.source);
-      if (localVideoPaths.length) bridge.videoRegister(localVideoPaths);
       audio.stopRadio();
       set((s) => ({
         data,
         subjectId: data.subjects[0]?.id ?? null,
         topicId: null,
-        activeVideoId: null,
         returnTopic: null,
         pdfOpen: null,
         pdfSplit: null,
@@ -705,15 +868,142 @@ export const useStore = create<State>((set, get) => {
         },
         timer: freshTimer(data.subjects[0]?.id),
       }));
+      if (!opts?.preserveDiskLogs) {
+        bridge.fcLogsReplace(data.flashcardLogs || []).catch(() => {});
+      }
       persistNow(data);
+    },
+    async restoreBackupData(d, opts) {
+      if (get().writeLocked) {
+        await bridge.resolveDataRecovery?.('unlock');
+        set({ writeLocked: false, dataRecovery: null });
+      }
+      if (opts?.hasBackupLogs) {
+        const restoredLogs = await bridge.fcLogsLoad().catch(() => []);
+        get().replaceData({ ...d, flashcardLogs: restoredLogs }, { preserveDiskLogs: true });
+      } else {
+        get().replaceData(d);
+      }
+    },
+    async retryDataLoad() {
+      const rawRes = bridge.resolveDataRecovery
+        ? await bridge.resolveDataRecovery('retry')
+        : await bridge.load();
+      const res = (rawRes && typeof rawRes === 'object' && 'status' in rawRes
+        ? rawRes
+        : await bridge.load()) as DataLoadResult;
+
+      if (res.status === 'ok') {
+        const merged = mergeWithEmpty(res.data as Partial<Data>);
+        const restored = restoreTimer(merged);
+        const legacyLogs = Array.isArray((res.data as Partial<Data>)?.flashcardLogs)
+          ? ((res.data as Partial<Data>).flashcardLogs || [])
+          : [];
+        const logs = legacyLogs.length
+          ? await bridge.fcLogsMigrate(legacyLogs).catch(() => legacyLogs)
+          : await bridge.fcLogsLoad().catch(() => []);
+        const nextData = restored.dirty
+          ? { ...merged, sessions: restored.sessions, timer: toSavedTimer(restored.timer, Date.now()), flashcardLogs: logs }
+          : { ...merged, flashcardLogs: logs };
+        set({
+          data: nextData,
+          loaded: true,
+          writeLocked: false,
+          dataRecovery: null,
+          subjectId: nextData.subjects[0]?.id ?? null,
+          timer: restored.timer,
+        });
+        if (restored.dirty || legacyLogs.length > 0) persist(nextData);
+        get().notify('Arquivo original carregado.');
+        return true;
+      }
+
+      if (res.status === 'missing') {
+        const empty = emptyData();
+        const logs = await bridge.fcLogsLoad().catch(() => []);
+        set({
+          data: { ...empty, flashcardLogs: logs },
+          loaded: true,
+          writeLocked: false,
+          dataRecovery: null,
+          subjectId: null,
+          timer: freshTimer(),
+        });
+        return true;
+      }
+
+      if (res.status === 'recovered') {
+        const merged = mergeWithEmpty(res.data as Partial<Data>);
+        const restored = restoreTimer(merged);
+        const diskLogs = await bridge.fcLogsLoad().catch(() => []);
+        const seen = new Set(diskLogs.map((l) => l.id));
+        const extra = (merged.flashcardLogs || []).filter((l) => l?.id && !seen.has(l.id));
+        const logs = extra.length ? [...diskLogs, ...extra] : diskLogs;
+        const nextData = restored.dirty
+          ? { ...merged, sessions: restored.sessions, timer: toSavedTimer(restored.timer, Date.now()), flashcardLogs: logs }
+          : { ...merged, flashcardLogs: logs };
+        set({
+          data: nextData,
+          loaded: true,
+          writeLocked: true,
+          dataRecovery: {
+            status: 'recovered',
+            backupDate: res.backupDate,
+            backupFile: res.backupFile,
+            backupTimestamp: res.backupTimestamp,
+            error: res.error,
+          },
+          subjectId: nextData.subjects[0]?.id ?? null,
+          timer: restored.timer,
+        });
+        get().notify('O arquivo original ainda não pôde ser lido.');
+        return false;
+      }
+
+      set({
+        loaded: true,
+        writeLocked: true,
+        dataRecovery: {
+          status: 'error',
+          error: res.error,
+        },
+      });
+      get().notify('O arquivo original ainda não pôde ser lido.');
+      return false;
+    },
+    async acceptRecoveredData() {
+      await bridge.resolveDataRecovery?.('unlock');
+      set({ writeLocked: false, dataRecovery: null });
+      const cur = get().data;
+      if (cur.flashcardLogs?.length) {
+        await bridge.fcLogsMigrate(cur.flashcardLogs).catch(() => {});
+      }
+      persistNow(cur);
+      get().notify('Cópia restaurada e salva como arquivo principal.');
+    },
+    async startFreshAfterError() {
+      await bridge.resolveDataRecovery?.('unlock');
+      const data = { ...emptyData(), welcomed: true };
+      set({
+        data,
+        loaded: true,
+        writeLocked: false,
+        dataRecovery: null,
+        subjectId: null,
+        topicId: null,
+        timer: freshTimer(),
+      });
+      bridge.fcLogsReplace([]).catch(() => {});
+      persistNow(data);
+      get().notify('Dados reiniciados. O arquivo anterior foi preservado na pasta de dados.');
     },
 
     /* edital / matérias */
-    selectSubject(id) { set({ subjectId: id, topicId: null, activeVideoId: null }); },
+    selectSubject(id) { set({ subjectId: id, topicId: null }); },
     addSubject(name) {
       const id = uid();
       mut((d) => ({ ...d, subjects: [...d.subjects, { id, name, ink: nextInk(d.subjects.map((s) => s.ink)), weight: 1, topics: [] }] }));
-      set({ subjectId: id, topicId: null, activeVideoId: null });
+      set({ subjectId: id, topicId: null });
       return id;
     },
     updateSubject(id, patch) { mapSubject(id, (s) => ({ ...s, ...patch })); },
@@ -731,6 +1021,9 @@ export const useStore = create<State>((set, get) => {
             q.subjectId === id
               ? { ...q, subjectId: undefined, topicId: undefined, customSubject: q.customSubject || removedSubject?.name }
               : q,
+          ),
+          questionLogs: (d.questionLogs || []).map((ql) =>
+            ql.subjectId === id ? { ...ql, subjectId: undefined, topicId: undefined } : ql,
           ),
           pdfs: (d.pdfs || []).map((p) => {
             const excerpts = p.excerpts?.filter((ex) => ex.subjectId !== id);
@@ -760,9 +1053,22 @@ export const useStore = create<State>((set, get) => {
             if (tr.kind === 'summary' && tr.summary.subjectId === id) {
               return { ...tr, summary: { ...tr.summary, subjectId: undefined, topicIds: [] } };
             }
+            if (tr.kind === 'flashcard' && tr.card.subjectId === id) {
+              return { ...tr, card: { ...tr.card, subjectId: undefined, topicId: undefined } };
+            }
+            if (tr.kind === 'question' && tr.question.subjectId === id) {
+              return {
+                ...tr,
+                question: {
+                  ...tr.question,
+                  subjectId: undefined,
+                  topicId: undefined,
+                  customSubject: tr.question.customSubject || removedSubject?.name,
+                },
+              };
+            }
             return tr;
           }),
-          videos: (d.videos || []).filter((v) => v.subjectId !== id),
           flashcards: (d.flashcards || []).map((fc) =>
             fc.subjectId === id ? { ...fc, subjectId: undefined, topicId: undefined } : fc,
           ),
@@ -773,7 +1079,6 @@ export const useStore = create<State>((set, get) => {
       set((s) => ({
         subjectId: s.subjectId === id ? (s.data.subjects[0]?.id ?? null) : s.subjectId,
         topicId: s.subjectId === id ? null : s.topicId,
-        activeVideoId: s.subjectId === id ? null : s.activeVideoId,
       }));
     },
     moveSubject(id, dir) {
@@ -805,6 +1110,7 @@ export const useStore = create<State>((set, get) => {
         ...d,
         subjects: d.subjects.map((s) => (s.id === subjectId ? { ...s, topics: s.topics.filter((t) => t.id !== topicId) } : s)),
         questions: (d.questions || []).map((q) => (q.topicId === topicId ? { ...q, topicId: undefined } : q)),
+        questionLogs: (d.questionLogs || []).map((ql) => (ql.topicId === topicId ? { ...ql, topicId: undefined } : ql)),
         pdfs: (d.pdfs || []).map((p) => {
           const excerpts = p.excerpts?.filter((ex) => ex.topicId !== topicId);
           return {
@@ -816,7 +1122,6 @@ export const useStore = create<State>((set, get) => {
         summaries: (d.summaries || []).map((sum) =>
           sum.topicIds.includes(topicId) ? { ...sum, topicIds: sum.topicIds.filter((tid) => tid !== topicId) } : sum,
         ),
-        videos: (d.videos || []).map((v) => (v.topicId === topicId ? { ...v, topicId: undefined } : v)),
         flashcards: (d.flashcards || []).map((fc) => (fc.topicId === topicId ? { ...fc, topicId: undefined } : fc)),
         lastStudied: d.lastStudied?.topicId === topicId ? undefined : d.lastStudied,
         trash: (d.trash || []).map((tr) => {
@@ -834,10 +1139,16 @@ export const useStore = create<State>((set, get) => {
           if (tr.kind === 'summary' && tr.summary.topicIds.includes(topicId)) {
             return { ...tr, summary: { ...tr.summary, topicIds: tr.summary.topicIds.filter((tid) => tid !== topicId) } };
           }
+          if (tr.kind === 'flashcard' && tr.card.topicId === topicId) {
+            return { ...tr, card: { ...tr.card, topicId: undefined } };
+          }
+          if (tr.kind === 'question' && tr.question.topicId === topicId) {
+            return { ...tr, question: { ...tr.question, topicId: undefined } };
+          }
           return tr;
         }),
       }));
-      set((s) => (s.topicId === topicId ? { topicId: null, activeVideoId: null } : {}));
+      set((s) => (s.topicId === topicId ? { topicId: null } : {}));
     },
     moveTopic(subjectId, from, to) {
       mapSubject(subjectId, (s) => {
@@ -872,82 +1183,6 @@ export const useStore = create<State>((set, get) => {
       });
       if (firstNew) set({ subjectId: firstNew });
       return count;
-    },
-
-    /* videoaulas */
-    addVideos(items) {
-      if (!items.length) return [];
-      const now = Date.now();
-      const created: VideoLesson[] = [];
-      const localPaths: string[] = [];
-      mut((d) => {
-        const list = [...(d.videos || [])];
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          const dup = list.find(
-            (v) =>
-              v.subjectId === it.subjectId &&
-              (v.topicId || '') === (it.topicId || '') &&
-              v.kind === it.kind &&
-              v.source.toLowerCase() === it.source.toLowerCase(),
-          );
-          if (dup) continue;
-          const sameGroup = list.filter((v) => v.subjectId === it.subjectId && (v.topicId || '') === (it.topicId || ''));
-          const maxOrder = sameGroup.reduce((acc, v, idx) => Math.max(acc, typeof v.order === 'number' ? v.order : idx), -1);
-          const v: VideoLesson = {
-            ...it,
-            id: uid() + i,
-            watched: false,
-            order: maxOrder + 1,
-            addedAt: now + i,
-          };
-          list.push(v);
-          created.push(v);
-          if (v.kind === 'local') localPaths.push(v.source);
-        }
-        return { ...d, videos: list };
-      });
-      if (localPaths.length) bridge.videoRegister(localPaths);
-      return created.map((v) => v.id);
-    },
-    updateVideo(id, patch) {
-      mut((d) => ({
-        ...d,
-        videos: (d.videos || []).map((v) => {
-          if (v.id !== id) return v;
-          const next: VideoLesson = { ...v, ...patch };
-          if (patch.watched === true && !v.watched) next.watchedAt = Date.now();
-          else if (patch.watched === false) next.watchedAt = undefined;
-          return next;
-        }),
-      }));
-    },
-    removeVideo(id) {
-      mut((d) => ({
-        ...d,
-        videos: (d.videos || []).filter((v) => v.id !== id),
-        lastStudied: d.lastStudied?.itemId === id ? undefined : d.lastStudied,
-      }));
-      set((s) => (s.activeVideoId === id ? { activeVideoId: null } : {}));
-    },
-    moveVideo(id, dir) {
-      mut((d) => {
-        const all = [...(d.videos || [])];
-        const target = all.find((v) => v.id === id);
-        if (!target) return d;
-        const group = all
-          .filter((v) => v.subjectId === target.subjectId && (v.topicId || '') === (target.topicId || ''))
-          .sort((a, b) => (a.order ?? a.addedAt) - (b.order ?? b.addedAt));
-        const idx = group.findIndex((v) => v.id === id);
-        const swap = idx + dir;
-        if (idx < 0 || swap < 0 || swap >= group.length) return d;
-        [group[idx], group[swap]] = [group[swap], group[idx]];
-        const orderById = new Map(group.map((v, i) => [v.id, i]));
-        return {
-          ...d,
-          videos: all.map((v) => (orderById.has(v.id) ? { ...v, order: orderById.get(v.id)! } : v)),
-        };
-      });
     },
 
     /* tarefas */
@@ -1097,6 +1332,37 @@ export const useStore = create<State>((set, get) => {
       get().openPdf(id);
     },
     updatePdf(id, p) { mut((d) => ({ ...d, pdfs: (d.pdfs || []).map((x) => (x.id === id ? { ...x, ...p } : x)) })); },
+    async relocatePdf(id, newPath) {
+      const cleanNew = String(newPath || '').trim();
+      if (!cleanNew) return false;
+      const curData = get().data;
+      const doc = (curData.pdfs || []).find((p) => p.id === id);
+      if (!doc) return false;
+      const oldPath = doc.path;
+      if (oldPath === cleanNew) return true;
+      const oldNotes = oldPath ? await bridge.pdfNotesGet(oldPath).catch(() => null) : null;
+      if (Array.isArray(oldNotes) && oldNotes.length > 0) {
+        const targetExisting = await bridge.pdfNotesGet(cleanNew).catch(() => null);
+        if (!Array.isArray(targetExisting) || targetExisting.length === 0) {
+          await bridge.pdfNotesSet(cleanNew, oldNotes).catch(() => false);
+        }
+      }
+      mut((d) => ({
+        ...d,
+        pdfs: (d.pdfs || []).map((x) => (x.id === id ? { ...x, path: cleanNew } : x)),
+      }));
+      if (oldPath && oldPath.toLowerCase() !== cleanNew.toLowerCase()) {
+        const afterData = get().data;
+        const oldLower = oldPath.toLowerCase();
+        const stillUsed =
+          (afterData.pdfs || []).some((p) => p.path.toLowerCase() === oldLower) ||
+          (afterData.trash || []).some((t) => t.kind === 'pdf' && t.doc.path.toLowerCase() === oldLower);
+        if (!stillUsed) {
+          bridge.pdfNotesSet(oldPath, []).catch(() => {});
+        }
+      }
+      return true;
+    },
     addPdfExcerpt(pdfId, ex) {
       const id = uid();
       const startPage = Math.max(1, Math.floor(ex.startPage));
@@ -1211,6 +1477,7 @@ export const useStore = create<State>((set, get) => {
 
     /* questões */
     questionJump: null,
+    questionsFilterIntent: null,
     jumpToQuestion(id) {
       questionJumpSeq += 1;
       const q = (get().data.questions || []).find((x) => x.id === id);
@@ -1235,6 +1502,19 @@ export const useStore = create<State>((set, get) => {
         questionJump: { id, seq: questionJumpSeq },
       });
     },
+    openDueQuestions() {
+      questionJumpSeq += 1;
+      set({
+        view: 'edital',
+        courseTab: 'biblioteca',
+        libraryTab: 'questoes',
+        topicId: null,
+        questionsFilterIntent: { status: 'review-due', seq: questionJumpSeq },
+      });
+    },
+    clearQuestionsFilterIntent() {
+      set({ questionsFilterIntent: null });
+    },
     addQuestions(items) {
       const now = Date.now();
       const created: StudyQuestion[] = items.map((it, idx) => ({
@@ -1248,17 +1528,20 @@ export const useStore = create<State>((set, get) => {
     },
     answerQuestion(id, selectedOptionId, eliminatedIds) {
       let isCorrect = false;
+      const now = Date.now();
       mut((d) => ({
         ...d,
         questions: (d.questions || []).map((q) => {
           if (q.id !== id) return q;
           isCorrect = q.correctOptionId.trim().toUpperCase() === selectedOptionId.trim().toUpperCase();
+          const reviewPatch = computeNextQuestionReview(q, isCorrect, now);
           return {
             ...q,
+            ...reviewPatch,
             attempts: [
               ...(q.attempts || []),
               {
-                answeredAt: Date.now(),
+                answeredAt: now,
                 selectedOptionId,
                 eliminatedIds: eliminatedIds?.length ? eliminatedIds : undefined,
                 correct: isCorrect,
@@ -1276,14 +1559,45 @@ export const useStore = create<State>((set, get) => {
       }));
     },
     removeQuestion(id) {
-      mut((d) => ({ ...d, questions: (d.questions || []).filter((q) => q.id !== id) }));
+      const removed = (get().data.questions || []).find((q) => q.id === id);
+      mut((d) => ({
+        ...d,
+        questions: (d.questions || []).filter((q) => q.id !== id),
+        trash: removed
+          ? [{ id: uid(), kind: 'question', deletedAt: Date.now(), question: removed } as TrashItem, ...(d.trash || [])]
+          : (d.trash || []),
+      }));
     },
     resetQuestionAttempts(ids) {
       const idSet = ids ? new Set(ids) : null;
       mut((d) => ({
         ...d,
-        questions: (d.questions || []).map((q) => (!idSet || idSet.has(q.id) ? { ...q, attempts: [] } : q)),
+        questions: (d.questions || []).map((q) => (
+          !idSet || idSet.has(q.id)
+            ? { ...q, attempts: [], reviewStage: undefined, reviewDueDay: undefined, reviewGraduated: undefined }
+            : q
+        )),
       }));
+    },
+    addQuestionLog(input) {
+      const id = uid();
+      const total = Math.max(1, Math.round(input.total));
+      const correct = Math.max(0, Math.min(total, Math.round(input.correct)));
+      const entry: QuestionPracticeLog = {
+        id,
+        at: input.at ?? Date.now(),
+        subjectId: input.subjectId || undefined,
+        topicId: input.topicId || undefined,
+        total,
+        correct,
+        sourceUrl: input.sourceUrl?.trim() || undefined,
+        sourceTitle: input.sourceTitle?.trim() || undefined,
+      };
+      mut((d) => ({ ...d, questionLogs: [entry, ...(d.questionLogs || [])] }));
+      return id;
+    },
+    removeQuestionLog(id) {
+      mut((d) => ({ ...d, questionLogs: (d.questionLogs || []).filter((ql) => ql.id !== id) }));
     },
 
     /* resumos */
@@ -1507,6 +1821,22 @@ export const useStore = create<State>((set, get) => {
             summaries: exists ? (d.summaries || []) : [item.summary, ...(d.summaries || [])],
           };
         }
+        if (item.kind === 'flashcard') {
+          const exists = (d.flashcards || []).some((c) => c.id === item.card.id);
+          return {
+            ...d,
+            trash: nextTrash,
+            flashcards: exists ? (d.flashcards || []) : [item.card, ...(d.flashcards || [])],
+          };
+        }
+        if (item.kind === 'question') {
+          const exists = (d.questions || []).some((q) => q.id === item.question.id);
+          return {
+            ...d,
+            trash: nextTrash,
+            questions: exists ? (d.questions || []) : [item.question, ...(d.questions || [])],
+          };
+        }
         const exists = (d.essays || []).some((e) => e.id === item.essay.id);
         return {
           ...d,
@@ -1572,91 +1902,243 @@ export const useStore = create<State>((set, get) => {
       return get().addFlashcardsBatch([input]);
     },
     addFlashcardsBatch(items) {
-      if (!items.length) return [];
-      const created: Flashcard[] = [];
+      return get().importFlashcardsBatch(items, { duplicateMode: 'update', importScheduling: false }).ids;
+    },
+    importFlashcardsBatch(items, opts) {
+      if (!items.length) return { created: 0, updated: 0, skipped: 0, ids: [] };
+      const duplicateMode = opts?.duplicateMode ?? 'update';
+      const importScheduling = Boolean(opts?.importScheduling);
       const baseNow = Date.now();
       let offset = 0;
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+      const resultIds: string[] = [];
 
-      for (const item of items) {
-        const header = item.header ? item.header.trim() : undefined;
-        const front = sanitizeFlashcardHtml(item.front || '').trim();
-        const back = sanitizeFlashcardHtml(item.back || '').trim();
-        const extra = item.extra ? sanitizeFlashcardHtml(item.extra).trim() : undefined;
-        const cleanTags = dedupeTags(item.tags || []);
+      mut((d) => {
+        const existing = [...(d.flashcards || [])];
+        const byGuid = new Map<string, number[]>();
+        for (let i = 0; i < existing.length; i++) {
+          const g = existing[i].guid?.trim();
+          if (!g) continue;
+          const arr = byGuid.get(g) || [];
+          arr.push(i);
+          byGuid.set(g, arr);
+        }
 
-        if (item.kind === 'occlusion') {
-          const occ = sanitizeFlashcardOcclusion(item.occlusion);
-          const groups = extractOcclusionGroups(occ);
-          if (!occ || groups.length === 0) continue;
-          const noteId = uid();
-          for (const grp of groups) {
+        const created: Flashcard[] = [];
+        let anyMutated = false;
+
+        for (const item of items) {
+          const guid = item.guid?.trim() || undefined;
+          const header = item.header ? item.header.trim() : undefined;
+          const front = externalizeHtmlImages(sanitizeFlashcardHtml(item.front || '').trim());
+          const back = externalizeHtmlImages(sanitizeFlashcardHtml(item.back || '').trim());
+          const extra = item.extra ? externalizeHtmlImages(sanitizeFlashcardHtml(item.extra).trim()) : undefined;
+          const cleanTags = dedupeTags(item.tags || []);
+          const occ = item.kind === 'occlusion' ? externalizeOcclusionImage(sanitizeFlashcardOcclusion(item.occlusion)) : undefined;
+
+          if (guid && byGuid.has(guid)) {
+            const matchIndices = byGuid.get(guid)!;
+            if (duplicateMode === 'skip') {
+              skippedCount += 1;
+              continue;
+            }
+            // Atualizar texto mantendo todo o progresso FSRS
             const now = baseNow + offset++;
-            created.push({
+            const firstMatch = existing[matchIndices[0]];
+            if (item.kind === 'cloze') {
+              if (!hasFlashcardContent(front)) continue;
+              const indices = extractClozeIndices(front);
+              const wantedIndices = indices.length ? indices : [1];
+              const noteId = firstMatch.noteId || uid();
+              const seenCloze = new Set<number>();
+              for (const idxPos of matchIndices) {
+                const c = existing[idxPos];
+                const cIdx = c.clozeIndex || 1;
+                seenCloze.add(cIdx);
+                existing[idxPos] = {
+                  ...c,
+                  noteId,
+                  header: header || undefined,
+                  front,
+                  back: '',
+                  extra: extra || undefined,
+                  subjectId: item.subjectId ?? c.subjectId,
+                  topicId: item.topicId ?? c.topicId,
+                  tags: cleanTags.length ? cleanTags : c.tags,
+                  updatedAt: now,
+                };
+                resultIds.push(c.id);
+              }
+              for (const wIdx of wantedIndices) {
+                if (seenCloze.has(wIdx)) continue;
+                const initFields = createInitialFlashcardFields(now + offset++);
+                const sched = importScheduling ? item.schedulingByCloze?.[wIdx] : undefined;
+                const extraCard: Flashcard = {
+                  id: uid(),
+                  guid,
+                  noteId,
+                  clozeIndex: wIdx,
+                  kind: 'cloze',
+                  header: header || undefined,
+                  front,
+                  back: '',
+                  extra: extra || undefined,
+                  subjectId: item.subjectId ?? firstMatch.subjectId,
+                  topicId: item.topicId ?? firstMatch.topicId,
+                  tags: cleanTags.length ? cleanTags : firstMatch.tags,
+                  source: item.source ?? firstMatch.source,
+                  ...applyImportedScheduling(initFields, sched, now),
+                };
+                created.push(extraCard);
+                resultIds.push(extraCard.id);
+              }
+              updatedCount += 1;
+              anyMutated = true;
+              continue;
+            }
+
+            if (item.kind === 'occlusion') {
+              const groups = extractOcclusionGroups(occ);
+              if (!occ || groups.length === 0) continue;
+              for (const idxPos of matchIndices) {
+                const c = existing[idxPos];
+                existing[idxPos] = {
+                  ...c,
+                  header: header || undefined,
+                  front,
+                  back: '',
+                  extra: extra || undefined,
+                  occlusion: occ,
+                  subjectId: item.subjectId ?? c.subjectId,
+                  topicId: item.topicId ?? c.topicId,
+                  tags: cleanTags.length ? cleanTags : c.tags,
+                  updatedAt: now,
+                };
+                resultIds.push(c.id);
+              }
+              updatedCount += 1;
+              anyMutated = true;
+              continue;
+            }
+
+            if (!hasFlashcardContent(front) || !hasFlashcardContent(back)) continue;
+            for (const idxPos of matchIndices) {
+              const c = existing[idxPos];
+              existing[idxPos] = {
+                ...c,
+                header: header || undefined,
+                front,
+                back,
+                extra: extra || undefined,
+                subjectId: item.subjectId ?? c.subjectId,
+                topicId: item.topicId ?? c.topicId,
+                tags: cleanTags.length ? cleanTags : c.tags,
+                updatedAt: now,
+              };
+              resultIds.push(c.id);
+            }
+            updatedCount += 1;
+            anyMutated = true;
+            continue;
+          }
+
+          if (item.kind === 'occlusion') {
+            const groups = extractOcclusionGroups(occ);
+            if (!occ || groups.length === 0) continue;
+            const noteId = uid();
+            for (const grp of groups) {
+              const now = baseNow + offset++;
+              const initFields = createInitialFlashcardFields(now);
+              const sched = importScheduling ? (item.schedulingByCloze?.[grp] ?? item.scheduling) : undefined;
+              const card: Flashcard = {
+                id: uid(),
+                ...(guid ? { guid } : {}),
+                noteId,
+                clozeIndex: grp,
+                kind: 'occlusion',
+                header: header || undefined,
+                front,
+                back: '',
+                extra: extra || undefined,
+                occlusion: occ,
+                subjectId: item.subjectId || undefined,
+                topicId: item.topicId || undefined,
+                tags: cleanTags.length ? cleanTags : undefined,
+                source: item.source,
+                ...applyImportedScheduling(initFields, sched, now),
+              };
+              created.push(card);
+              resultIds.push(card.id);
+            }
+            createdCount += 1;
+            anyMutated = true;
+            continue;
+          }
+
+          if (!hasFlashcardContent(front)) continue;
+          const clozeIndices = item.kind === 'cloze' ? extractClozeIndices(front) : [];
+
+          if (item.kind === 'cloze') {
+            const indices = clozeIndices.length ? clozeIndices : [1];
+            const noteId = uid();
+            for (const idx of indices) {
+              const now = baseNow + offset++;
+              const initFields = createInitialFlashcardFields(now);
+              const sched = importScheduling ? (item.schedulingByCloze?.[idx] ?? item.scheduling) : undefined;
+              const card: Flashcard = {
+                id: uid(),
+                ...(guid ? { guid } : {}),
+                noteId,
+                clozeIndex: idx,
+                kind: 'cloze',
+                header: header || undefined,
+                front,
+                back: '',
+                extra: extra || undefined,
+                subjectId: item.subjectId || undefined,
+                topicId: item.topicId || undefined,
+                tags: cleanTags.length ? cleanTags : undefined,
+                source: item.source,
+                ...applyImportedScheduling(initFields, sched, now),
+              };
+              created.push(card);
+              resultIds.push(card.id);
+            }
+            createdCount += 1;
+            anyMutated = true;
+          } else {
+            if (!hasFlashcardContent(back)) continue;
+            const now = baseNow + offset++;
+            const initFields = createInitialFlashcardFields(now);
+            const sched = importScheduling ? item.scheduling : undefined;
+            const card: Flashcard = {
               id: uid(),
-              noteId,
-              clozeIndex: grp,
-              kind: 'occlusion',
+              ...(guid ? { guid } : {}),
+              kind: 'basic',
               header: header || undefined,
               front,
-              back: '',
+              back,
               extra: extra || undefined,
-              occlusion: occ,
               subjectId: item.subjectId || undefined,
               topicId: item.topicId || undefined,
               tags: cleanTags.length ? cleanTags : undefined,
               source: item.source,
-              ...createInitialFlashcardFields(now),
-            });
+              ...applyImportedScheduling(initFields, sched, now),
+            };
+            created.push(card);
+            resultIds.push(card.id);
+            createdCount += 1;
+            anyMutated = true;
           }
-          continue;
         }
 
-        if (!hasFlashcardContent(front)) continue;
-        const clozeIndices = item.kind === 'cloze' ? extractClozeIndices(front) : [];
+        if (!anyMutated) return d;
+        return { ...d, flashcards: [...created, ...existing] };
+      });
 
-        if (item.kind === 'cloze') {
-          const indices = clozeIndices.length ? clozeIndices : [1];
-          const noteId = uid();
-          for (const idx of indices) {
-            const now = baseNow + offset++;
-            created.push({
-              id: uid(),
-              noteId,
-              clozeIndex: idx,
-              kind: 'cloze',
-              header: header || undefined,
-              front,
-              back: '',
-              extra: extra || undefined,
-              subjectId: item.subjectId || undefined,
-              topicId: item.topicId || undefined,
-              tags: cleanTags.length ? cleanTags : undefined,
-              source: item.source,
-              ...createInitialFlashcardFields(now),
-            });
-          }
-        } else {
-          if (!hasFlashcardContent(back)) continue;
-          const now = baseNow + offset++;
-          created.push({
-            id: uid(),
-            kind: 'basic',
-            header: header || undefined,
-            front,
-            back,
-            extra: extra || undefined,
-            subjectId: item.subjectId || undefined,
-            topicId: item.topicId || undefined,
-            tags: cleanTags.length ? cleanTags : undefined,
-            source: item.source,
-            ...createInitialFlashcardFields(now),
-          });
-        }
-      }
-
-      if (!created.length) return [];
-      mut((d) => ({ ...d, flashcards: [...created, ...(d.flashcards || [])] }));
-      return created.map((c) => c.id);
+      return { created: createdCount, updated: updatedCount, skipped: skippedCount, ids: resultIds };
     },
     updateFlashcard(id, patch) {
       const now = Date.now();
@@ -1666,12 +2148,12 @@ export const useStore = create<State>((set, get) => {
         if (!target) return d;
         const nextKind = patch.kind ?? target.kind;
         const nextHeader = patch.header !== undefined ? (patch.header.trim() || undefined) : target.header;
-        const nextFront = patch.front !== undefined ? sanitizeFlashcardHtml(patch.front).trim() : target.front;
-        const nextBack = patch.back !== undefined ? sanitizeFlashcardHtml(patch.back).trim() : target.back;
-        const nextExtra = patch.extra !== undefined ? (sanitizeFlashcardHtml(patch.extra).trim() || undefined) : target.extra;
+        const nextFront = patch.front !== undefined ? externalizeHtmlImages(sanitizeFlashcardHtml(patch.front).trim()) : target.front;
+        const nextBack = patch.back !== undefined ? externalizeHtmlImages(sanitizeFlashcardHtml(patch.back).trim()) : target.back;
+        const nextExtra = patch.extra !== undefined ? (externalizeHtmlImages(sanitizeFlashcardHtml(patch.extra).trim()) || undefined) : target.extra;
         const nextTags = patch.tags !== undefined ? dedupeTags(patch.tags) : target.tags;
         const nextOcclusion = nextKind === 'occlusion'
-          ? (patch.occlusion !== undefined ? sanitizeFlashcardOcclusion(patch.occlusion) : target.occlusion)
+          ? (patch.occlusion !== undefined ? externalizeOcclusionImage(sanitizeFlashcardOcclusion(patch.occlusion)) : target.occlusion)
           : undefined;
         const isMultiKind = nextKind === 'cloze' || nextKind === 'occlusion';
         const shouldSyncNote =
@@ -1746,6 +2228,7 @@ export const useStore = create<State>((set, get) => {
             if (!existingIndices.has(idx)) {
               extras.push({
                 id: uid(),
+                ...(target.guid ? { guid: target.guid } : {}),
                 noteId: resolvedNoteId,
                 clozeIndex: idx,
                 kind: nextKind,
@@ -1769,25 +2252,41 @@ export const useStore = create<State>((set, get) => {
       });
     },
     removeFlashcard(id) {
+      const removed = (get().data.flashcards || []).find((c) => c.id === id);
       mut((d) => ({
         ...d,
         flashcards: (d.flashcards || []).filter((c) => c.id !== id),
+        trash: removed
+          ? [{ id: uid(), kind: 'flashcard', deletedAt: Date.now(), card: removed } as TrashItem, ...(d.trash || [])]
+          : (d.trash || []),
       }));
     },
     removeClozeCard(id) {
       const now = Date.now();
+      const removed = (get().data.flashcards || []).find((c) => c.id === id);
       mut((d) => ({
         ...d,
         flashcards: removeClozeCardFromList(d.flashcards || [], id, now),
+        trash: removed
+          ? [{ id: uid(), kind: 'flashcard', deletedAt: now, card: removed } as TrashItem, ...(d.trash || [])]
+          : (d.trash || []),
       }));
     },
     removeFlashcardsBatch(ids) {
       if (!ids.length) return;
       const drop = new Set(ids);
-      mut((d) => ({
-        ...d,
-        flashcards: (d.flashcards || []).filter((c) => !drop.has(c.id)),
-      }));
+      const now = Date.now();
+      mut((d) => {
+        const list = d.flashcards || [];
+        const removedItems: TrashItem[] = list
+          .filter((c) => drop.has(c.id))
+          .map((card, i) => ({ id: uid() + i, kind: 'flashcard', deletedAt: now, card }));
+        return {
+          ...d,
+          flashcards: list.filter((c) => !drop.has(c.id)),
+          trash: removedItems.length ? [...removedItems, ...(d.trash || [])] : (d.trash || []),
+        };
+      });
     },
     reviewFlashcard(id, rating, durationMs) {
       const state = get();
@@ -1800,7 +2299,7 @@ export const useStore = create<State>((set, get) => {
         resolveFlashcardSettings(state.data.settings.flashcards),
         card.subjectId || '_none',
       );
-      const outcome = scheduleCard(card, rating, now, fcSettings);
+      const outcome = scheduleCard(card, rating, now, fcSettings, state.data.settings.examDate);
       const logId = uid();
       const log: FlashcardReviewLog = {
         id: logId,
@@ -1814,7 +2313,7 @@ export const useStore = create<State>((set, get) => {
         durationMs: durationMs && durationMs > 0 ? Math.min(durationMs, 300000) : undefined,
       };
 
-      const buryDate = tomorrowKey(now);
+      const buryDate = tomorrowKey(now, fcSettings.dayRolloverHour);
       const buriedSiblingIds: string[] = [];
 
       mut((d) => {
@@ -1848,9 +2347,10 @@ export const useStore = create<State>((set, get) => {
           }
           return c;
         });
-        const nextLogs = [...(d.flashcardLogs || []).slice(-4999), log];
+        const nextLogs = [...(d.flashcardLogs || []), log];
         return { ...d, flashcards: nextCards, flashcardLogs: nextLogs };
       });
+      bridge.fcLogsAppend(log).catch(() => {});
 
       return { card: { ...card }, logId, buriedSiblingIds };
     },
@@ -1864,6 +2364,7 @@ export const useStore = create<State>((set, get) => {
         }),
         flashcardLogs: (d.flashcardLogs || []).filter((l) => l.id !== snap.logId),
       }));
+      bridge.fcLogsDelete(snap.logId).catch(() => {});
     },
     toggleSuspendFlashcard(id) {
       mut((d) => ({
@@ -2151,6 +2652,7 @@ export const useStore = create<State>((set, get) => {
         subjectId: validSubj,
         running: true,
         runStartedAt: now,
+        lastTickAt: now,
         startedAt: timer.startedAt ?? now,
       };
       const nextData: Data = { ...data, timer: toSavedTimer(nextTimer, now) };
@@ -2161,30 +2663,35 @@ export const useStore = create<State>((set, get) => {
       const { timer, data } = get();
       if (!timer.running) return;
       const now = Date.now();
-      const segElapsed = timerSegmentElapsed(timer, now);
-      const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
-      const pausedTimer: Timer = {
-        ...timer,
-        running: false,
-        runStartedAt: null,
-        startedAt,
-        accrued: segElapsed,
-      };
-      const synced = upsertFocusSession(data.sessions, pausedTimer);
-      const nextBuckets = { ...(timer.buckets || {}) };
-      nextBuckets[timerBucketKey(pausedTimer.subjectId)] = {
-        accrued: segElapsed,
-        startedAt,
-        sessionId: synced.sessionId,
-      };
-      const finalTimer: Timer = {
-        ...pausedTimer,
-        sessionId: synced.sessionId,
-        sessionIds: synced.sessionIds,
-        buckets: nextBuckets,
-      };
-      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
-      set({ now, data: nextData, timer: finalTimer });
+      const paused = pauseTimerAt(data.sessions, timer, now);
+      if (!paused.changed) return;
+      const nextData: Data = { ...data, sessions: paused.sessions, timer: toSavedTimer(paused.timer, now) };
+      set({ now, data: nextData, timer: paused.timer });
+      persistNow(nextData);
+    },
+    pauseAt(at, reason) {
+      const { timer, data } = get();
+      if (!timer.running) return;
+      const safeAt = Number.isFinite(at) ? at : Date.now();
+      const paused = pauseTimerAt(data.sessions, timer, safeAt);
+      if (!paused.changed) return;
+      const now = Date.now();
+      const nextData: Data = { ...data, sessions: paused.sessions, timer: toSavedTimer(paused.timer, safeAt) };
+      set({ now, data: nextData, timer: paused.timer });
+      persistNow(nextData);
+      if (reason === 'suspend') {
+        get().notify('Cronômetro pausado ao suspender o computador.');
+      } else if (reason === 'lock-screen') {
+        get().notify('Cronômetro pausado ao bloquear a tela.');
+      }
+    },
+    deductIdleTime(deductMs) {
+      const { timer, data } = get();
+      const now = Date.now();
+      const res = deductTimerIdle(data.sessions, timer, deductMs, now);
+      if (res.deductedMs <= 0) return;
+      const nextData: Data = { ...data, sessions: res.sessions, timer: toSavedTimer(res.timer, now) };
+      set({ now, data: nextData, timer: res.timer });
       persistNow(nextData);
     },
     reset() {
@@ -2241,29 +2748,9 @@ export const useStore = create<State>((set, get) => {
       const { timer, data } = get();
       const now = Date.now();
       if (timer.running) {
-        const segElapsed = timerSegmentElapsed(timer, now);
-        const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
-        const pausedTimer: Timer = {
-          ...timer,
-          running: false,
-          runStartedAt: null,
-          startedAt,
-          accrued: segElapsed,
-        };
-        const synced = upsertFocusSession(data.sessions, pausedTimer);
-        const nextBuckets = { ...(timer.buckets || {}) };
-        nextBuckets[timerBucketKey(pausedTimer.subjectId)] = {
-          accrued: segElapsed,
-          startedAt,
-          sessionId: synced.sessionId,
-        };
-        const finalTimer: Timer = {
-          ...pausedTimer,
-          sessionId: synced.sessionId,
-          sessionIds: synced.sessionIds,
-          buckets: nextBuckets,
-        };
-        set({ data: { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) }, timer: finalTimer });
+        const paused = pauseTimerAt(data.sessions, timer, now);
+        if (!paused.changed) return;
+        set({ data: { ...data, sessions: paused.sessions, timer: toSavedTimer(paused.timer, now) }, timer: paused.timer });
         return;
       }
       if (timer.startedAt || timer.accrued > 0) {
@@ -2289,46 +2776,15 @@ export const useStore = create<State>((set, get) => {
       const { timer, data } = get();
       if (!timer.running) return;
       const now = Date.now();
-
-      // Virada de meia-noite com cronômetro rodando: fecha o dia anterior e segue limpo em hoje
-      const rolled = rolloverTimerIfNewDay(data.sessions, timer, now);
-      if (rolled.rolled) {
-        const nextData: Data = { ...data, sessions: rolled.sessions, timer: toSavedTimer(rolled.timer, now) };
-        set({ now, data: nextData, timer: rolled.timer });
-        persistNow(nextData);
+      const res = processTimerTick(data.sessions, timer, now);
+      if (res.persistMode === 'none') {
+        set({ now, timer: res.timer });
         return;
       }
-
-      const segElapsed = timerSegmentElapsed(timer, now);
-      const currentMin = Math.round(segElapsed / 60000);
-      const savedMin = Math.round(timer.accrued / 60000);
-      if (currentMin !== savedMin && currentMin >= 1) {
-        const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
-        const folded: Timer = {
-          ...timer,
-          accrued: segElapsed,
-          runStartedAt: now,
-          startedAt,
-        };
-        const synced = upsertFocusSession(data.sessions, folded);
-        const nextBuckets = { ...(timer.buckets || {}) };
-        nextBuckets[timerBucketKey(folded.subjectId)] = {
-          accrued: segElapsed,
-          startedAt,
-          sessionId: synced.sessionId,
-        };
-        const finalTimer: Timer = {
-          ...folded,
-          sessionId: synced.sessionId,
-          sessionIds: synced.sessionIds,
-          buckets: nextBuckets,
-        };
-        const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(finalTimer, now) };
-        set({ now, data: nextData, timer: finalTimer });
-        persist(nextData);
-      } else {
-        set({ now });
-      }
+      const nextData: Data = { ...data, sessions: res.sessions, timer: toSavedTimer(res.timer, now) };
+      set({ now, data: nextData, timer: res.timer });
+      if (res.persistMode === 'now') persistNow(nextData);
+      else persist(nextData);
     },
 
     /* som e playlists */

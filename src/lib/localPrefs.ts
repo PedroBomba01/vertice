@@ -18,7 +18,6 @@ export const BACKUP_PREF_KEYS = [
   'vertice-pdf-night',
   'vertice-summary-font',
   'vertice-dash-range-v1',
-  'vertice-video-rate',
 ] as const;
 
 const LEGACY_RESTORE_PREF_KEYS = new Set<string>([

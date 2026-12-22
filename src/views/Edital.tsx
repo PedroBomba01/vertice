@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -29,12 +29,14 @@ import type { Ink, Subject, Topic } from '../lib/types';
 import { INKS, fmtMinutes, inkHex, parseEdital, pct, subjectPctColor, subjectStats } from '../lib/util';
 import { Check, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
-import TopicClassroom from './TopicClassroom';
-import { PdfLibrary, TrashView } from './Pdfs';
-import Summaries from './Summaries';
-import Questions from './Questions';
-import Highlights from './Highlights';
-import Flashcards from './Flashcards';
+import { aggregateQuestionStats, questionAccuracyColor } from '../lib/questionReview';
+const TopicClassroom = lazy(() => import('./TopicClassroom'));
+const PdfLibrary = lazy(() => import('./Pdfs').then((m) => ({ default: m.PdfLibrary })));
+const TrashView = lazy(() => import('./Pdfs').then((m) => ({ default: m.TrashView })));
+const Summaries = lazy(() => import('./Summaries'));
+const Questions = lazy(() => import('./Questions'));
+const Highlights = lazy(() => import('./Highlights'));
+const Flashcards = lazy(() => import('./Flashcards'));
 
 export default function Edital() {
   const subjects = useStore((s) => s.data.subjects);
@@ -201,12 +203,14 @@ export default function Edital() {
               );
             })}
           </div>
-          {libraryTab === 'arquivos' && <PdfLibrary embedded />}
-          {libraryTab === 'resumos' && <Summaries embedded />}
-          {libraryTab === 'questoes' && <Questions embedded />}
-          {libraryTab === 'flashcards' && <Flashcards embedded />}
-          {libraryTab === 'marcacoes' && <Highlights embedded />}
-          {libraryTab === 'lixeira' && <TrashView embedded />}
+          <Suspense fallback={null}>
+            {libraryTab === 'arquivos' && <PdfLibrary embedded />}
+            {libraryTab === 'resumos' && <Summaries embedded />}
+            {libraryTab === 'questoes' && <Questions embedded />}
+            {libraryTab === 'flashcards' && <Flashcards embedded />}
+            {libraryTab === 'marcacoes' && <Highlights embedded />}
+            {libraryTab === 'lixeira' && <TrashView embedded />}
+          </Suspense>
         </div>
       ) : !subjects.length ? (
         <Empty
@@ -259,7 +263,9 @@ export default function Edital() {
           </nav>
 
           {subject && activeTopic ? (
-            <TopicClassroom key={`${subject.id}:${activeTopic.id}`} subject={subject} topic={activeTopic} />
+            <Suspense fallback={null}>
+              <TopicClassroom key={`${subject.id}:${activeTopic.id}`} subject={subject} topic={activeTopic} />
+            </Suspense>
           ) : subject ? (
             <SubjectPanel
               key={subject.id}
@@ -283,6 +289,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
+  const questionLogs = useStore((s) => s.data.questionLogs) || [];
   const {
     updateSubject,
     addTopics,
@@ -342,6 +349,11 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     }
     return map;
   }, [subject.id, pdfs, summaries, questions]);
+
+  const questionAccuracyByTopic = useMemo(() => {
+    const agg = aggregateQuestionStats(questions, questionLogs);
+    return agg.bySubjectTopic;
+  }, [questions, questionLogs]);
 
   const pickPdfFor = async (topicId?: string) => {
     const list = await bridge.pdfPick();
@@ -538,6 +550,19 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                   <>
                     <div className="topic-main-line">
                       <Mark ink={subject.ink} soft progress={t.done ? 1 : 0}>{t.title}</Mark>
+                      {(() => {
+                        const acc = questionAccuracyByTopic[`${subject.id}::${t.id}`];
+                        if (!acc || acc.pct === null) return null;
+                        return (
+                          <span
+                            className="topic-acc num"
+                            style={{ color: questionAccuracyColor(acc.pct) }}
+                            title={`${acc.correct} ${acc.correct === 1 ? 'acerto' : 'acertos'} em ${acc.total} ${acc.total === 1 ? 'questão' : 'questões'}`}
+                          >
+                            {acc.pct}%
+                          </span>
+                        );
+                      })()}
                       <ChevronRight size={14} className="topic-chev" />
                     </div>
                     {metaParts.length > 0 && (

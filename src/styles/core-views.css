@@ -322,14 +322,8 @@
 .clock.long { font-size: clamp(78px, 9.5vw, 128px); letter-spacing: -0.05em; }
 .clock.idle { color: #d8d8d8; }
 .clock .colon { opacity: 0.5; margin: 0 -0.02em; position: relative; top: -0.06em; }
-.timer-line { height: 2px; background: var(--line); margin: 40px 0 28px; position: relative; border-radius: 2px; overflow: hidden; }
-.timer-line i { position: absolute; inset: 0 auto 0 0; background: var(--fire); border-radius: 2px; transition: width 0.35s var(--ease); }
-.timer-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 28px; }
+.timer-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 28px; margin-top: 36px; }
 .timer-meta .ctrls { display: flex; flex-wrap: wrap; gap: 8px; }
-.cycle { display: flex; align-items: center; gap: 10px; margin-left: auto; color: var(--text-3); font-size: 12.5px; }
-.cycle .pips { display: flex; gap: 5px; }
-.cycle .pips i { width: 18px; height: 4px; border-radius: 2px; background: var(--raise-3); }
-.cycle .pips i.on { background: var(--fire); }
 .focus-today { display: flex; gap: 40px; margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--line); }
 .focus-today div b { display: block; font-size: 22px; font-weight: 400; letter-spacing: -0.03em; }
 .focus-today div span { font-size: 12.5px; color: var(--text-3); }
@@ -767,21 +761,14 @@
 .news-frame { position: absolute; inset: 0; width: 100%; height: 100%; display: flex; border: 0; }
 .nav kbd.news-badge { color: #000; background: var(--amber); border-radius: 9px; padding: 0 6px; font-size: 11px; line-height: 17px; font-weight: 600; }
 
-/* modos do pomodoro: foco é fogo, pausa é água */
-.timer-wrap.pause .timer-line i { background: var(--water); }
-.timer-wrap.pause .clock:not(.idle) { color: #dff0ff; }
+/* cronômetro e sons */
 .timer-wrap.focus .clock:not(.idle) { color: var(--white); }
-.timer-wrap.last .clock:not(.idle) { color: var(--red); }
 .timer-wrap.focus .seg button[aria-pressed='true'] { background: var(--fire-soft); color: var(--fire-hi); }
-.timer-wrap.pause .seg button[aria-pressed='true'] { background: var(--water-soft); color: var(--water); }
-.timer-wrap.pause .btn.primary { background: var(--water); border-color: var(--water); }
-.timer-wrap.pause .btn.primary:hover { background: #7cc6ff; border-color: #7cc6ff; }
 .streak { display: inline-flex; align-items: center; gap: 6px; color: var(--amber); }
 .streak svg { width: 14px; height: 14px; }
 .amb input[type='range']::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--water) var(--v, 50%), var(--line-2) var(--v, 50%)); }
 .amb .eq i { background: var(--water); }
 .mini.current { border-color: rgba(255, 106, 31, 0.5); }
-.mini.current.pause { border-color: rgba(79, 179, 255, 0.5); }
 .upd { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 10px; border: 1px solid rgba(255, 106, 31, 0.45); background: var(--fire-soft); font-size: 12px; color: var(--text-2); }
 .upd b { color: var(--text); font-size: 13px; font-weight: 550; }
 .upd .btn { margin-top: 4px; height: 30px; }

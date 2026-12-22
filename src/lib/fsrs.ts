@@ -13,12 +13,13 @@ import type {
   FlashcardState,
   OcclusionMask,
 } from './types';
-import { addDays, dayKey, todayKey } from './util';
+import { addDays, dayKey, diffDays, todayKey } from './util';
 import { unwrapInlineWrappersAroundLists } from './richList';
 
 export const FC_FONT_SCALE_MIN = 0.6;
 export const FC_FONT_SCALE_MAX = 2.2;
 export const MAX_INTERVAL_DAYS = 36500; // 100 anos
+export const DEFAULT_DAY_ROLLOVER_HOUR = 4; // virada padrão dos flashcards às 4h
 
 export const DEFAULT_FLASHCARD_SETTINGS: FlashcardSettings = {
   dailyNewLimit: 20,
@@ -27,6 +28,8 @@ export const DEFAULT_FLASHCARD_SETTINGS: FlashcardSettings = {
   maxIntervalDays: MAX_INTERVAL_DAYS,
   learningSteps: '1 10',
   relearningSteps: '10',
+  dayRolloverHour: DEFAULT_DAY_ROLLOVER_HOUR,
+  clampToExamDate: false,
   burySiblings: true,
   semanticColors: true,
   boldColor: 'verde',
@@ -58,7 +61,8 @@ function sanitizeDeckOverrides(
       item.maxIntervalDays = clampInt(v.maxIntervalDays, 1, MAX_INTERVAL_DAYS);
     }
     if (typeof v.learningSteps === 'string' && v.learningSteps.trim()) {
-      item.learningSteps = v.learningSteps.trim();
+      const parsed = parseLearningStepsDetailed(v.learningSteps);
+      if (parsed.valid) item.learningSteps = parsed.normalized;
     }
     if (typeof v.burySiblings === 'boolean') {
       item.burySiblings = v.burySiblings;
@@ -374,6 +378,8 @@ export function resolveFlashcardSettings(raw?: Partial<FlashcardSettings>): Flas
     relearningSteps: typeof raw?.relearningSteps === 'string' && raw.relearningSteps.trim()
       ? raw.relearningSteps.trim()
       : DEFAULT_FLASHCARD_SETTINGS.relearningSteps,
+    dayRolloverHour: clampInt(raw?.dayRolloverHour ?? DEFAULT_DAY_ROLLOVER_HOUR, 0, 23),
+    clampToExamDate: Boolean(raw?.clampToExamDate),
     burySiblings: raw?.burySiblings !== false,
     semanticColors: raw?.semanticColors !== false,
     boldColor: isFormatColor(raw?.boldColor) ? raw.boldColor : DEFAULT_FLASHCARD_SETTINGS.boldColor,
@@ -467,7 +473,8 @@ const FSRS_W = [
 const DECAY = -0.5;
 const FACTOR = 19 / 81; // 9^(1/DECAY) - 1, garantindo R(S, S) = 0.9
 const MS_MIN = 60 * 1000;
-const MS_DAY = 24 * 60 * 60 * 1000;
+const MS_HOUR = 60 * MS_MIN;
+const MS_DAY = 24 * MS_HOUR;
 
 function clampFloat(n: number, min: number, max: number): number {
   if (!Number.isFinite(n)) return min;
@@ -479,12 +486,72 @@ function clampInt(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+export interface ParsedLearningSteps {
+  valid: boolean;
+  minutes: number[];
+  normalized: string;
+  error?: string;
+}
+
+const MAX_STEP_MINUTES = 365 * 1440; // 365 dias
+
+export function parseLearningStepsDetailed(raw: string): ParsedLearningSteps {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      minutes: [],
+      normalized: '',
+      error: 'Informe pelo menos um passo (ex.: 1m 10m ou 10m 1d).',
+    };
+  }
+  const tokens = trimmed.split(/[\s,;]+/).filter(Boolean);
+  if (!tokens.length) {
+    return {
+      valid: false,
+      minutes: [],
+      normalized: '',
+      error: 'Informe pelo menos um passo (ex.: 1m 10m ou 10m 1d).',
+    };
+  }
+  const minutes: number[] = [];
+  const normTokens: string[] = [];
+  for (const tok of tokens) {
+    const m = /^(\d+(?:[.,]\d+)?)(m|h|d)?$/i.exec(tok);
+    if (!m) {
+      return {
+        valid: false,
+        minutes: [],
+        normalized: '',
+        error: `Passo inválido "${tok}". Use números com m, h ou d (ex.: 10m 1d).`,
+      };
+    }
+    const val = Number(m[1].replace(',', '.'));
+    const unit = (m[2] || 'm').toLowerCase();
+    const mult = unit === 'd' ? 1440 : unit === 'h' ? 60 : 1;
+    const mins = val * mult;
+    if (!Number.isFinite(val) || val <= 0 || !Number.isFinite(mins) || mins < 0.5 || mins > MAX_STEP_MINUTES) {
+      return {
+        valid: false,
+        minutes: [],
+        normalized: '',
+        error: `Passo fora do limite "${tok}". Use entre 1m e 365d (ex.: 10m 1d).`,
+      };
+    }
+    minutes.push(Math.max(1, Math.round(mins)));
+    const numStr = Number.isInteger(val) ? String(val) : String(val);
+    normTokens.push(`${numStr}${unit}`);
+  }
+  return {
+    valid: true,
+    minutes,
+    normalized: normTokens.join(' '),
+  };
+}
+
 export function parseStepsMinutes(raw: string, fallback: number[]): number[] {
-  const nums = String(raw || '')
-    .split(/[\s,;]+/)
-    .map((s) => Number(s.replace(',', '.')))
-    .filter((n) => Number.isFinite(n) && n > 0 && n <= 1440);
-  return nums.length ? nums : fallback;
+  const parsed = parseLearningStepsDetailed(raw);
+  return parsed.valid && parsed.minutes.length ? parsed.minutes : fallback;
 }
 
 export function retrievability(elapsedDays: number, stability: number): number {
@@ -550,20 +617,73 @@ function nextForgetStability(d: number, s: number, r: number): number {
   return Math.max(0.1, Math.min(sNew, sMin));
 }
 
-export function calendarDaysBetween(fromTs: number, toTs: number): number {
+export function normalizeRolloverHour(hour?: number): number {
+  if (typeof hour !== 'number' || !Number.isFinite(hour)) return DEFAULT_DAY_ROLLOVER_HOUR;
+  return clampInt(hour, 0, 23);
+}
+
+/**
+ * Chave YYYY-MM-DD do dia de estudo dos flashcards considerando a hora de virada
+ * (ex.: com virada às 4h, 02:30 do dia 16 ainda conta como dia 15).
+ */
+export function flashcardDayKey(ts = Date.now(), rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR): string {
+  const h = normalizeRolloverHour(rolloverHour);
+  return dayKey(ts - h * MS_HOUR);
+}
+
+export function flashcardDayBounds(now = Date.now(), rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR): {
+  dayStr: string;
+  startMs: number;
+  endMs: number;
+} {
+  const h = normalizeRolloverHour(rolloverHour);
+  const dayStr = flashcardDayKey(now, h);
+  const [y, m, d] = dayStr.split('-').map(Number);
+  const start = new Date(y, m - 1, d, h, 0, 0, 0);
+  const next = new Date(y, m - 1, d + 1, h, 0, 0, 0);
+  return {
+    dayStr,
+    startMs: start.getTime(),
+    endMs: next.getTime() - 1,
+  };
+}
+
+/**
+ * Calcula o intervalo máximo efetivo em dias: respeita maxIntervalDays e, quando
+ * clampToExamDate está ativo com uma data futura de prova, garante que nenhum card
+ * fique vencendo depois da data da prova.
+ */
+export function effectiveMaxIntervalDays(
+  cfg: Pick<FlashcardSettings, 'maxIntervalDays' | 'clampToExamDate' | 'dayRolloverHour'>,
+  now = Date.now(),
+  examDate?: string,
+): number {
+  const baseMax = clampInt(cfg.maxIntervalDays ?? MAX_INTERVAL_DAYS, 1, MAX_INTERVAL_DAYS);
+  if (!cfg.clampToExamDate || !examDate || !/^\d{4}-\d{2}-\d{2}$/.test(examDate)) {
+    return baseMax;
+  }
+  const today = flashcardDayKey(now, cfg.dayRolloverHour);
+  const daysUntilExam = diffDays(examDate, today);
+  if (daysUntilExam <= 0) return baseMax;
+  return Math.max(1, Math.min(baseMax, daysUntilExam));
+}
+
+export function calendarDaysBetween(fromTs: number, toTs: number, rolloverHour = 0): number {
   if (!Number.isFinite(fromTs) || !Number.isFinite(toTs) || toTs <= fromTs) return 0;
-  const a = new Date(fromTs);
-  const b = new Date(toTs);
+  const shift = rolloverHour > 0 ? clampInt(rolloverHour, 0, 23) * MS_HOUR : 0;
+  const a = new Date(fromTs - shift);
+  const b = new Date(toTs - shift);
   const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
   const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
   return Math.max(0, Math.round((utcB - utcA) / MS_DAY));
 }
 
-function addLocalDaysStartMs(ts: number, days: number): number {
-  const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() + Math.max(1, Math.round(days)));
-  return d.getTime();
+function addLocalDaysStartMs(ts: number, days: number, rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR): number {
+  const h = normalizeRolloverHour(rolloverHour);
+  const baseDay = flashcardDayKey(ts, h);
+  const targetDay = addDays(baseDay, Math.max(1, Math.round(days)));
+  const [y, m, d] = targetDay.split('-').map(Number);
+  return new Date(y, m - 1, d, h, 0, 0, 0).getTime();
 }
 
 export interface ScheduleOutcome {
@@ -604,13 +724,16 @@ export function scheduleCard(
   rating: FlashcardRating,
   now = Date.now(),
   rawSettings?: Partial<FlashcardSettings>,
+  examDate?: string,
 ): ScheduleOutcome {
   const cfg = resolveFlashcardSettings(rawSettings);
+  const rolloverHour = normalizeRolloverHour(cfg.dayRolloverHour);
+  const maxInterval = effectiveMaxIntervalDays(cfg, now, examDate);
   const learnSteps = parseStepsMinutes(cfg.learningSteps, [1, 10]);
   const relearnSteps = parseStepsMinutes(cfg.relearningSteps, [10]);
 
   const rawElapsedDays = card.lastReviewAt ? Math.max(0, (now - card.lastReviewAt) / MS_DAY) : 0;
-  const calendarDays = card.lastReviewAt ? calendarDaysBetween(card.lastReviewAt, now) : 0;
+  const calendarDays = card.lastReviewAt ? calendarDaysBetween(card.lastReviewAt, now, rolloverHour) : 0;
   const curState: FlashcardState = card.state || 'new';
   const curStep = Math.max(0, Math.floor(card.step ?? 0));
 
@@ -624,6 +747,19 @@ export function scheduleCard(
   let scheduledDays = 0;
   let dueAt = now + MS_MIN;
 
+  const applyStepInterval = (stepMin: number) => {
+    const roundedMin = Math.max(1, Math.round(stepMin));
+    if (roundedMin >= 1440) {
+      scheduledDays = clampInt(Math.round(roundedMin / 1440), 1, maxInterval);
+      intervalMs = scheduledDays * MS_DAY;
+      dueAt = addLocalDaysStartMs(now, scheduledDays, rolloverHour);
+    } else {
+      scheduledDays = 0;
+      intervalMs = roundedMin * MS_MIN;
+      dueAt = now + intervalMs;
+    }
+  };
+
   if (curState === 'new') {
     stability = initStability(rating);
     difficulty = initDifficulty(rating);
@@ -631,36 +767,33 @@ export function scheduleCard(
     if (rating === 1) {
       nextState = 'learning';
       step = 0;
-      intervalMs = learnSteps[0] * MS_MIN;
-      dueAt = now + intervalMs;
+      applyStepInterval(learnSteps[0]);
     } else if (rating === 2) {
       nextState = 'learning';
       step = 0;
       const hardMin = learnSteps.length >= 2 ? (learnSteps[0] + learnSteps[1]) / 2 : learnSteps[0] * 1.5;
-      intervalMs = Math.max(1, Math.round(hardMin)) * MS_MIN;
-      dueAt = now + intervalMs;
+      applyStepInterval(hardMin);
     } else if (rating === 3) {
       if (learnSteps.length > 1) {
         nextState = 'learning';
         step = 1;
-        intervalMs = learnSteps[1] * MS_MIN;
-        dueAt = now + intervalMs;
+        applyStepInterval(learnSteps[1]);
       } else {
         nextState = 'review';
-        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
+        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention, maxInterval);
         intervalMs = scheduledDays * MS_DAY;
-        dueAt = addLocalDaysStartMs(now, scheduledDays);
+        dueAt = addLocalDaysStartMs(now, scheduledDays, rolloverHour);
       }
     } else {
       // Easy gradua imediatamente (estritamente maior que Bom se Bom também graduar)
       nextState = 'review';
-      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
+      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention, maxInterval);
       const minEasyDays = learnSteps.length <= 1
-        ? nextIntervalDays(initStability(3), cfg.desiredRetention, cfg.maxIntervalDays) + 1
+        ? nextIntervalDays(initStability(3), cfg.desiredRetention, maxInterval) + 1
         : 1;
-      scheduledDays = clampInt(Math.max(minEasyDays, rawEasyDays), 1, cfg.maxIntervalDays);
+      scheduledDays = clampInt(Math.max(minEasyDays, rawEasyDays), 1, maxInterval);
       intervalMs = scheduledDays * MS_DAY;
-      dueAt = addLocalDaysStartMs(now, scheduledDays);
+      dueAt = addLocalDaysStartMs(now, scheduledDays, rolloverHour);
     }
   } else if (curState === 'learning' || curState === 'relearning') {
     const steps = curState === 'learning' ? learnSteps : relearnSteps;
@@ -679,8 +812,7 @@ export function scheduleCard(
     if (rating === 1) {
       nextState = curState;
       step = 0;
-      intervalMs = steps[0] * MS_MIN;
-      dueAt = now + intervalMs;
+      applyStepInterval(steps[0]);
     } else if (rating === 2) {
       nextState = curState;
       step = Math.min(curStep, steps.length - 1);
@@ -693,34 +825,32 @@ export function scheduleCard(
       } else {
         hardMin = curMin;
       }
-      intervalMs = Math.max(1, Math.round(hardMin)) * MS_MIN;
-      dueAt = now + intervalMs;
+      applyStepInterval(hardMin);
     } else if (rating === 3) {
       const nextStepIdx = curStep + 1;
       if (nextStepIdx < steps.length) {
         nextState = curState;
         step = nextStepIdx;
-        intervalMs = steps[nextStepIdx] * MS_MIN;
-        dueAt = now + intervalMs;
+        applyStepInterval(steps[nextStepIdx]);
       } else {
         nextState = 'review';
-        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
+        scheduledDays = nextIntervalDays(stability, cfg.desiredRetention, maxInterval);
         intervalMs = scheduledDays * MS_DAY;
-        dueAt = addLocalDaysStartMs(now, scheduledDays);
+        dueAt = addLocalDaysStartMs(now, scheduledDays, rolloverHour);
       }
     } else {
       nextState = 'review';
       const goodGraduates = curStep + 1 >= steps.length;
-      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention, cfg.maxIntervalDays);
+      const rawEasyDays = nextIntervalDays(stability, cfg.desiredRetention, maxInterval);
       if (goodGraduates) {
         const sGood = computeStepStability(3);
-        const goodDays = nextIntervalDays(sGood, cfg.desiredRetention, cfg.maxIntervalDays);
-        scheduledDays = clampInt(Math.max(goodDays + 1, rawEasyDays), 1, cfg.maxIntervalDays);
+        const goodDays = nextIntervalDays(sGood, cfg.desiredRetention, maxInterval);
+        scheduledDays = clampInt(Math.max(goodDays + 1, rawEasyDays), 1, maxInterval);
       } else {
-        scheduledDays = clampInt(Math.max(1, rawEasyDays), 1, cfg.maxIntervalDays);
+        scheduledDays = clampInt(Math.max(1, rawEasyDays), 1, maxInterval);
       }
       intervalMs = scheduledDays * MS_DAY;
-      dueAt = addLocalDaysStartMs(now, scheduledDays);
+      dueAt = addLocalDaysStartMs(now, scheduledDays, rolloverHour);
     }
   } else {
     // curState === 'review'
@@ -739,22 +869,21 @@ export function scheduleCard(
       difficulty = nextDifficulty(curD, 1);
       nextState = 'relearning';
       step = 0;
-      intervalMs = relearnSteps[0] * MS_MIN;
-      dueAt = now + intervalMs;
+      applyStepInterval(relearnSteps[0]);
     } else {
       const nextD = nextDifficulty(curD, rating);
       const sHard = sameDay ? shortTermStability(curS, 2) : nextRecallStability(curD, curS, r, 2);
       const sGood = sameDay ? shortTermStability(curS, 3) : nextRecallStability(curD, curS, r, 3);
       const sEasy = sameDay ? shortTermStability(curS, 4) : nextRecallStability(curD, curS, r, 4);
 
-      let hardDays = nextIntervalDays(sHard, cfg.desiredRetention, cfg.maxIntervalDays);
-      let goodDays = nextIntervalDays(sGood, cfg.desiredRetention, cfg.maxIntervalDays);
-      let easyDays = nextIntervalDays(sEasy, cfg.desiredRetention, cfg.maxIntervalDays);
+      let hardDays = nextIntervalDays(sHard, cfg.desiredRetention, maxInterval);
+      let goodDays = nextIntervalDays(sGood, cfg.desiredRetention, maxInterval);
+      let easyDays = nextIntervalDays(sEasy, cfg.desiredRetention, maxInterval);
 
       // Garantir ordenação estrita dos intervalos respeitando o teto máximo (padrão Anki FSRS)
-      hardDays = clampInt(Math.min(hardDays, goodDays), 1, cfg.maxIntervalDays);
-      goodDays = clampInt(Math.max(goodDays, hardDays + 1), 1, cfg.maxIntervalDays);
-      easyDays = clampInt(Math.max(easyDays, goodDays + 1), 1, cfg.maxIntervalDays);
+      hardDays = clampInt(Math.min(hardDays, goodDays), 1, maxInterval);
+      goodDays = clampInt(Math.max(goodDays, hardDays + 1), 1, maxInterval);
+      easyDays = clampInt(Math.max(easyDays, goodDays + 1), 1, maxInterval);
 
       difficulty = nextD;
       nextState = 'review';
@@ -769,7 +898,7 @@ export function scheduleCard(
         scheduledDays = easyDays;
       }
       intervalMs = scheduledDays * MS_DAY;
-      dueAt = addLocalDaysStartMs(now, scheduledDays);
+      dueAt = addLocalDaysStartMs(now, scheduledDays, rolloverHour);
     }
   }
 
@@ -793,12 +922,13 @@ export function previewRatings(
   card: Flashcard,
   now = Date.now(),
   rawSettings?: Partial<FlashcardSettings>,
+  examDate?: string,
 ): Record<FlashcardRating, ScheduleOutcome> {
   return {
-    1: scheduleCard(card, 1, now, rawSettings),
-    2: scheduleCard(card, 2, now, rawSettings),
-    3: scheduleCard(card, 3, now, rawSettings),
-    4: scheduleCard(card, 4, now, rawSettings),
+    1: scheduleCard(card, 1, now, rawSettings, examDate),
+    2: scheduleCard(card, 2, now, rawSettings, examDate),
+    3: scheduleCard(card, 3, now, rawSettings, examDate),
+    4: scheduleCard(card, 4, now, rawSettings, examDate),
   };
 }
 
@@ -836,14 +966,12 @@ export interface TodayLogIndex {
   todayStr: string;
 }
 
-export function indexTodayLogsByDeck(logs: FlashcardReviewLog[], now = Date.now()): TodayLogIndex {
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  const startOfTodayMs = start.getTime();
-  const end = new Date(now);
-  end.setHours(23, 59, 59, 999);
-  const endOfTodayMs = end.getTime();
-  const todayStr = dayKey(now);
+export function indexTodayLogsByDeck(
+  logs: FlashcardReviewLog[],
+  now = Date.now(),
+  rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR,
+): TodayLogIndex {
+  const { dayStr: todayStr, startMs: startOfTodayMs, endMs: endOfTodayMs } = flashcardDayBounds(now, rolloverHour);
 
   let newDoneToday = 0;
   let reviewDoneToday = 0;
@@ -899,8 +1027,12 @@ export function todayCountsForDecks(index: TodayLogIndex, deckIds: Iterable<stri
   };
 }
 
-export function countTodayLogs(logs: FlashcardReviewLog[], now = Date.now()): TodayLogCounts {
-  return indexTodayLogsByDeck(logs, now).all;
+export function countTodayLogs(
+  logs: FlashcardReviewLog[],
+  now = Date.now(),
+  rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR,
+): TodayLogCounts {
+  return indexTodayLogsByDeck(logs, now, rolloverHour).all;
 }
 
 export interface ReviewOrderMaps {
@@ -1027,7 +1159,7 @@ export function buildReviewQueue(
   options?: BuildReviewQueueOptions,
 ): DueBreakdown {
   const cfg = resolveFlashcardSettings(rawSettings);
-  const counts = precomputedToday ?? countTodayLogs(logs, now);
+  const counts = precomputedToday ?? countTodayLogs(logs, now, cfg.dayRolloverHour);
   const today = counts.todayStr;
   const endOfTodayMs = counts.endOfTodayMs;
 
@@ -1116,20 +1248,22 @@ export function buildDailyReviewSeries(
   rangeDays: number,
   now = Date.now(),
   scopeSubjectId?: string,
+  rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR,
 ): DailyReviewPoint[] {
   const count = Math.max(1, Math.min(365, Math.round(rangeDays)));
-  const today = dayKey(now);
+  const h = normalizeRolloverHour(rolloverHour);
+  const today = flashcardDayKey(now, h);
   const startDay = addDays(today, -(count - 1));
 
-  // Limite inferior rápido em timestamp (com folga de 1 dia por fuso/horário de verão)
-  const minTs = now - (count + 1) * MS_DAY;
+  // Limite inferior rápido em timestamp (com folga de 2 dias por fuso/virada)
+  const minTs = now - (count + 2) * MS_DAY;
   const totals = new Map<string, { total: number; passed: number }>();
 
   for (let i = 0; i < logs.length; i++) {
     const l = logs[i];
     if (l.reviewedAt < minTs) continue;
     if (scopeSubjectId && l.subjectId !== scopeSubjectId) continue;
-    const d = dayKey(l.reviewedAt);
+    const d = flashcardDayKey(l.reviewedAt, h);
     if (d < startDay || d > today) continue;
     const prev = totals.get(d);
     if (prev) {
@@ -1156,8 +1290,8 @@ export function buildDailyReviewSeries(
   return series;
 }
 
-export function tomorrowKey(now = Date.now()): string {
-  return addDays(dayKey(now), 1);
+export function tomorrowKey(now = Date.now(), rolloverHour = DEFAULT_DAY_ROLLOVER_HOUR): string {
+  return addDays(flashcardDayKey(now, rolloverHour), 1);
 }
 
 // =============================================================================
@@ -1734,12 +1868,15 @@ const ALLOWED_FLASHCARD_TAGS = [
 ];
 
 const SAFE_IMG_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i;
+const SAFE_FC_IMG_REF_RE = /^vertice-fc-img:\/\/img\/[a-f0-9]{64}\.(?:png|jpg|jpeg|webp|gif|bmp|avif|svg)$/i;
 export const FC_IMG_MIN_WIDTH = 10;
 export const FC_IMG_MAX_WIDTH = 100;
 
 export function isSafeFlashcardImageDataUrl(raw: string): boolean {
   const clean = String(raw || '').trim();
-  return clean.length > 0 && clean.length <= 6_000_000 && SAFE_IMG_DATA_URL_RE.test(clean);
+  if (!clean) return false;
+  if (SAFE_FC_IMG_REF_RE.test(clean)) return true;
+  return clean.length <= 6_000_000 && SAFE_IMG_DATA_URL_RE.test(clean);
 }
 
 export function clampFlashcardImageWidth(widthPct: number): number {
@@ -1995,7 +2132,7 @@ function sanitizeFlashcardHtmlInternal(
     const purified = DOMPurify.sanitize(protectedRaw, {
       ALLOWED_TAGS: ALLOWED_FLASHCARD_TAGS,
       ALLOWED_ATTR: keepImgIdx ? ['class', 'src', 'alt', 'style', 'data-fc-idx'] : ['class', 'src', 'alt', 'style'],
-      ALLOWED_URI_REGEXP: /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i,
+      ALLOWED_URI_REGEXP: /^(?:data:image\/(?:png|jpeg|jpg|webp|gif);base64,|vertice-fc-img:\/\/img\/[a-f0-9]{64}\.(?:png|jpg|jpeg|webp|gif|bmp|avif|svg)$)/i,
     });
     out = filterUnsafeImages(purified, keepImgIdx);
   } else {

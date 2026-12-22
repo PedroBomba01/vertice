@@ -1423,12 +1423,16 @@ describe('auditoria FSRS-5 e regras Anki', () => {
     const step1Hard = scheduleCard(step1Card, 2, NOW + 60_000, { learningSteps: '1 10 30' });
     assert.equal(step1Hard.intervalMs, 10 * 60 * 1000);
 
-    // Graduação para revisão alinha dueAt para 00:00 local do dia alvo
+    // Graduação para revisão alinha dueAt à hora de virada configurada (padrão 4h) do dia alvo
     const graduated = scheduleCard(makeCard(), 4, NOW);
     const dueDate = new Date(graduated.dueAt);
-    assert.equal(dueDate.getHours(), 0);
+    assert.equal(dueDate.getHours(), DEFAULT_FLASHCARD_SETTINGS.dayRolloverHour);
     assert.equal(dueDate.getMinutes(), 0);
     assert.equal(calendarDaysBetween(NOW, graduated.dueAt), graduated.scheduledDays);
+
+    // Com virada configurada para 0h, alinha para 00:00 local
+    const graduatedMidnight = scheduleCard(makeCard(), 4, NOW, { dayRolloverHour: 0 });
+    assert.equal(new Date(graduatedMidnight.dueAt).getHours(), 0);
   });
 
   it('resiste a dados corrompidos de stability/difficulty sem gerar NaN ou Infinity', () => {

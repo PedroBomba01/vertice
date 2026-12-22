@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft, Bookmark, Copy, ExternalLink, FileText, Globe, Highlighter, Layers,
   Link2, ListChecks, NotebookText, Pause, Pencil, Play, Plus, ScanSearch, Sparkles, StickyNote,
@@ -12,8 +12,9 @@ import { openFlashcardModal } from '../lib/flashcardDraft';
 import type { PdfDoc, PdfExcerpt, Subject, Summary, Topic } from '../lib/types';
 import { Check, Empty, Mark, Modal, Select, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
-import Questions from './Questions';
-import Flashcards from './Flashcards';
+
+const Questions = lazy(() => import('./Questions'));
+const Flashcards = lazy(() => import('./Flashcards'));
 
 const fmtRange = (start: number, end?: number) => (end && end > start ? `p. ${start}–${end}` : `p. ${start}`);
 
@@ -541,14 +542,18 @@ export default function TopicClassroom({
           </div>
 
           {/* Banco interativo de questões filtrado para este assunto */}
-          <Questions embedded scopeSubjectId={subject.id} scopeTopicId={topic.id} />
+          <Suspense fallback={null}>
+            <Questions embedded scopeSubjectId={subject.id} scopeTopicId={topic.id} />
+          </Suspense>
         </div>
       )}
 
       {/* ==================== ABA: FLASHCARDS ==================== */}
       {topicTab === 'flashcards' && (
         <div className="class-body">
-          <Flashcards embedded scopeSubjectId={subject.id} scopeTopicId={topic.id} />
+          <Suspense fallback={null}>
+            <Flashcards embedded scopeSubjectId={subject.id} scopeTopicId={topic.id} />
+          </Suspense>
         </div>
       )}
 

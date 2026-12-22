@@ -77,8 +77,6 @@ export default function Focus() {
             ))}
           </div>
 
-          <div className="timer-line"><i style={{ width: timer.running ? '100%' : hasProgress ? '32%' : '0%' }} /></div>
-
           <div className="timer-meta">
             <div className="ctrls">
               <button className="btn primary lg" data-focus-play="true" onClick={() => (timer.running ? pause() : start())} style={{ minWidth: 136 }}>

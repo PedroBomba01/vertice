@@ -96,8 +96,10 @@ export interface FlashcardSettings {
   dailyReviewLimit: number;
   desiredRetention: number; // 0.80 – 0.97 (padrão Anki: 0.90)
   maxIntervalDays: number; // 1 – 36500 dias (padrão Anki: 36500)
-  learningSteps: string; // minutos separados por espaço, ex.: "1 10"
-  relearningSteps: string; // minutos separados por espaço, ex.: "10"
+  learningSteps: string; // passos com m, h ou d (ex.: "1m 10m" ou "10m 1d")
+  relearningSteps: string; // passos com m, h ou d (ex.: "10m")
+  dayRolloverHour?: number; // hora da virada do dia dos flashcards (0–23, padrão: 4h)
+  clampToExamDate?: boolean; // limita o intervalo para nenhum card vencer depois da data da prova
   burySiblings: boolean;
   semanticColors: boolean;
   boldColor: FlashcardFormatColor;
@@ -114,18 +116,13 @@ export interface Settings {
   exam: string;
   examDate?: string;
   goalMinutes: number;
-  focus: number;
-  ankiFocus?: number;
-  short: number;
-  long: number;
-  longEvery: number;
-  autoStart: boolean;
-  chime: boolean;
-  notifications: boolean;
   floatingTimer?: boolean;
   theme?: 'dark' | 'light';
   flashcards?: FlashcardSettings;
   keybindings?: Record<string, string | null>;
+  autoBackupEnabled?: boolean;
+  autoBackupDir?: string;
+  autoBackupLastAt?: number;
 }
 
 export type EssayBanca = 'cebraspe' | 'fgv' | 'fcc' | 'vunesp' | 'aocp' | 'idecan' | 'livre';
@@ -216,9 +213,23 @@ export interface StudyQuestion {
   correctOptionId: string;
   generalExplanation: string;
   attempts: QuestionAttempt[];
+  reviewStage?: number; // estágio da revisão espaçada de erro: 0 (1d), 1 (3d), 2 (7d), 3 (15d)
+  reviewDueDay?: string; // YYYY-MM-DD em que a questão volta para revisão
+  reviewGraduated?: boolean; // true após concluir a etapa de 15 dias sem errar
   bookmarked?: boolean;
   userNote?: string;
   createdAt: number;
+}
+
+export interface QuestionPracticeLog {
+  id: string;
+  at: number;
+  subjectId?: string;
+  topicId?: string;
+  total: number;
+  correct: number;
+  sourceUrl?: string;
+  sourceTitle?: string;
 }
 
 export interface TimerSubjectBucket {
@@ -228,9 +239,6 @@ export interface TimerSubjectBucket {
 }
 
 export interface SavedTimer {
-  mode?: TimerMode;
-  remaining?: number;
-  completed?: number;
   subjectId?: string;
   startedAt: number | null;
   accrued: number;
@@ -277,23 +285,9 @@ export interface Summary {
 export type TrashItem =
   | { id: string; kind: 'pdf'; deletedAt: number; doc: PdfDoc }
   | { id: string; kind: 'summary'; deletedAt: number; summary: Summary }
-  | { id: string; kind: 'essay'; deletedAt: number; essay: Essay };
-
-export interface VideoLesson {
-  id: string;
-  subjectId: string;
-  topicId?: string;
-  kind: 'local' | 'youtube';
-  title: string;
-  source: string; // caminho absoluto local ou YouTube videoId (11 chars)
-  url?: string;
-  watched: boolean;
-  watchedAt?: number;
-  positionSec?: number;
-  durationSec?: number;
-  order?: number;
-  addedAt: number;
-}
+  | { id: string; kind: 'essay'; deletedAt: number; essay: Essay }
+  | { id: string; kind: 'flashcard'; deletedAt: number; card: Flashcard }
+  | { id: string; kind: 'question'; deletedAt: number; question: StudyQuestion };
 
 export type FlashcardKind = 'basic' | 'cloze' | 'occlusion';
 export type FlashcardState = 'new' | 'learning' | 'review' | 'relearning';
@@ -319,7 +313,7 @@ export interface FlashcardOcclusion {
 }
 
 export interface FlashcardSource {
-  kind: 'pdf' | 'summary' | 'question' | 'web' | 'video' | 'manual';
+  kind: 'pdf' | 'summary' | 'question' | 'web' | 'manual';
   id?: string;
   page?: number;
   title?: string;
@@ -328,6 +322,7 @@ export interface FlashcardSource {
 
 export interface Flashcard {
   id: string;
+  guid?: string; // identificador global de importação (.apkg / Anki)
   noteId?: string; // agrupa cards irmãos de uma mesma nota Cloze ou Oclusão de imagem
   clozeIndex?: number; // índice da omissão/grupo ativo (1, 2, 3…) quando kind === 'cloze' ou 'occlusion'
   kind: FlashcardKind;
@@ -372,7 +367,7 @@ export interface FlashcardReviewLog {
 export interface LastStudied {
   subjectId: string;
   topicId?: string;
-  kind: 'topic' | 'video' | 'pdf' | 'summary' | 'flashcards';
+  kind: 'topic' | 'pdf' | 'summary' | 'flashcards';
   itemId?: string;
   title: string;
   at: number;
@@ -392,11 +387,11 @@ export interface Data {
   pdfs?: PdfDoc[];
   openPdfIds?: string[];
   editalPdfId?: string;
-  videos?: VideoLesson[];
   lastStudied?: LastStudied;
   essays?: Essay[];
   essayThemes?: EssayThemeItem[];
   questions?: StudyQuestion[];
+  questionLogs?: QuestionPracticeLog[];
   summaries?: Summary[];
   flashcards?: Flashcard[];
   flashcardLogs?: FlashcardReviewLog[];
@@ -405,7 +400,6 @@ export interface Data {
   welcomed?: boolean;
 }
 
-export type TimerMode = 'focus' | 'short' | 'long';
 export type View = 'inicio' | 'edital' | 'flashcards' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
 
 export interface PdfExcerpt {

@@ -33,16 +33,17 @@ jobs:
 
       - name: Instalar dependências
         if: steps.ver.outputs.skip != '1'
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
-      - name: Compilar
+      - name: Testar e compilar
         if: steps.ver.outputs.skip != '1'
         run: |
+          npm test
           npx tsc --noEmit
           npx vite build
           npx electron-builder --win dir --x64 --publish never
 
-      - name: Gerar instalador
+      - name: Gerar instalador e SHA-256
         if: steps.ver.outputs.skip != '1'
         shell: pwsh
         run: |
@@ -55,7 +56,12 @@ jobs:
           }
           & $mk /INPUTCHARSET UTF8 /V2 "/DVERSION=$env:VER" build\installer.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item "release\Vertice-Setup-$env:VER.exe"
+          $exe = "release\Vertice-Setup-$env:VER.exe"
+          Get-Item $exe
+          $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  Vertice-Setup-$env:VER.exe`n"
+          [System.IO.File]::WriteAllText("$PWD\release\Vertice-Setup-$env:VER.exe.sha256", $line, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content "release\Vertice-Setup-$env:VER.exe.sha256"
 
       - name: Publicar
         if: steps.ver.outputs.skip != '1'
@@ -65,7 +71,7 @@ jobs:
         run: |
           if [ -f release-notes.md ]; then
             node -e "const fs=require('fs'); const s=fs.readFileSync('release-notes.md','utf8'); fs.writeFileSync('.release-notes-upload.md', s.length > 120000 ? s.slice(0, 120000) + '\n…' : s, 'utf8');"
-            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --target "$GITHUB_SHA" --title "Vértice $VER" --notes-file .release-notes-upload.md
+            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" "release/Vertice-Setup-$VER.exe.sha256" --target "$GITHUB_SHA" --title "Vértice $VER" --notes-file .release-notes-upload.md
           else
-            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "Melhorias e correções."
+            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" "release/Vertice-Setup-$VER.exe.sha256" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "Melhorias e correções."
           fi

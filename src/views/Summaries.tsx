@@ -818,7 +818,7 @@ export function SummaryReader({
 }) {
   const summaryJump = useStore((s) => s.summaryJump);
   const keybindings = useStore((s) => s.data.settings.keybindings);
-  const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, openSummaries, notify } = useStore.getState();
+  const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, notify } = useStore.getState();
 
   const [assets, setAssets] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState(false);

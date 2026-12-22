@@ -1,7 +1,9 @@
 import type { Data, SavedTimer, Session, TimerSubjectBucket } from './types';
-import { dayKey, todayKey, uid } from './util';
+import { dayKey, uid } from './util';
 
 export const ANKI_SUBJECT_ID = '__anki__';
+export const MAX_TICK_GAP_MS = 60_000;
+export const IDLE_PROMPT_SECONDS = 15 * 60;
 const NONE_BUCKET_KEY = '__none__';
 
 export interface Timer {
@@ -9,6 +11,7 @@ export interface Timer {
   subjectId?: string;
   startedAt: number | null; // início do trecho da matéria atual
   runStartedAt: number | null; // timestamp de quando a execução atual começou
+  lastTickAt?: number | null; // último tick processado para detectar saltos > 60s
   accrued: number; // ms já acumulados na matéria atual neste ciclo (antes da execução ativa)
   priorElapsed: number; // ms acumulados nas demais matérias deste ciclo
   sessionId: string | null; // sessão em `data.sessions` vinculada à matéria atual
@@ -30,6 +33,7 @@ export function freshTimer(subjectId?: string): Timer {
     subjectId,
     startedAt: null,
     runStartedAt: null,
+    lastTickAt: null,
     accrued: 0,
     priorElapsed: 0,
     sessionId: null,
@@ -233,6 +237,7 @@ export function switchTimerSubject(
       subjectId: nextSubjectId,
       startedAt: combinedStart,
       runStartedAt: timer.running ? now : null,
+      lastTickAt: timer.running ? now : null,
       accrued: combinedAccrued,
       priorElapsed: otherPrior,
       sessionId: syncedNext.sessionId,
@@ -284,6 +289,7 @@ export function switchTimerSubject(
     subjectId: nextSubjectId,
     startedAt: nextStartedAt,
     runStartedAt: timer.running ? now : null,
+    lastTickAt: timer.running ? now : null,
     accrued: nextAccrued,
     priorElapsed: otherPrior + unbucketedCarry,
     sessionId: nextSessionId,
@@ -378,8 +384,248 @@ export function rolloverTimerIfNewDay(
     running: true,
     startedAt: now,
     runStartedAt: now,
+    lastTickAt: now,
   };
   return { rolled: true, timer: restarted, sessions: committed.sessions };
+}
+
+/**
+ * Pausa o cronômetro exatamente no timestamp `at` (ex.: evento suspend ou lock-screen).
+ */
+export function pauseTimerAt(
+  sessions: Session[],
+  timer: Timer,
+  at = Date.now(),
+): { timer: Timer; sessions: Session[]; changed: boolean } {
+  if (!timer.running) {
+    return { timer, sessions, changed: false };
+  }
+  const safeAt = Number.isFinite(at) ? at : Date.now();
+  const pauseAt = timer.runStartedAt ? Math.max(timer.runStartedAt, safeAt) : safeAt;
+  const segElapsed = timerSegmentElapsed(timer, pauseAt);
+  const startedAt = timer.startedAt ?? Math.max(1, pauseAt - segElapsed);
+  const pausedTimer: Timer = {
+    ...timer,
+    running: false,
+    runStartedAt: null,
+    lastTickAt: null,
+    startedAt,
+    accrued: segElapsed,
+  };
+  const synced = upsertFocusSession(sessions, pausedTimer);
+  const nextBuckets = { ...(timer.buckets || {}) };
+  nextBuckets[timerBucketKey(pausedTimer.subjectId)] = {
+    accrued: segElapsed,
+    startedAt,
+    sessionId: synced.sessionId,
+  };
+  const finalTimer: Timer = {
+    ...pausedTimer,
+    sessionId: synced.sessionId,
+    sessionIds: collectSessionIds(synced.sessionIds, synced.sessionId, nextBuckets),
+    buckets: nextBuckets,
+  };
+  return { timer: finalTimer, sessions: synced.sessions, changed: true };
+}
+
+/**
+ * Processa um tick do cronômetro. Se passaram mais de 60 s desde o tick anterior
+ * (ex.: hibernação, travamento ou salto de relógio), descarta esse intervalo.
+ */
+export function processTimerTick(
+  sessions: Session[],
+  timer: Timer,
+  now = Date.now(),
+  maxGapMs = MAX_TICK_GAP_MS,
+): {
+  timer: Timer;
+  sessions: Session[];
+  skippedGapMs: number;
+  rolled: boolean;
+  persistMode: 'none' | 'debounced' | 'now';
+} {
+  if (!timer.running) {
+    return { timer, sessions, skippedGapMs: 0, rolled: false, persistMode: 'none' };
+  }
+  const prevTick = timer.lastTickAt ?? timer.runStartedAt ?? now;
+  const delta = now - prevTick;
+
+  if (delta > maxGapMs || delta < 0) {
+    if (timer.startedAt && dayKey(timer.startedAt) !== dayKey(now)) {
+      const committed = commitTimerCycle(sessions, timer, prevTick);
+      const restarted: Timer = {
+        ...freshTimer(timer.subjectId),
+        running: true,
+        startedAt: now,
+        runStartedAt: now,
+        lastTickAt: now,
+      };
+      return {
+        timer: restarted,
+        sessions: committed.sessions,
+        skippedGapMs: Math.max(0, delta),
+        rolled: true,
+        persistMode: 'now',
+      };
+    }
+
+    const segAtPrev = timerSegmentElapsed(timer, prevTick);
+    const startedAt = timer.startedAt ?? Math.max(1, prevTick - segAtPrev);
+    const folded: Timer = {
+      ...timer,
+      accrued: segAtPrev,
+      startedAt,
+      runStartedAt: now,
+      lastTickAt: now,
+    };
+    const synced = upsertFocusSession(sessions, folded);
+    const nextBuckets = { ...(timer.buckets || {}) };
+    if (segAtPrev > 0 || synced.sessionId) {
+      nextBuckets[timerBucketKey(folded.subjectId)] = {
+        accrued: segAtPrev,
+        startedAt,
+        sessionId: synced.sessionId,
+      };
+    }
+    const finalTimer: Timer = {
+      ...folded,
+      sessionId: synced.sessionId,
+      sessionIds: collectSessionIds(synced.sessionIds, synced.sessionId, nextBuckets),
+      buckets: nextBuckets,
+    };
+    return {
+      timer: finalTimer,
+      sessions: synced.sessions,
+      skippedGapMs: Math.max(0, delta),
+      rolled: false,
+      persistMode: 'debounced',
+    };
+  }
+
+  const rolled = rolloverTimerIfNewDay(sessions, timer, now);
+  if (rolled.rolled) {
+    return {
+      timer: { ...rolled.timer, lastTickAt: now },
+      sessions: rolled.sessions,
+      skippedGapMs: 0,
+      rolled: true,
+      persistMode: 'now',
+    };
+  }
+
+  const segElapsed = timerSegmentElapsed(timer, now);
+  const currentMin = Math.round(segElapsed / 60000);
+  const savedMin = Math.round(timer.accrued / 60000);
+  if (currentMin !== savedMin && currentMin >= 1) {
+    const startedAt = timer.startedAt ?? Math.max(1, now - segElapsed);
+    const folded: Timer = {
+      ...timer,
+      accrued: segElapsed,
+      runStartedAt: now,
+      lastTickAt: now,
+      startedAt,
+    };
+    const synced = upsertFocusSession(sessions, folded);
+    const nextBuckets = { ...(timer.buckets || {}) };
+    nextBuckets[timerBucketKey(folded.subjectId)] = {
+      accrued: segElapsed,
+      startedAt,
+      sessionId: synced.sessionId,
+    };
+    const finalTimer: Timer = {
+      ...folded,
+      sessionId: synced.sessionId,
+      sessionIds: collectSessionIds(synced.sessionIds, synced.sessionId, nextBuckets),
+      buckets: nextBuckets,
+    };
+    return {
+      timer: finalTimer,
+      sessions: synced.sessions,
+      skippedGapMs: 0,
+      rolled: false,
+      persistMode: 'debounced',
+    };
+  }
+
+  return {
+    timer: { ...timer, lastTickAt: now },
+    sessions,
+    skippedGapMs: 0,
+    rolled: false,
+    persistMode: 'none',
+  };
+}
+
+/**
+ * Desconta um período de inatividade do cronômetro e ajusta (ou remove) a sessão vinculada.
+ */
+export function deductTimerIdle(
+  sessions: Session[],
+  timer: Timer,
+  deductMs: number,
+  now = Date.now(),
+): { timer: Timer; sessions: Session[]; deductedMs: number } {
+  const deduct = Math.max(0, Math.round(deductMs));
+  if (deduct <= 0) {
+    return { timer, sessions, deductedMs: 0 };
+  }
+  const segElapsed = timerSegmentElapsed(timer, now);
+  const actualDeduct = Math.min(segElapsed, deduct);
+  const nextAccrued = Math.max(0, segElapsed - actualDeduct);
+  const nextMinutes = Math.round(nextAccrued / 60000);
+
+  let nextSessions = sessions;
+  let nextSessionId = timer.sessionId;
+  let nextSessionIds = timer.sessionIds ? [...timer.sessionIds] : [];
+  const nextBuckets = { ...(timer.buckets || {}) };
+  const activeKey = timerBucketKey(timer.subjectId);
+
+  if (nextMinutes < 1) {
+    if (nextSessionId) {
+      nextSessions = sessions.filter((s) => s.id !== nextSessionId);
+      nextSessionIds = nextSessionIds.filter((id) => id !== nextSessionId);
+      nextSessionId = null;
+    }
+    if (nextAccrued > 0) {
+      nextBuckets[activeKey] = {
+        accrued: nextAccrued,
+        startedAt: timer.startedAt ?? Math.max(1, now - nextAccrued),
+        sessionId: null,
+      };
+    } else {
+      delete nextBuckets[activeKey];
+    }
+  } else {
+    const startedAt = timer.startedAt ?? Math.max(1, now - nextAccrued);
+    const synced = upsertFocusSession(sessions, {
+      startedAt,
+      accrued: nextAccrued,
+      subjectId: timer.subjectId,
+      sessionId: timer.sessionId,
+      sessionIds: timer.sessionIds,
+    });
+    nextSessions = synced.sessions;
+    nextSessionId = synced.sessionId;
+    nextSessionIds = synced.sessionIds;
+    nextBuckets[activeKey] = {
+      accrued: nextAccrued,
+      startedAt,
+      sessionId: synced.sessionId,
+    };
+  }
+
+  const nextTimer: Timer = {
+    ...timer,
+    accrued: nextAccrued,
+    runStartedAt: timer.running ? now : null,
+    lastTickAt: timer.running ? now : null,
+    startedAt: nextAccrued > 0 || timer.running ? (timer.startedAt ?? now) : null,
+    sessionId: nextSessionId,
+    sessionIds: collectSessionIds(nextSessionIds, nextSessionId, nextBuckets),
+    buckets: nextBuckets,
+  };
+
+  return { timer: nextTimer, sessions: nextSessions, deductedMs: actualDeduct };
 }
 
 export function restoreTimer(
@@ -394,7 +640,8 @@ export function restoreTimer(
     return { timer: freshTimer(), sessions: data.sessions, dirty: false };
   }
 
-  const wasBreak = saved.mode === 'short' || saved.mode === 'long';
+  const legacyMode = (saved as { mode?: unknown }).mode;
+  const wasBreak = legacyMode === 'short' || legacyMode === 'long';
   const subjectId = validSubject(saved.subjectId);
   const accrued = !wasBreak && Number.isFinite(saved.accrued) && saved.accrued >= 0 ? saved.accrued : 0;
   const priorElapsed = !wasBreak && Number.isFinite(saved.priorElapsed) && (saved.priorElapsed as number) >= 0 ? (saved.priorElapsed as number) : 0;

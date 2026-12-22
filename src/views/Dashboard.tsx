@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowRight, BookOpenCheck, FileText, Flame, Layers, NotebookText, Pencil, Plus, RotateCcw } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, FileText, Flame, Layers, ListChecks, NotebookText, Pencil, Plus, RotateCcw } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectPctColor, subjectStats, todayKey, todayStudyColor, weekdayShort, weekStudyColor } from '../lib/util';
 import { buildReviewQueue } from '../lib/fsrs';
+import { countDueQuestions, findNextStudyTopic } from '../lib/questionReview';
 import { Check, Collapse, Mark, inkVar } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
@@ -26,18 +27,27 @@ export default function Dashboard() {
   const tasks = useStore((s) => s.data.tasks);
   const settings = useStore((s) => s.data.settings);
   const questions = useStore((s) => s.data.questions) || [];
+  const questionLogs = useStore((s) => s.data.questionLogs) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
   const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const lastStudied = useStore((s) => s.data.lastStudied);
-  const { go, selectSubject, openTopic, openPdf, openSummary, setCourseTab, updateTask, toggleTasks } = useStore.getState();
+  const { go, selectSubject, openTopic, openPdf, openSummary, openDueQuestions, setCourseTab, updateTask, toggleTasks } = useStore.getState();
   const minuteTick = useStore((s) => Math.floor(s.now / 60000));
   const nowMs = minuteTick * 60000 + 59999;
   const today = useMemo(() => todayKey(nowMs), [nowMs]);
   const dueFlashcards = useMemo(
     () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards, nowMs),
     [flashcards, flashcardLogs, settings.flashcards, nowMs],
+  );
+  const dueQuestionsCount = useMemo(
+    () => countDueQuestions(questions, nowMs),
+    [questions, nowMs],
+  );
+  const nextTopic = useMemo(
+    () => findNextStudyTopic(subjects, lastStudied),
+    [subjects, lastStudied],
   );
 
   const [rangeDays, setRangeDays] = useState<RangeDays>(loadSavedRange);
@@ -143,8 +153,16 @@ export default function Dashboard() {
         }
       }
     }
+    for (const ql of questionLogs) {
+      if (dayKey(ql.at) === activeDay) {
+        const tot = Math.max(0, Math.round(ql.total || 0));
+        const hit = Math.max(0, Math.min(tot, Math.round(ql.correct || 0)));
+        qTotal += tot;
+        qCorrect += hit;
+      }
+    }
     return { topicsDone, topicsBySubject, tasksDone, qTotal, qCorrect };
-  }, [subjects, tasks, questions, activeDay]);
+  }, [subjects, tasks, questions, questionLogs, activeDay]);
 
   const filterSubjectMeta = useMemo(() => {
     if (!filterSubject) return null;
@@ -328,24 +346,90 @@ export default function Dashboard() {
         </button>
       )}
 
-      {dueFlashcards.totalDue > 0 && (
-        <div className="dash-fc-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-            <Layers size={18} style={{ color: 'var(--fire)', flex: 'none' }} />
-            <div className="dash-fc-info">
-              <b className="num">
-                {dueFlashcards.totalDue} {dueFlashcards.totalDue === 1 ? 'flashcard para revisar hoje' : 'flashcards para revisar hoje'}
-              </b>
-              <span className="num">
-                {dueFlashcards.newCount} {dueFlashcards.newCount === 1 ? 'novo' : 'novos'} · {dueFlashcards.learningCount} aprendendo · {dueFlashcards.reviewCount} {dueFlashcards.reviewCount === 1 ? 'revisão' : 'revisões'}
+      <section className="dash-today" aria-label="Hoje">
+        <div className="sec-row">
+          <h2 className="sec">Hoje</h2>
+        </div>
+        <div className="dash-today-list">
+          <button
+            type="button"
+            className="dash-today-row"
+            onClick={() => go('flashcards')}
+          >
+            <span className="dash-today-ic" style={{ color: dueFlashcards.totalDue > 0 ? 'var(--fire)' : 'var(--go)' }}>
+              <Layers size={16} />
+            </span>
+            <span className="dash-today-body">
+              <span className="dash-today-title">Flashcards vencidos</span>
+              <span className="dash-today-sub num">
+                {dueFlashcards.totalDue > 0
+                  ? `${dueFlashcards.newCount} ${dueFlashcards.newCount === 1 ? 'novo' : 'novos'} · ${dueFlashcards.learningCount} aprendendo · ${dueFlashcards.reviewCount} ${dueFlashcards.reviewCount === 1 ? 'revisão' : 'revisões'}`
+                  : 'Tudo revisado por hoje'}
               </span>
-            </div>
-          </div>
-          <button type="button" className="btn sm primary" onClick={() => go('flashcards')}>
-            Revisar agora <ArrowRight size={13} />
+            </span>
+            <span className="dash-today-right">
+              <b className="dash-today-count num" style={{ color: dueFlashcards.totalDue > 0 ? 'var(--fire)' : 'var(--go)' }}>
+                {dueFlashcards.totalDue}
+              </b>
+              <ArrowRight size={14} className="dash-today-arrow" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="dash-today-row"
+            onClick={() => openDueQuestions()}
+          >
+            <span className="dash-today-ic" style={{ color: dueQuestionsCount > 0 ? 'var(--amber)' : 'var(--go)' }}>
+              <ListChecks size={16} />
+            </span>
+            <span className="dash-today-body">
+              <span className="dash-today-title">Questões para refazer</span>
+              <span className="dash-today-sub">
+                {dueQuestionsCount > 0
+                  ? 'Revisão espaçada dos erros (1, 3, 7 e 15 dias)'
+                  : 'Nenhuma questão pendente para hoje'}
+              </span>
+            </span>
+            <span className="dash-today-right">
+              <b className="dash-today-count num" style={{ color: dueQuestionsCount > 0 ? 'var(--amber)' : 'var(--go)' }}>
+                {dueQuestionsCount}
+              </b>
+              <ArrowRight size={14} className="dash-today-arrow" />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="dash-today-row"
+            style={nextTopic ? inkVar(nextTopic.subject.ink) : undefined}
+            onClick={() => (
+              nextTopic
+                ? openTopic(nextTopic.subject.id, nextTopic.topic.id)
+                : go('edital')
+            )}
+          >
+            <span className="dash-today-ic" style={{ color: nextTopic ? 'var(--ink)' : 'var(--go)' }}>
+              <BookOpenCheck size={16} />
+            </span>
+            <span className="dash-today-body">
+              <span className="dash-today-title">
+                {nextTopic ? nextTopic.topic.title : 'Próximo assunto'}
+              </span>
+              <span className="dash-today-sub">
+                {nextTopic
+                  ? `Próximo assunto · ${nextTopic.subject.name}`
+                  : allTopics.length > 0
+                    ? 'Todos os assuntos do edital concluídos'
+                    : 'Adicione matérias e assuntos no edital'}
+              </span>
+            </span>
+            <span className="dash-today-right">
+              <ArrowRight size={14} className="dash-today-arrow" />
+            </span>
           </button>
         </div>
-      )}
+      </section>
 
       <section className={`kpis${isInspectingDay || filterSubject ? ' filtered' : ''}`} aria-label="Resumo">
         <div className="kpi">

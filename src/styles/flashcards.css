@@ -2608,36 +2608,91 @@
   color: #17243a;
 }
 
-/* Banner de revisão no Dashboard (Início) */
-.dash-fc-banner {
+/* Lista "Hoje" no Dashboard (Início) */
+.dash-today {
+  margin-bottom: 22px;
+}
+.dash-today .sec-row {
+  margin-bottom: 8px;
+}
+.dash-today-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raise);
+  overflow: hidden;
+}
+.dash-today-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 13px 16px;
-  border-radius: 12px;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 15px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
+}
+.dash-today-row:last-child {
+  border-bottom: 0;
+}
+.dash-today-row:hover {
+  background: var(--hover);
+}
+.dash-today-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-1);
   border: 1px solid var(--line);
-  background: var(--raise);
-  margin-bottom: 18px;
-  transition: border-color 0.16s var(--ease);
+  flex: none;
 }
-.dash-fc-banner:hover {
-  border-color: var(--line-2);
-}
-.dash-fc-info {
+.dash-today-body {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1;
 }
-.dash-fc-info b {
-  font-size: 14px;
+.dash-today-title {
+  font-size: 13.5px;
   font-weight: 540;
   color: var(--white);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.dash-fc-info span {
+.dash-today-sub {
   font-size: 12.5px;
   color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dash-today-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.dash-today-count {
+  font-size: 14px;
+  font-weight: 600;
+}
+.dash-today-arrow {
+  color: var(--text-3);
+  transition: transform 0.14s var(--ease), color 0.14s var(--ease);
+}
+.dash-today-row:hover .dash-today-arrow {
+  color: var(--white);
+  transform: translateX(2px);
 }
 
 /* Anki Transfer Modal */
