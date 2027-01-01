@@ -1,6 +1,36 @@
 export type Ink = 'amarelo' | 'vermelho' | 'rosa' | 'verde' | 'azul' | 'laranja' | 'lilas' | 'menta' | 'giz';
 
-export interface Topic {
+export interface SyncMeta {
+  updatedAt?: number;
+  deletedAt?: number | null;
+}
+
+export type SyncEntityType =
+  | 'subject'
+  | 'topic'
+  | 'task'
+  | 'session'
+  | 'station'
+  | 'playlist'
+  | 'playlistTrack'
+  | 'pdf'
+  | 'essay'
+  | 'essayTheme'
+  | 'question'
+  | 'questionLog'
+  | 'summary'
+  | 'flashcard'
+  | 'flashcardLog'
+  | 'trash';
+
+export interface SyncTombstone {
+  id: string;
+  entity: SyncEntityType;
+  updatedAt: number;
+  deletedAt: number;
+}
+
+export interface Topic extends SyncMeta {
   id: string;
   title: string;
   level: number; // 0 = tópico, 1 = subtópico, 2 = item
@@ -10,7 +40,7 @@ export interface Topic {
   tecUrl?: string;
 }
 
-export interface Subject {
+export interface Subject extends SyncMeta {
   id: string;
   name: string;
   ink: Ink;
@@ -18,7 +48,7 @@ export interface Subject {
   topics: Topic[];
 }
 
-export interface Task {
+export interface Task extends SyncMeta {
   id: string;
   title: string;
   done: boolean;
@@ -29,14 +59,14 @@ export interface Task {
   doneAt?: number;
 }
 
-export interface Session {
+export interface Session extends SyncMeta {
   id: string;
   subjectId?: string;
   start: number;
   minutes: number;
 }
 
-export interface Station {
+export interface Station extends SyncMeta {
   id: string;
   name: string;
   genre: string;
@@ -45,7 +75,7 @@ export interface Station {
   custom?: boolean;
 }
 
-export interface PlaylistTrack {
+export interface PlaylistTrack extends SyncMeta {
   id: string;
   kind: 'youtube' | 'local';
   title: string;
@@ -53,7 +83,7 @@ export interface PlaylistTrack {
   url?: string;
 }
 
-export interface Playlist {
+export interface Playlist extends SyncMeta {
   id: string;
   name: string;
   tracks: PlaylistTrack[];
@@ -148,7 +178,7 @@ export interface EssayReview {
   rewriteSuggestion?: string;
 }
 
-export interface EssayThemeItem {
+export interface EssayThemeItem extends SyncMeta {
   id: string;
   title: string;
   banca: EssayBanca;
@@ -158,7 +188,7 @@ export interface EssayThemeItem {
   createdAt: number;
 }
 
-export interface Essay {
+export interface Essay extends SyncMeta {
   id: string;
   title: string;
   theme: string;
@@ -196,7 +226,7 @@ export interface QuestionAttempt {
   correct: boolean;
 }
 
-export interface StudyQuestion {
+export interface StudyQuestion extends SyncMeta {
   id: string;
   deckId?: string;
   banca: EssayBanca;
@@ -221,7 +251,7 @@ export interface StudyQuestion {
   createdAt: number;
 }
 
-export interface QuestionPracticeLog {
+export interface QuestionPracticeLog extends SyncMeta {
   id: string;
   at: number;
   subjectId?: string;
@@ -264,7 +294,7 @@ export interface SummaryHighlight {
   createdAt: number;
 }
 
-export interface Summary {
+export interface Summary extends SyncMeta {
   id: string;
   title: string;
   subjectId?: string;
@@ -283,11 +313,11 @@ export interface Summary {
 }
 
 export type TrashItem =
-  | { id: string; kind: 'pdf'; deletedAt: number; doc: PdfDoc }
-  | { id: string; kind: 'summary'; deletedAt: number; summary: Summary }
-  | { id: string; kind: 'essay'; deletedAt: number; essay: Essay }
-  | { id: string; kind: 'flashcard'; deletedAt: number; card: Flashcard }
-  | { id: string; kind: 'question'; deletedAt: number; question: StudyQuestion };
+  | { id: string; kind: 'pdf'; deletedAt: number; updatedAt?: number; doc: PdfDoc }
+  | { id: string; kind: 'summary'; deletedAt: number; updatedAt?: number; summary: Summary }
+  | { id: string; kind: 'essay'; deletedAt: number; updatedAt?: number; essay: Essay }
+  | { id: string; kind: 'flashcard'; deletedAt: number; updatedAt?: number; card: Flashcard }
+  | { id: string; kind: 'question'; deletedAt: number; updatedAt?: number; question: StudyQuestion };
 
 export type FlashcardKind = 'basic' | 'cloze' | 'occlusion';
 export type FlashcardState = 'new' | 'learning' | 'review' | 'relearning';
@@ -320,7 +350,7 @@ export interface FlashcardSource {
   url?: string;
 }
 
-export interface Flashcard {
+export interface Flashcard extends SyncMeta {
   id: string;
   guid?: string; // identificador global de importação (.apkg / Anki)
   noteId?: string; // agrupa cards irmãos de uma mesma nota Cloze ou Oclusão de imagem
@@ -352,7 +382,7 @@ export interface Flashcard {
   updatedAt: number;
 }
 
-export interface FlashcardReviewLog {
+export interface FlashcardReviewLog extends SyncMeta {
   id: string;
   cardId: string;
   subjectId?: string;
@@ -375,6 +405,8 @@ export interface LastStudied {
 
 export interface Data {
   version: 1;
+  syncSchemaVersion?: number;
+  syncTombstones?: SyncTombstone[];
   subjects: Subject[];
   tasks: Task[];
   sessions: Session[];
@@ -400,7 +432,7 @@ export interface Data {
   welcomed?: boolean;
 }
 
-export type View = 'inicio' | 'edital' | 'flashcards' | 'biblioteca' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
+export type View = 'inicio' | 'edital' | 'flashcards' | 'biblioteca' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes' | 'mais';
 
 export interface PdfExcerpt {
   id: string;
@@ -411,7 +443,7 @@ export interface PdfExcerpt {
   label?: string;
 }
 
-export interface PdfDoc {
+export interface PdfDoc extends SyncMeta {
   id: string;
   path: string;
   name: string;

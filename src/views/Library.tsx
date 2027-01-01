@@ -1,6 +1,8 @@
 import { Suspense, lazy, useMemo } from 'react';
 import { FileText, Highlighter, NotebookText, Trash2 } from 'lucide-react';
 import { useStore, type LibraryTab } from '../lib/store';
+import { useIsMobile } from '../lib/useIsMobile';
+import { Empty } from '../components/ui';
 
 const PdfLibrary = lazy(() => import('./Pdfs').then((m) => ({ default: m.PdfLibrary })));
 const TrashView = lazy(() => import('./Pdfs').then((m) => ({ default: m.TrashView })));
@@ -15,11 +17,14 @@ export default function Library() {
   const trash = useStore((s) => s.data.trash) || [];
   const rawLibraryTab = useStore((s) => s.libraryTab);
   const { setLibraryTab } = useStore.getState();
+  const isMobile = useIsMobile();
 
   const activeTab: VisibleLibraryTab =
     rawLibraryTab === 'resumos' || rawLibraryTab === 'marcacoes' || rawLibraryTab === 'lixeira'
       ? rawLibraryTab
-      : 'arquivos';
+      : isMobile
+        ? 'resumos'
+        : 'arquivos';
 
   const highlightCount = useMemo(() => {
     const pdfNotes = pdfs.reduce((a, p) => a + (p.notes || 0), 0);
@@ -28,10 +33,11 @@ export default function Library() {
   }, [pdfs, summaries]);
 
   const tabs: { id: VisibleLibraryTab; label: string; icon: typeof FileText; count?: number }[] = [
-    { id: 'arquivos', label: 'Arquivos PDF', icon: FileText, count: pdfs.length },
+    ...(isMobile ? [] : [{ id: 'arquivos' as const, label: 'Arquivos PDF', icon: FileText, count: pdfs.length }]),
     { id: 'resumos', label: 'Resumos', icon: NotebookText, count: summaries.length },
     { id: 'marcacoes', label: 'Marcações', icon: Highlighter, count: highlightCount },
     { id: 'lixeira', label: 'Lixeira', icon: Trash2, count: trash.length },
+    ...(isMobile ? [{ id: 'arquivos' as const, label: 'PDFs', icon: FileText, count: pdfs.length }] : []),
   ];
 
   const subtitle = [
@@ -71,7 +77,17 @@ export default function Library() {
           })}
         </div>
         <Suspense fallback={null}>
-          {activeTab === 'arquivos' && <PdfLibrary embedded />}
+          {activeTab === 'arquivos' && (
+            isMobile ? (
+              <Empty
+                icon={<FileText size={20} />}
+                title="PDFs ficam no computador"
+                text="Os arquivos PDF originais são mantidos apenas no seu PC para economizar espaço no celular. Suas marcações e resumos continuam disponíveis aqui."
+              />
+            ) : (
+              <PdfLibrary embedded />
+            )
+          )}
           {activeTab === 'resumos' && <Summaries embedded />}
           {activeTab === 'marcacoes' && <Highlights embedded />}
           {activeTab === 'lixeira' && <TrashView embedded />}

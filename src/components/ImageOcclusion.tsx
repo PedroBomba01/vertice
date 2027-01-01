@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -22,6 +23,7 @@ import type { FlashcardOcclusion, OcclusionMask, OcclusionMode } from '../lib/ty
 import { extractOcclusionGroups } from '../lib/fsrs';
 import { compressImageBlobToDataUrl } from '../lib/snip';
 import { uid } from '../lib/util';
+import { getWebFcImageVersion, resolveFlashcardImageSrc, subscribeWebFcImages } from '../lib/fcImageCache';
 
 type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -76,6 +78,11 @@ export function ImageOcclusionView({
   allowToggleOthers = true,
 }: ImageOcclusionViewProps) {
   const [peekAll, setPeekAll] = useState(false);
+  const fcImgVer = useSyncExternalStore(subscribeWebFcImages, getWebFcImageVersion, getWebFcImageVersion);
+  const resolvedSrc = useMemo(() => {
+    void fcImgVer;
+    return resolveFlashcardImageSrc(occlusion.image);
+  }, [occlusion.image, fcImgVer]);
 
   // Reseta o botão "Mostrar outras" quando muda de card ou volta a ocultar
   useEffect(() => {
@@ -99,7 +106,7 @@ export function ImageOcclusionView({
     <div className={`fc-occ-view ${variant}`}>
       <div className="fc-occ-frame">
         <img
-          src={occlusion.image}
+          src={resolvedSrc}
           alt="Imagem do flashcard"
           className="fc-occ-img"
           data-no-resize="1"
@@ -229,6 +236,11 @@ export function ImageOcclusionEditor({
   onRequestSnip,
   onNotify,
 }: ImageOcclusionEditorProps) {
+  const fcImgVer = useSyncExternalStore(subscribeWebFcImages, getWebFcImageVersion, getWebFcImageVersion);
+  const resolvedEditorImage = useMemo(() => {
+    void fcImgVer;
+    return value ? resolveFlashcardImageSrc(value.image) : '';
+  }, [value?.image, fcImgVer]);
   const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const valueRef = useRef<FlashcardOcclusion | null>(value);
@@ -760,7 +772,7 @@ export function ImageOcclusionEditor({
               onPointerCancel={finishInteraction}
             >
               <img
-                src={value.image}
+                src={resolvedEditorImage}
                 alt="Base de oclusão"
                 className="fc-occ-img"
                 data-no-resize="1"

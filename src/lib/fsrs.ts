@@ -15,6 +15,7 @@ import type {
 } from './types';
 import { addDays, dayKey, diffDays, todayKey } from './util';
 import { unwrapInlineWrappersAroundLists } from './richList';
+import { resolveFlashcardImagesInHtml } from './fcImageCache';
 
 export const FC_FONT_SCALE_MIN = 0.6;
 export const FC_FONT_SCALE_MAX = 2.2;
@@ -2184,12 +2185,12 @@ export function sanitizeFlashcardHtml(raw: string): string {
 export function renderFlashcardHtml(raw: string): string {
   if (!raw) return '';
   const hit = renderCache.get(raw);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) return resolveFlashcardImagesInHtml(hit);
 
   const safe = sanitizeFlashcardHtml(raw);
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(renderCache, raw, out);
-  return out;
+  return resolveFlashcardImagesInHtml(out);
 }
 
 /**
@@ -2203,7 +2204,7 @@ export function renderInteractiveFlashcardHtml(
   if (!raw) return '';
   const key = cloze ? `c|${cloze.activeIndex}|${cloze.reveal ? 1 : 0}|${raw}` : `b|${raw}`;
   const hit = interactiveCache.get(key);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) return resolveFlashcardImagesInHtml(hit);
 
   const cleanedRaw = stripClozeHighlightFromHtml(raw);
   const tagged = tagRawFlashcardImageIndices(cleanedRaw);
@@ -2213,7 +2214,7 @@ export function renderInteractiveFlashcardHtml(
   const safe = sanitizeFlashcardHtmlInternal(expanded, true, Boolean(cloze));
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(interactiveCache, key, out);
-  return out;
+  return resolveFlashcardImagesInHtml(out);
 }
 
 export function stripHtmlToText(html: string): string {
@@ -2234,35 +2235,35 @@ export function stripHtmlToText(html: string): string {
 export function hasFlashcardContent(html: string): boolean {
   if (!html) return false;
   if (stripHtmlToText(html).length > 0) return true;
-  return /<img\b[^>]*\bsrc\s*=\s*(?:"data:image\/|'data:image\/)/i.test(html);
+  return /<img\b[^>]*\bsrc\s*=\s*(?:"(?:data:image\/|vertice-fc-img:\/\/img\/)|'(?:data:image\/|vertice-fc-img:\/\/img\/))/i.test(html);
 }
 
 export function renderClozeHtml(html: string, activeIndex: number, reveal: boolean): string {
   if (!html) return '';
   const key = `${activeIndex}|${reveal ? 1 : 0}|${html}`;
   const hit = clozeCache.get(key);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) return resolveFlashcardImagesInHtml(hit);
 
   const cleanedRaw = stripClozeHighlightFromHtml(html);
   const expanded = expandClozesWithMathAwareness(cleanedRaw, 'single', activeIndex, reveal);
   const safe = sanitizeFlashcardHtmlInternal(expanded, false, true);
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(clozeCache, key, out);
-  return out;
+  return resolveFlashcardImagesInHtml(out);
 }
 
 export function renderAllClozesHtml(html: string): string {
   if (!html) return '';
   const key = `all|${html}`;
   const hit = clozeCache.get(key);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) return resolveFlashcardImagesInHtml(hit);
 
   const cleanedRaw = stripClozeHighlightFromHtml(html);
   const expanded = expandClozesWithMathAwareness(cleanedRaw, 'all', 0, true);
   const safe = sanitizeFlashcardHtmlInternal(expanded, false, true);
   const out = renderMathInSanitizedHtml(safe);
   cacheSet(clozeCache, key, out);
-  return out;
+  return resolveFlashcardImagesInHtml(out);
 }
 
 export interface BrowseCardGroup {

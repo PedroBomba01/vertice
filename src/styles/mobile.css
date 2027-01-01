@@ -1,0 +1,1211 @@
+/* ==========================================================================
+   Vértice — Versão celular do modo web (< 760 px) e avisos PWA
+   Escopado estritamente sob html.mobile-web (nunca afeta o Electron no Windows)
+   ========================================================================== */
+
+/* ---------- Avisos PWA (apenas modo web; componentes não montam no Electron) ---------- */
+
+.pwa-offline-bar {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line-2));
+  color: var(--amber);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  max-width: calc(100vw - 24px);
+}
+
+.pwa-update-banner {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 88;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 14px;
+  background: #101012;
+  border: 1px solid var(--line-2);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  max-width: min(380px, calc(100vw - 24px));
+}
+:root[data-theme='light'] .pwa-update-banner {
+  background: #ffffff;
+  box-shadow: 0 12px 30px rgba(28, 25, 23, 0.14);
+}
+.pwa-update-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.pwa-update-text b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--white);
+}
+.pwa-update-text span {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.pwa-install-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  margin-top: 12px;
+}
+.pwa-install-card.ios {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.pwa-install-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pwa-install-copy b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--white);
+}
+.pwa-install-copy span {
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+/* ---------- Shell mobile (< 760 px no modo web) ---------- */
+
+html.mobile-web {
+  --titlebar: 0px;
+  --m-nav-h: 62px;
+  --m-timer-h: 52px;
+  overflow-x: hidden;
+  max-width: 100vw;
+  -webkit-text-size-adjust: 100%;
+}
+
+html.mobile-web body {
+  overflow-x: hidden;
+  max-width: 100vw;
+  height: 100dvh;
+  touch-action: manipulation;
+}
+
+html.mobile-web #root,
+html.mobile-web .app.mobile-web {
+  height: 100dvh;
+  width: 100%;
+  max-width: 100vw;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+html.mobile-web .app.mobile-web .main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 100vw;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  padding-bottom: calc(var(--m-nav-h) + env(safe-area-inset-bottom) + 18px);
+}
+
+html.mobile-web .app.mobile-web.has-m-timer .main {
+  padding-bottom: calc(var(--m-nav-h) + var(--m-timer-h) + env(safe-area-inset-bottom) + 26px);
+}
+
+html.mobile-web .app.mobile-web.m-hide-nav .main {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+html.mobile-web .page {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 16px 16px 24px;
+}
+
+html.mobile-web .page.wide,
+html.mobile-web .page.fc-page-wrap {
+  max-width: 100%;
+  padding: 14px 16px 24px;
+}
+
+html.mobile-web .pwa-update-banner {
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--m-nav-h) + env(safe-area-inset-bottom) + 12px);
+  max-width: none;
+}
+html.mobile-web .app.mobile-web.has-m-timer ~ .pwa-update-banner,
+html.mobile-web .app.mobile-web.has-m-timer .pwa-update-banner {
+  bottom: calc(var(--m-nav-h) + var(--m-timer-h) + env(safe-area-inset-bottom) + 20px);
+}
+
+/* Evita zoom automático no iOS Safari ao focar campos */
+html.mobile-web input:not([type='checkbox']):not([type='radio']):not([type='range']),
+html.mobile-web textarea,
+html.mobile-web select,
+html.mobile-web [contenteditable='true'],
+html.mobile-web .field,
+html.mobile-web .fc-rich-input,
+html.mobile-web .cmd-input {
+  font-size: max(16px, 1rem) !important;
+}
+
+/* Alvos de toque mínimos de 44 px */
+html.mobile-web .btn,
+html.mobile-web .icon-btn,
+html.mobile-web .m-icon-box,
+html.mobile-web .seg button,
+html.mobile-web .underline-tabs button,
+html.mobile-web .ui-select-trigger {
+  min-height: 44px;
+}
+html.mobile-web .icon-btn,
+html.mobile-web .m-icon-box {
+  min-width: 44px;
+}
+html.mobile-web .btn.sm {
+  min-height: 40px;
+  padding: 0 12px;
+}
+
+/* ---------- Botão quadrado padrão dos cabeçalhos mobile (44x44) ---------- */
+
+html.mobile-web .m-icon-box {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: var(--raise);
+  color: var(--text);
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+html.mobile-web .m-icon-box:active {
+  background: var(--raise-2);
+}
+html.mobile-web .m-icon-box.active {
+  border-color: var(--fire);
+  background: var(--fire-soft);
+  color: var(--fire);
+}
+
+/* ---------- Cabeçalhos mobile ---------- */
+
+html.mobile-web .m-top-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+html.mobile-web .m-top-head > div:first-child {
+  min-width: 0;
+  flex: 1;
+}
+html.mobile-web .m-top-head h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--white);
+}
+html.mobile-web .m-head-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+html.mobile-web .m-head-date {
+  font-size: 13px;
+  color: var(--text-3);
+  margin-bottom: 2px;
+}
+
+/* ---------- Barra de navegação inferior fixa ---------- */
+
+html.mobile-web .m-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 42;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  align-items: stretch;
+  min-height: calc(var(--m-nav-h) + env(safe-area-inset-bottom));
+  padding: 6px max(4px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+html.mobile-web .m-bnav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 48px;
+  min-width: 0;
+  padding: 4px 2px;
+  color: var(--text-3);
+  transition: color 0.14s var(--ease);
+}
+html.mobile-web .m-bnav-btn.on {
+  color: var(--white);
+}
+html.mobile-web .m-bnav-btn.on .m-bnav-ic {
+  color: var(--fire);
+}
+html.mobile-web .m-bnav-ic {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+}
+html.mobile-web .m-bnav-lbl {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+html.mobile-web .m-bnav-btn.on .m-bnav-lbl {
+  font-weight: 600;
+}
+html.mobile-web .m-bnav-badge {
+  position: absolute;
+  top: -5px;
+  right: -12px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--fire);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+/* ---------- Faixa do cronômetro ligado acima do menu inferior ---------- */
+
+html.mobile-web .m-timer-strip {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: calc(var(--m-nav-h) + env(safe-area-inset-bottom) + 8px);
+  z-index: 41;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--m-timer-h);
+  padding: 4px 6px 4px 14px;
+  border-radius: 14px;
+  background: #101012;
+  border: 1px solid var(--line-2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+:root[data-theme='light'].mobile-web .m-timer-strip {
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(28, 25, 23, 0.14);
+}
+html.mobile-web .m-timer-strip-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+html.mobile-web .m-timer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--fire);
+  flex: none;
+}
+html.mobile-web .m-timer-clock {
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--white);
+  flex: none;
+}
+html.mobile-web .m-timer-subj {
+  font-size: 13px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+html.mobile-web .m-timer-pause {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: var(--raise);
+  color: var(--white);
+}
+
+/* ---------- C1: Início ---------- */
+
+html.mobile-web .dash-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+html.mobile-web .dash-grid > * {
+  grid-column: auto !important;
+  grid-row: auto !important;
+  min-width: 0;
+}
+html.mobile-web .dash-goal-card,
+html.mobile-web .dash-card {
+  padding: 16px;
+  border-radius: 14px;
+}
+html.mobile-web .dash-today-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 0;
+}
+html.mobile-web .dash-today-row .btn {
+  flex: none;
+  white-space: nowrap;
+}
+html.mobile-web .dash-chart-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html.mobile-web .dash-bars {
+  gap: 8px;
+}
+html.mobile-web .dash-edital-row {
+  grid-template-columns: 8px minmax(0, 1fr) auto !important;
+  gap: 8px;
+}
+html.mobile-web .dash-edital-row .dash-edital-bar,
+html.mobile-web .dash-edital-row .dash-edital-count {
+  display: none;
+}
+
+/* ---------- C2 & C3: Matérias e Assuntos ---------- */
+
+html.mobile-web .m-subj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+html.mobile-web .m-subj-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  text-align: left;
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+html.mobile-web .m-subj-card:active {
+  background: var(--raise-2);
+  border-color: var(--line-2);
+}
+html.mobile-web .m-subj-card .subj-item-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+html.mobile-web .m-subj-card .subj-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--white);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.mobile-web .m-subj-card .subj-item-pct {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-2);
+  flex: none;
+}
+html.mobile-web .m-subj-chev {
+  color: var(--text-3);
+  flex: none;
+}
+html.mobile-web .m-subj-sub {
+  font-size: 13px;
+  color: var(--text-3);
+}
+html.mobile-web .m-edital-weighted {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 4px 4px;
+  margin-top: 4px;
+  font-size: 14px;
+  color: var(--text-3);
+}
+html.mobile-web .m-edital-weighted b {
+  font-weight: 500;
+  color: var(--white);
+}
+
+html.mobile-web .m-subj-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+html.mobile-web .m-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+html.mobile-web .m-nav-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--white);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.mobile-web .m-subj-prog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+html.mobile-web .m-subj-prog-row b {
+  color: var(--white);
+  font-weight: 500;
+}
+
+html.mobile-web .seg.m-full-seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 100%;
+}
+html.mobile-web .seg.m-full-seg button {
+  justify-content: center;
+  padding: 0 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.mobile-web .edital-grid {
+  display: block;
+}
+html.mobile-web .topics-head {
+  display: none;
+}
+html.mobile-web .topic-row,
+html.mobile-web .topic-row.edital-a2-row {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  min-height: 54px;
+  padding: 10px 4px;
+}
+html.mobile-web .topic-row .topic-drag,
+html.mobile-web .topic-row .topic-col-q,
+html.mobile-web .topic-row .topic-col-mat {
+  display: none !important;
+}
+html.mobile-web .topic-row .topic-check {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  flex: none;
+}
+html.mobile-web .topic-row .topic-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html.mobile-web .topic-row .topic-name {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 1.35;
+}
+html.mobile-web .m-topic-sub {
+  font-size: 12px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.mobile-web .topic-row .topic-more-btn,
+html.mobile-web .topic-row .topic-actions {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  flex: none;
+}
+
+/* ---------- Sala do assunto (TopicClassroom) ---------- */
+
+html.mobile-web .topic-room-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+html.mobile-web .underline-tabs {
+  overflow-x: auto;
+  max-width: 100%;
+  scrollbar-width: none;
+}
+html.mobile-web .underline-tabs::-webkit-scrollbar {
+  display: none;
+}
+html.mobile-web .underline-tabs button {
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ---------- C4 & C5: Flashcards (mesmas cores, marca-texto, cartão e botões) ---------- */
+
+html.mobile-web .fc-m-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+html.mobile-web .fc-m-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+html.mobile-web .fc-m-rev-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+html.mobile-web .fc-kpi-strip {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 10px;
+  border-radius: 14px;
+}
+html.mobile-web .fc-kpi {
+  align-items: center;
+  text-align: center;
+}
+html.mobile-web .fc-kpi strong {
+  font-size: 20px;
+}
+html.mobile-web .fc-kpi span {
+  font-size: 11px;
+}
+
+html.mobile-web .fc-deck-row {
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 12px;
+}
+html.mobile-web .fc-deck-grip {
+  display: none;
+}
+html.mobile-web .fc-deck-main {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+html.mobile-web .fc-deck-counts {
+  order: 2;
+  margin-left: 0;
+}
+html.mobile-web .fc-deck-actions {
+  order: 3;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+html.mobile-web .fc-deck-actions .btn {
+  flex: 1;
+  justify-content: center;
+}
+html.mobile-web .fc-deck-menu-wrap .icon-btn,
+html.mobile-web .fc-deck-actions .icon-btn {
+  opacity: 1 !important;
+  visibility: visible !important;
+}
+
+/* C5: Revisão de flashcards em tela cheia com 4 botões fixos embaixo */
+html.mobile-web .page.fc-review-page {
+  padding: 10px 14px 0;
+  height: calc(100dvh - env(safe-area-inset-top));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+html.mobile-web .fc-review-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  overflow: hidden;
+}
+html.mobile-web .fc-review-top.fc-m-review-top {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 8px;
+  width: 100%;
+  max-width: none;
+}
+html.mobile-web .fc-m-review-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html.mobile-web .fc-m-review-title strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--white);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.mobile-web .fc-m-review-title .fc-review-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+html.mobile-web .fc-progress-track {
+  flex: none;
+  max-width: none;
+}
+html.mobile-web .fc-card-stage {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+html.mobile-web .fc-answer-collapse {
+  flex: none;
+  width: 100%;
+  max-width: none;
+  transform: none;
+  padding: 8px 0 calc(12px + env(safe-area-inset-bottom));
+  background: var(--bg);
+}
+html.mobile-web .fc-rate-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 6px;
+}
+html.mobile-web .fc-rate-btn {
+  min-height: 56px;
+  padding: 8px 4px;
+  border-radius: 10px;
+}
+html.mobile-web .fc-rate-btn .fc-rate-lbl {
+  font-size: 13px;
+  gap: 2px;
+}
+html.mobile-web .fc-rate-btn .fc-rate-int {
+  font-size: 11px;
+}
+html.mobile-web .fc-rate-btn kbd,
+html.mobile-web .fc-shortcuts-hint {
+  display: none;
+}
+html.mobile-web .fc-reveal-btn,
+html.mobile-web .fc-reveal-flap {
+  min-height: 48px;
+}
+
+/* Editor e Explorar flashcards em tela cheia no celular */
+html.mobile-web .fc-drawer,
+html.mobile-web .fc-search-drawer {
+  position: fixed !important;
+  inset: 0 !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: 100vw !important;
+  min-width: 0 !important;
+  max-width: 100vw !important;
+  height: 100dvh !important;
+  border-radius: 0 !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  z-index: 65;
+}
+html.mobile-web .fc-drawer-resizer {
+  display: none !important;
+}
+html.mobile-web .fc-drawer-body {
+  padding: 12px 14px;
+  overflow-x: hidden;
+}
+html.mobile-web .fc-drawer-head,
+html.mobile-web .fc-drawer-foot {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+html.mobile-web .fc-drawer .fc-editor-toprow,
+html.mobile-web .fc-drawer .fc-editor-subrow {
+  flex-wrap: wrap;
+}
+html.mobile-web .fc-drawer-foot {
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+}
+
+/* ---------- C6: Questões ---------- */
+
+html.mobile-web .q-m-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+html.mobile-web .q-m-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+html.mobile-web .q-m-progress-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--raise-2);
+  overflow: hidden;
+}
+html.mobile-web .q-m-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--fire);
+  transition: width 0.2s var(--ease);
+}
+html.mobile-web .q-m-caderno-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fire);
+  min-height: 36px;
+  padding: 0 4px;
+  flex: none;
+}
+
+html.mobile-web .q-b1-layout {
+  display: flex !important;
+  flex-direction: column;
+  gap: 14px;
+}
+html.mobile-web .q-b1-side {
+  display: none;
+}
+html.mobile-web .q-b1-main {
+  padding-bottom: 72px;
+}
+html.mobile-web .q-alt {
+  min-height: 48px;
+  padding: 12px;
+}
+html.mobile-web .q-m-bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--m-nav-h) + env(safe-area-inset-bottom));
+  z-index: 38;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+html.mobile-web .app.mobile-web.has-m-timer .q-m-bottom-bar {
+  bottom: calc(var(--m-nav-h) + var(--m-timer-h) + env(safe-area-inset-bottom) + 12px);
+}
+html.mobile-web .q-m-next-btn {
+  flex: 1;
+  min-height: 46px;
+  justify-content: center;
+}
+
+/* ---------- C7: Leitor de Resumo ---------- */
+
+html.mobile-web .page.sum-page-reader {
+  padding: 0;
+  max-width: 100%;
+}
+html.mobile-web .sum-reader-shell.m-sum-reader {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - env(safe-area-inset-top));
+  padding-bottom: calc(76px + env(safe-area-inset-bottom));
+}
+html.mobile-web .m-sum-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+html.mobile-web .m-sum-top-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--white);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html.mobile-web .m-sum-hl-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--raise);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+html.mobile-web .m-sum-reader .sum-reader-grid {
+  display: block;
+  padding: 14px 16px 24px;
+}
+html.mobile-web .m-sum-reader .sum-toc {
+  display: none !important;
+}
+html.mobile-web .m-sum-reader .sum-reader-col {
+  max-width: 100%;
+  padding: 0;
+}
+html.mobile-web .m-sum-bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 44;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 10px;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+html.mobile-web .m-sum-check-btn,
+html.mobile-web .m-sum-q-btn {
+  min-height: 46px;
+  justify-content: center;
+  width: 100%;
+}
+
+/* ---------- C8: Tela Mais ---------- */
+
+html.mobile-web .m-more-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+html.mobile-web .m-more-group-head {
+  padding: 12px 16px 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-3);
+  border-bottom: 1px solid var(--line);
+}
+html.mobile-web .m-more-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 62px;
+  padding: 12px 16px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  color: var(--white);
+  transition: background-color 0.14s var(--ease);
+}
+html.mobile-web .m-more-row:last-child {
+  border-bottom: 0;
+}
+html.mobile-web .m-more-row:active {
+  background: var(--raise-2);
+}
+html.mobile-web .m-more-ic {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+}
+html.mobile-web .m-more-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html.mobile-web .m-more-body strong {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--white);
+}
+html.mobile-web .m-more-body span {
+  font-size: 13px;
+  color: var(--text-3);
+}
+html.mobile-web .m-more-chev {
+  flex: none;
+  color: var(--text-3);
+}
+html.mobile-web .m-more-row.m-more-muted .m-more-ic,
+html.mobile-web .m-more-row.m-more-muted .m-more-body strong {
+  color: var(--text-2);
+}
+
+/* ---------- Outras telas no celular: Biblioteca, Foco, Redações, Ajustes, Tarefas ---------- */
+
+html.mobile-web .page-head {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+html.mobile-web .page-head h1 {
+  font-size: 24px;
+}
+
+/* Foco */
+html.mobile-web .focus-b6 {
+  display: flex !important;
+  flex-direction: column;
+  gap: 14px;
+}
+html.mobile-web .focus-clock-b6 {
+  font-size: clamp(52px, 16vw, 76px) !important;
+}
+html.mobile-web .focus-ctrls-b6 {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* Ajustes */
+html.mobile-web .settings-b7 {
+  display: flex !important;
+  flex-direction: column;
+  gap: 16px;
+}
+html.mobile-web .settings-nav-b7 {
+  display: flex;
+  flex-direction: row;
+  overflow-x: auto;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+html.mobile-web .settings-nav-b7::-webkit-scrollbar {
+  display: none;
+}
+html.mobile-web .settings-nav-b7 button {
+  flex: none;
+  white-space: nowrap;
+  min-height: 40px;
+  padding: 0 12px;
+}
+html.mobile-web .settings-content-b7,
+html.mobile-web .settings-content-b7 .settings,
+html.mobile-web .settings-content-b7 .kb-settings {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+html.mobile-web .set-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* Redações */
+html.mobile-web .essay-detail,
+html.mobile-web .essay-split,
+html.mobile-web .sum-split,
+html.mobile-web .sum-form-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: 1fr !important;
+}
+html.mobile-web .essay-meta-strip {
+  flex-wrap: wrap;
+}
+
+/* Painel de Tarefas em largura total no celular */
+html.mobile-web .tasks-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 54;
+  background: rgba(0, 0, 0, 0.56);
+}
+html.mobile-web .tasks-dock-shell {
+  position: fixed;
+  inset: 0;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  z-index: 55;
+  pointer-events: none;
+}
+html.mobile-web .tasks-dock-shell.open {
+  pointer-events: auto;
+}
+html.mobile-web .tasks-dock {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top) !important;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-left: 0;
+}
+
+/* Modais, Paleta de busca e Menus no celular */
+html.mobile-web .modal,
+html.mobile-web .modal.wide,
+html.mobile-web .modal.xl {
+  width: calc(100vw - 24px) !important;
+  max-width: calc(100vw - 24px) !important;
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+}
+html.mobile-web .modal .body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 16px 8px;
+}
+html.mobile-web .modal header {
+  padding: 16px 16px 6px;
+}
+html.mobile-web .modal footer {
+  padding: 12px 16px 16px;
+  flex-wrap: wrap;
+}
+html.mobile-web .cmd-box {
+  width: calc(100vw - 20px) !important;
+  max-width: calc(100vw - 20px) !important;
+  margin-top: max(14px, env(safe-area-inset-top));
+}
+html.mobile-web .menu {
+  max-width: calc(100vw - 16px);
+}
+html.mobile-web .menu button {
+  min-height: 46px;
+  font-size: 14px;
+}
+
+/* Resumos lista e filtros */
+html.mobile-web .sum-filters {
+  flex-direction: column;
+  align-items: stretch;
+}
+html.mobile-web .sum-search,
+html.mobile-web .sum-filter-select {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+}
+html.mobile-web .sum-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html.mobile-web .sum-row-grip {
+  display: none;
+}
+
+/* Ações visíveis sem depender de hover */
+html.mobile-web .hover-only,
+html.mobile-web .row-acts {
+  opacity: 1 !important;
+  visibility: visible !important;
+}

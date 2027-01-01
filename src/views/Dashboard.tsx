@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { ArrowRight, BookOpenCheck, FileText, NotebookText, Pencil, Play, RotateCcw } from 'lucide-react';
+import { ArrowRight, BookOpenCheck, FileText, NotebookText, Pencil, Play, RotateCcw, Search } from 'lucide-react';
 import { ANKI_SUBJECT_ID, useStore } from '../lib/store';
 import type { Session } from '../lib/types';
 import { addDays, dayKey, diffDays, fmtMinutes, greeting, inkHex, longDate, pct, relDay, shortDate, subjectStats, todayKey, weekdayShort } from '../lib/util';
@@ -8,6 +8,7 @@ import { countDueQuestions, findNextStudyTopic, isQuestionDueToday } from '../li
 import { Check, Collapse, inkVar } from '../components/ui';
 import { SessionModal } from '../components/SessionModal';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
+import { useIsMobile } from '../lib/useIsMobile';
 
 const NO_SUBJECT_ID = '_';
 const RANGE_STORAGE_KEY = 'vertice-dash-range-v1';
@@ -33,7 +34,8 @@ export default function Dashboard() {
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const lastStudied = useStore((s) => s.data.lastStudied);
-  const { go, selectSubject, openTopic, openPdf, openSummary, openDueQuestions, updateTask, toggleTasks } = useStore.getState();
+  const { go, selectSubject, openTopic, openPdf, openSummary, openDueQuestions, updateTask, toggleTasks, toggleCommand } = useStore.getState();
+  const isMobile = useIsMobile();
   const minuteTick = useStore((s) => Math.floor(s.now / 60000));
   const nowMs = minuteTick * 60000 + 59999;
   const today = useMemo(() => todayKey(nowMs), [nowMs]);
@@ -327,20 +329,44 @@ export default function Dashboard() {
 
   const primaryActionOn = dueFlashcards.totalDue > 0 ? 'flashcards' : dueQuestionsCount > 0 ? 'questions' : 'topic';
 
+  const mobileChartDays = useMemo(() => days.slice(-7), [days]);
+
   return (
     <div className="page dash-page">
-      <header className="dash-hello">
-        <div className="dash-hello-left">
-          <div className="dash-date">{longDate()}</div>
-          <h1>{greeting()}{settings.name ? `, ${settings.name}` : ''}.</h1>
-        </div>
-        {examIn !== null && examIn >= 0 && (
-          <div className="dash-exam-box">
-            <b className="num">{examIn === 0 ? 'Hoje' : `${examIn} ${examIn === 1 ? 'dia' : 'dias'}`}</b>
-            <span>{examIn === 0 ? (settings.exam || 'é a prova') : `para ${settings.exam || 'a prova'}`}</span>
+      {isMobile ? (
+        <header className="m-top-head dash-m-head">
+          <div className="dash-hello-left">
+            <h1>{greeting()}{settings.name ? `, ${settings.name}` : ''}.</h1>
+            <div className="dash-date">
+              {examIn !== null && examIn >= 0
+                ? (examIn === 0 ? `Hoje · ${settings.exam || 'prova'}` : `${examIn} ${examIn === 1 ? 'dia' : 'dias'} para ${settings.exam || 'a prova'}`)
+                : longDate()}
+            </div>
           </div>
-        )}
-      </header>
+          <button
+            type="button"
+            className="m-icon-box"
+            onClick={() => toggleCommand(true)}
+            aria-label="Buscar"
+            title="Buscar"
+          >
+            <Search size={18} />
+          </button>
+        </header>
+      ) : (
+        <header className="dash-hello">
+          <div className="dash-hello-left">
+            <div className="dash-date">{longDate()}</div>
+            <h1>{greeting()}{settings.name ? `, ${settings.name}` : ''}.</h1>
+          </div>
+          {examIn !== null && examIn >= 0 && (
+            <div className="dash-exam-box">
+              <b className="num">{examIn === 0 ? 'Hoje' : `${examIn} ${examIn === 1 ? 'dia' : 'dias'}`}</b>
+              <span>{examIn === 0 ? (settings.exam || 'é a prova') : `para ${settings.exam || 'a prova'}`}</span>
+            </div>
+          )}
+        </header>
+      )}
 
       {continueCard && (
         <div
@@ -436,56 +462,81 @@ export default function Dashboard() {
         </section>
 
         <section className="dash-card dash-goal-card" aria-label="Meta de hoje">
-          <div className="dash-card-head">
-            <h2 className="dash-card-title">{goalHeading}</h2>
-            {filterSubjectMeta && <span className="dash-card-aside">{filterSubjectMeta.name}</span>}
-          </div>
-          <div className="dash-goal-main">
-            <span className="dash-goal-val num">{fmtMinutes(activeMin)}</span>
-            {!filterSubjectMeta && <span className="dash-goal-of num">de {fmtMinutes(settings.goalMinutes)}</span>}
-          </div>
-          {!filterSubjectMeta && (
-            <div className="dash-bar-track dash-goal-track">
-              <i style={{ width: `${goalProgressPct}%` }} />
-            </div>
-          )}
-          <div className="dash-goal-sub">{goalSubText}</div>
-          <div className="dash-goal-split">
-            <div className="dash-goal-mini">
-              <b className="num">{fmtMinutes(week)}</b>
-              <span className="num">
-                {isInspectingDay && activeDay !== today ? `7 dias até ${shortDate(activeDay)}` : 'em 7 dias'}
-                {weekDeltaText ? ` · ${weekDeltaText}` : ''}
-              </span>
-            </div>
-            <div className="dash-goal-mini">
-              {isInspectingDay && activeDay !== today ? (
-                <>
-                  <b className="num">{dayActivity.topicsDone}</b>
-                  <span>{dayActivity.topicsDone === 1 ? 'assunto no dia' : 'assuntos no dia'}</span>
-                </>
-              ) : (
-                <>
-                  <b className="num">{subjectsPct}%</b>
-                  <span className="num">do edital · {doneTopics} de {allTopics.length}</span>
-                </>
+          {isMobile ? (
+            <>
+              <div className="dash-card-head">
+                <h2 className="dash-card-title">{goalHeading}</h2>
+                <span className="dash-m-goal-val num">
+                  <b>{fmtMinutes(activeMin)}</b>
+                  {!filterSubjectMeta && <span className="muted"> de {fmtMinutes(settings.goalMinutes)}</span>}
+                </span>
+              </div>
+              {!filterSubjectMeta && (
+                <div className="dash-bar-track dash-goal-track">
+                  <i style={{ width: `${goalProgressPct}%` }} />
+                </div>
               )}
-            </div>
-          </div>
+              <div className="dash-goal-sub num">
+                {fmtMinutes(week)} em 7 dias{streak > 1 ? ` · ${streak} dias seguidos` : ''}
+                {!filterSubjectMeta && allTopics.length > 0 ? ` · ${subjectsPct}% do edital` : ''}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="dash-card-head">
+                <h2 className="dash-card-title">{goalHeading}</h2>
+                {filterSubjectMeta && <span className="dash-card-aside">{filterSubjectMeta.name}</span>}
+              </div>
+              <div className="dash-goal-main">
+                <span className="dash-goal-val num">{fmtMinutes(activeMin)}</span>
+                {!filterSubjectMeta && <span className="dash-goal-of num">de {fmtMinutes(settings.goalMinutes)}</span>}
+              </div>
+              {!filterSubjectMeta && (
+                <div className="dash-bar-track dash-goal-track">
+                  <i style={{ width: `${goalProgressPct}%` }} />
+                </div>
+              )}
+              <div className="dash-goal-sub">{goalSubText}</div>
+              <div className="dash-goal-split">
+                <div className="dash-goal-mini">
+                  <b className="num">{fmtMinutes(week)}</b>
+                  <span className="num">
+                    {isInspectingDay && activeDay !== today ? `7 dias até ${shortDate(activeDay)}` : 'em 7 dias'}
+                    {weekDeltaText ? ` · ${weekDeltaText}` : ''}
+                  </span>
+                </div>
+                <div className="dash-goal-mini">
+                  {isInspectingDay && activeDay !== today ? (
+                    <>
+                      <b className="num">{dayActivity.topicsDone}</b>
+                      <span>{dayActivity.topicsDone === 1 ? 'assunto no dia' : 'assuntos no dia'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <b className="num">{subjectsPct}%</b>
+                      <span className="num">do edital · {doneTopics} de {allTopics.length}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
         </section>
 
         {/* Linha 2: Tempo de estudo + Por matéria */}
         <section className="dash-card dash-chart-card" aria-label="Tempo de estudo">
           <div className="dash-card-head">
-            <h2 className="dash-card-title">Tempo de estudo</h2>
+            <h2 className="dash-card-title">{isMobile ? 'Últimos 7 dias' : 'Tempo de estudo'}</h2>
             <div className="dash-chart-tools">
-              <div className="seg sm" role="group" aria-label="Período do gráfico">
-                {([14, 30, 90] as const).map((r) => (
-                  <button key={r} aria-pressed={rangeDays === r} onClick={() => changeRange(r)}>
-                    {r === 14 ? '14 dias' : r}
-                  </button>
-                ))}
-              </div>
+              {!isMobile && (
+                <div className="seg sm" role="group" aria-label="Período do gráfico">
+                  {([14, 30, 90] as const).map((r) => (
+                    <button key={r} aria-pressed={rangeDays === r} onClick={() => changeRange(r)}>
+                      {r === 14 ? '14 dias' : r}
+                    </button>
+                  ))}
+                </div>
+              )}
               <button
                 type="button"
                 className="btn sm"
@@ -514,22 +565,24 @@ export default function Dashboard() {
             </div>
           </Collapse>
           <BarChart
-            days={days}
+            days={isMobile ? mobileChartDays : days}
             byDay={byDay}
             goal={filterSubjectMeta ? undefined : settings.goalMinutes}
             selectedDay={isInspectingDay ? activeDay : null}
             onSelectDay={toggleDay}
             accentColor={filterSubjectMeta?.color}
           />
-          <div className="dash-chart-foot">
-            <span className="num">{shortDate(days[0])}</span>
-            <span className="dash-chart-legend">
-              {filterSubjectMeta
-                ? `Filtrado por ${filterSubjectMeta.name}`
-                : `Cheia: bateu a meta de ${fmtMinutes(settings.goalMinutes)} · Clara: ficou abaixo`}
-            </span>
-            <span className="dash-chart-today">hoje</span>
-          </div>
+          {!isMobile && (
+            <div className="dash-chart-foot">
+              <span className="num">{shortDate(days[0])}</span>
+              <span className="dash-chart-legend">
+                {filterSubjectMeta
+                  ? `Filtrado por ${filterSubjectMeta.name}`
+                  : `Cheia: bateu a meta de ${fmtMinutes(settings.goalMinutes)} · Clara: ficou abaixo`}
+              </span>
+              <span className="dash-chart-today">hoje</span>
+            </div>
+          )}
         </section>
 
         <section className="dash-card dash-bysubj-card" aria-label="Por matéria">

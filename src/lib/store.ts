@@ -48,6 +48,8 @@ import {
   type DeckDropPosition,
 } from './fsrs';
 import { resolveEffectiveSidebarCollapsed, type SidebarAutoMode, type SidebarAutoOverride } from './sidebarAuto';
+import { migrateDataForSync, needsSyncMigration, stampSyncChanges } from './syncMeta';
+import { onWebStorageQuotaError } from './webDb';
 
 export { ANKI_SUBJECT_ID, timerSegmentElapsed, timerTotalElapsed, resolveEffectiveSidebarCollapsed };
 export type { SidebarAutoMode, SidebarAutoOverride };
@@ -155,6 +157,8 @@ interface State {
   setSidebarAutoMode(mode: SidebarAutoMode | null): void;
   flashcardReviewActive: boolean;
   setFlashcardReviewActive(active: boolean): void;
+  mobileSubjectOpen: boolean;
+  setMobileSubjectOpen(open: boolean): void;
   settingsTab: 'geral' | 'flashcards' | 'atalhos' | 'dados' | 'atualizacoes';
   setSettingsTab(t: 'geral' | 'flashcards' | 'atalhos' | 'dados' | 'atualizacoes'): void;
   materialsTab: 'arquivos' | 'resumos' | 'lixeira';
@@ -299,6 +303,7 @@ interface State {
   pause(): void;
   pauseAt(at: number, reason?: 'suspend' | 'lock-screen'): void;
   deductIdleTime(deductMs: number): void;
+  addBackgroundTime(ms: number, resume?: boolean): void;
   reset(): void;
   commitAndReset(): void;
   setTimerSubject(id?: string): void;
@@ -544,7 +549,9 @@ const loadSound = (): Sound => {
 
 export const useStore = create<State>((set, get) => {
   const mut = (fn: (d: Data) => Data) => {
-    const data = fn(get().data);
+    const prev = get().data;
+    const nextRaw = fn(prev);
+    const data = nextRaw === prev ? prev : stampSyncChanges(prev, nextRaw);
     set({ data });
     persist(data);
   };
@@ -552,6 +559,13 @@ export const useStore = create<State>((set, get) => {
     mut((d) => ({ ...d, subjects: d.subjects.map((s) => (s.id === id ? fn(s) : s)) }));
 
   audio.onRadioStatus((status) => set((s) => ({ sound: { ...s.sound, status } })));
+  if (!bridge.native) {
+    onWebStorageQuotaError((msg) => {
+      try {
+        useStore.getState().notify(msg);
+      } catch {}
+    });
+  }
 
   return {
     loaded: false,
@@ -575,6 +589,7 @@ export const useStore = create<State>((set, get) => {
     sidebarAutoMode: null,
     sidebarAutoOverride: null,
     flashcardReviewActive: false,
+    mobileSubjectOpen: false,
 
     async init() {
       const res: DataLoadResult = await bridge.load();
@@ -656,7 +671,22 @@ export const useStore = create<State>((set, get) => {
         const logs = legacyLogs.length
           ? await bridge.fcLogsMigrate(legacyLogs).catch(() => legacyLogs)
           : await bridge.fcLogsLoad().catch(() => []);
-        const finalData: Data = { ...nextData, flashcardLogs: logs };
+        let finalData: Data = { ...nextData, flashcardLogs: logs };
+        let didSyncMigrate = false;
+        if (needsSyncMigration(finalData)) {
+          const mig = await migrateDataForSync(finalData, {
+            createBackup: async (snapshot) => {
+              if (bridge.savePreMigrationBackup) {
+                return bridge.savePreMigrationBackup('pre-sync-v1', snapshot);
+              }
+              return true;
+            },
+          });
+          if (mig.migrated) {
+            finalData = mig.data;
+            didSyncMigrate = true;
+          }
+        }
         set({
           data: finalData,
           loaded: true,
@@ -665,7 +695,7 @@ export const useStore = create<State>((set, get) => {
           subjectId: finalData.subjects[0]?.id ?? null,
           timer,
         });
-        if (shouldPersist || legacyLogs.length > 0) persist(finalData);
+        if (shouldPersist || legacyLogs.length > 0 || didSyncMigrate) persist(finalData);
       } else {
         const empty = emptyData();
         const prefs = readSoundPrefs();
@@ -674,7 +704,7 @@ export const useStore = create<State>((set, get) => {
           loaded: true,
           writeLocked: false,
           dataRecovery: null,
-          data: { ...empty, lastAudio: prefs.lastAudio, flashcardLogs: logs },
+          data: { ...empty, lastAudio: prefs.lastAudio, flashcardLogs: logs, syncSchemaVersion: 1, syncTombstones: [] },
           timer: freshTimer(),
         });
       }
@@ -798,6 +828,9 @@ export const useStore = create<State>((set, get) => {
     setFlashcardReviewActive(active) {
       if (get().flashcardReviewActive === active) return;
       set({ flashcardReviewActive: active });
+    },
+    setMobileSubjectOpen(mobileSubjectOpen) {
+      set({ mobileSubjectOpen });
     },
     tasksOpen: false,
     toggleTasks(open) { set((s) => ({ tasksOpen: open ?? !s.tasksOpen })); },
@@ -2711,6 +2744,40 @@ export const useStore = create<State>((set, get) => {
       if (res.deductedMs <= 0) return;
       const nextData: Data = { ...data, sessions: res.sessions, timer: toSavedTimer(res.timer, now) };
       set({ now, data: nextData, timer: res.timer });
+      persistNow(nextData);
+    },
+    addBackgroundTime(ms, resume = true) {
+      const { timer, data } = get();
+      const addMs = Math.max(0, Math.round(ms));
+      const now = Date.now();
+      const baseAccrued = timerSegmentElapsed(timer, now) + addMs;
+      const startedAt = timer.startedAt ?? Math.max(1, now - baseAccrued);
+      const synced = upsertFocusSession(data.sessions, {
+        startedAt,
+        accrued: baseAccrued,
+        subjectId: timer.subjectId,
+        sessionId: timer.sessionId,
+        sessionIds: timer.sessionIds,
+      });
+      const nextBuckets = { ...(timer.buckets || {}) };
+      nextBuckets[timerBucketKey(timer.subjectId)] = {
+        accrued: baseAccrued,
+        startedAt,
+        sessionId: synced.sessionId,
+      };
+      const nextTimer: Timer = {
+        ...timer,
+        running: resume,
+        startedAt,
+        runStartedAt: resume ? now : null,
+        lastTickAt: resume ? now : null,
+        accrued: baseAccrued,
+        sessionId: synced.sessionId,
+        sessionIds: synced.sessionIds,
+        buckets: nextBuckets,
+      };
+      const nextData: Data = { ...data, sessions: synced.sessions, timer: toSavedTimer(nextTimer, now) };
+      set({ now, data: nextData, timer: nextTimer });
       persistNow(nextData);
     },
     reset() {

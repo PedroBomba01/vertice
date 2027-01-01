@@ -15,6 +15,7 @@ import {
 } from '../src/lib/fsrs';
 import { parseApkgFile } from '../src/lib/apkg';
 import { useStore } from '../src/lib/store';
+import { bridge } from '../src/lib/bridge';
 import { emptyData } from '../src/lib/demo';
 
 const memStorage = new Map<string, string>();
@@ -360,7 +361,7 @@ describe('v1.1.80: histórico sem limite, imagens por hash, lixeira, .apkg, pass
   it('localiza PDF movido atualizando o caminho e levando as anotações junto', async () => {
     const oldPath = 'C:\\Estudos\\antigo.pdf';
     const newPath = 'C:\\Estudos\\Movido\\novo.pdf';
-    localStorage.setItem('vertice-pdf:' + oldPath, JSON.stringify([{ id: 'n1', page: 2, kind: 'hl', color: '#ff0', rects: [] }]));
+    await bridge.pdfNotesSet(oldPath, [{ id: 'n1', page: 2, kind: 'hl', color: '#ff0', rects: [] }]);
 
     useStore.setState({
       data: {
@@ -375,7 +376,7 @@ describe('v1.1.80: histórico sem limite, imagens por hash, lixeira, .apkg, pass
     const updated = useStore.getState().data.pdfs!.find((p) => p.id === 'pdf1');
     assert.equal(updated?.path, newPath);
     assert.equal(updated?.notes, 1);
-    const migrated = JSON.parse(localStorage.getItem('vertice-pdf:' + newPath) || '[]');
+    const migrated = (await bridge.pdfNotesGet(newPath)) || [];
     assert.equal(migrated.length, 1);
     assert.equal(migrated[0].id, 'n1');
   });

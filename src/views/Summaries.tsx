@@ -73,6 +73,7 @@ import { googleSearchUrl, inkHex, uid } from '../lib/util';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 import { resolveSummaryStudyContext } from '../lib/studyDetect';
 import { getBindingLabel, matchesKeybinding } from '../lib/keybindings';
+import { useIsMobile } from '../lib/useIsMobile';
 
 const FONT_STORAGE_KEY = 'vertice-summary-font';
 const MIN_FONT = 13;
@@ -818,6 +819,7 @@ export function SummaryReader({
   onCloseSplit?: () => void;
 }) {
   const summaryJump = useStore((s) => s.summaryJump);
+  const isMobile = useIsMobile();
   const keybindings = useStore((s) => s.data.settings.keybindings);
   const { updateSummary, removeSummary, addTask, openSummary, openWebSummary, setSummaryScroll, go, notify } = useStore.getState();
 
@@ -1865,11 +1867,30 @@ export function SummaryReader({
 
   const openReaderMoreMenu = (e: React.MouseEvent) => {
     readerMenu.open(e, [
-      {
-        label: 'Abrir ao lado do navegador',
-        icon: <Columns2 />,
-        onClick: () => { openWebSummary(summary.id); go('web'); },
-      },
+      ...(isMobile ? [
+        {
+          label: `Marcações (${highlights.length})`,
+          icon: <Highlighter />,
+          onClick: () => setShowHlDrawer((v) => !v),
+        },
+        {
+          label: 'Diminuir fonte',
+          icon: <Minus />,
+          onClick: () => changeFont(-1),
+        },
+        {
+          label: 'Aumentar fonte',
+          icon: <Plus />,
+          onClick: () => changeFont(1),
+        },
+        'sep' as const,
+      ] : [
+        {
+          label: 'Abrir ao lado do navegador',
+          icon: <Columns2 />,
+          onClick: () => { openWebSummary(summary.id); go('web'); },
+        },
+      ]),
       {
         label: 'Detalhes / Markdown',
         icon: <Pencil />,
@@ -1894,6 +1915,74 @@ export function SummaryReader({
       },
     ]);
   };
+
+  if (isMobile) {
+    return (
+      <div className="sum-reader-shell m-sum-reader">
+        <div className="m-sum-topbar">
+          {onBack && (
+            <button type="button" className="m-icon-box" onClick={onBack} aria-label={backLabel}>
+              <ArrowLeft size={18} />
+            </button>
+          )}
+          <span className="m-sum-top-title">{summary.title}</span>
+          <button
+            type="button"
+            className={`m-icon-box${tool === 'hl' ? ' active' : ''}`}
+            onClick={() => setTool(tool === 'hl' ? 'select' : 'hl')}
+            aria-label="Marca-texto"
+            title="Marca-texto"
+          >
+            <Highlighter size={17} />
+          </button>
+          <button
+            type="button"
+            className="m-icon-box"
+            onClick={openReaderMoreMenu}
+            aria-label="Mais ações do resumo"
+          >
+            <MoreHorizontal size={18} />
+          </button>
+        </div>
+        {(tool === 'hl' || tool === 'eraser') && (
+          <div className="m-sum-hl-strip" role="group" aria-label="Cor do marca-texto">
+            {HL_COLORS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`cdot${tool === 'hl' && hlColor === c ? ' on' : ''}`}
+                style={{ background: c }}
+                onClick={() => {
+                  setHlColor(c);
+                  setTool('hl');
+                }}
+                aria-label={`Cor ${c}`}
+              />
+            ))}
+            <button
+              type="button"
+              className={`btn sm${tool === 'eraser' ? ' active-filter' : ''}`}
+              onClick={() => setTool(tool === 'eraser' ? 'hl' : 'eraser')}
+            >
+              <Eraser size={14} />Apagar
+            </button>
+          </div>
+        )}
+        {contentBody}
+        <div className="m-sum-bottom-bar">
+          <button type="button" className="btn m-sum-check-btn" onClick={toggleStatus}>
+            {summary.status === 'conferido' ? 'A conferir' : 'Conferido'}
+          </button>
+          <button type="button" className="btn primary m-sum-q-btn" onClick={handleSolveQuestions}>
+            Resolver questões
+          </button>
+        </div>
+        {tecMenu.node}
+        {ctxMenu.node}
+        {readerMenu.node}
+      </div>
+    );
+  }
 
   return (
     <div className="sum-reader-shell">

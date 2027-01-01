@@ -18,28 +18,40 @@ feito em **Electron + React + TypeScript + Vite**. Interface em português do Br
 - `electron/pci.cjs`: leitura e normalização de notícias do PCI Concursos.
 - `electron/preload.cjs`: expõe `window.vertice` para a interface (ponte segura via IPC).
 - `src/lib/bridge.ts`: **toda chamada ao sistema passa por aqui**. Se `window.vertice` existe,
-  usa o Electron; senão, usa um modo "prévia no navegador" (`localStorage`, sem recursos nativos).
+  usa o Electron; senão, usa o modo web/celular com persistência em **IndexedDB** (`src/lib/webDb.ts`)
+  para dados, histórico de revisões, imagens de flashcards (`src/lib/fcImageCache.ts`), imagens de
+  resumos e anotações de PDFs, migrando do `localStorage` somente após conferir a cópia.
   Ao adicionar um recurso nativo: implemente em `electron/main.cjs`, exponha em
   `electron/preload.cjs`, declare no tipo `Bridge` e forneça fallback no objeto `web`.
-- `src/lib/store.ts`: estado global (Zustand) e ações persistidas: edital/matérias, PDFs (com
-  localização de arquivo movido preservando anotações), resumos, redações, questões, flashcards
-  FSRS-5 (com `guid`, importação `.apkg`/`.colpkg`/`.txt`/`.json` e lixeira), tarefas, sessões
-  de estudo, playlists de música do YouTube e lixeira (PDFs, resumos, redações, flashcards e
-  questões). Os dados ficam em `%APPDATA%\Vértice\`.
+- `src/lib/store.ts` e `src/lib/syncMeta.ts`: estado global (Zustand), metadados de preparação
+  para sincronização futura (`id`, `updatedAt`, `deletedAt` e `syncTombstones`, com cópia de
+  segurança antes da migração) e ações persistidas: edital/matérias, PDFs (com localização de
+  arquivo movido preservando anotações), resumos, redações, questões, flashcards FSRS-5 (com
+  `guid`, importação `.apkg`/`.colpkg`/`.txt`/`.json` e lixeira), tarefas, sessões de estudo,
+  playlists de música do YouTube e lixeira (PDFs, resumos, redações, flashcards e questões).
+  No Windows, os dados ficam em `%APPDATA%\Vértice\`.
 - `src/lib/timer.ts`: cronômetro contínuo com reconhecimento automático de matéria, pausa exata
   em suspensão/bloqueio de tela (`powerMonitor`), proteção contra saltos > 60 s e aviso após
-  15 min de inatividade.
+  15 min de inatividade (no modo web, `visibilitychange` pergunta se mantém ou desconta o tempo
+  em segundo plano).
 - `src/lib/fsrs.ts`, `src/lib/apkg.ts`, `src/lib/ankiTransfer.ts`: algoritmo FSRS-5, passos de
   aprendizagem com unidades (`m`, `h`, `d`), Cloze, oclusão de imagem, LaTeX (KaTeX) e
   importação/exportação compatível com o Anki.
 - `src/lib/backup.ts`: backup completo `.zip` (dados, `flashcard-logs.jsonl`, imagens dos
-  flashcards, imagens dos resumos, anotações dos PDFs e preferências locais) e backup automático
-  semanal configurável em Ajustes (mantendo os 8 mais recentes).
+  flashcards, imagens dos resumos, anotações dos PDFs e preferências locais — compatível nos
+  dois sentidos entre Windows e celular/web) e backup automático semanal configurável em Ajustes
+  (mantendo os 8 mais recentes).
+- `src/lib/pwa.ts`, `public/manifest.webmanifest`, `public/sw.js` e `.github/workflows/pages.yml`:
+  PWA instalável com funcionamento offline, ícones gerados a partir de `build/icon.svg`, aviso
+  **Atualizar** (nunca recarregando durante uma revisão e nunca registrando service worker no
+  Electron) e publicação separada no GitHub Pages em `/vertice/`.
 - `src/views/`: telas (`Dashboard`, `Edital`, `Library`, `Pdfs` + `TrashView`, `Summaries`, `Questions`,
-  `Essays`, `Flashcards`, `Tasks` em painel fixo à direita, `Focus`, `Browser`, `News`, `Settings`, `Shortcuts`, `Welcome`).
+  `Essays`, `Flashcards`, `Tasks` em painel fixo à direita, `Focus`, `Browser`, `News`, `Settings`,
+  `Shortcuts`, `Welcome` e `More` para o menu mobile).
 - `src/components/`: componentes reutilizáveis (`ui.tsx`, `FlashcardModal.tsx`,
-  `BrowserAiWidget.tsx`, `GlobalSearch.tsx`, `PlaylistHost.tsx`, etc.).
-- `src/styles/`: folhas modulares importadas por `src/styles.css` (tema escuro `#000` com `--text-3: #8a8a8a` e tema claro quente `#f7f5f1`).
+  `BrowserAiWidget.tsx`, `GlobalSearch.tsx`, `PlaylistHost.tsx`, `PwaBanners.tsx`, etc.).
+- `src/styles/`: folhas modulares importadas por `src/styles.css` (tema escuro `#000` com `--text-3: #8a8a8a`,
+  tema claro quente `#f7f5f1` e `mobile.css` escopado sob `html.mobile-web` para `< 760 px` no modo web).
 - `build/installer.nsi`: instalador NSIS próprio (por usuário, sem admin). `build/icon.*`: ícone.
 
 ## Regras de design (seguir sempre)

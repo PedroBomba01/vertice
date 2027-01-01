@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, CheckCircle2, ChevronDown,
   Copy, ExternalLink, Eye, FileText, Globe, HelpCircle, Layers, ListChecks,
-  MoreHorizontal, RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, X, XCircle,
+  MoreHorizontal, RotateCcw, Scissors, Search, SlidersHorizontal, Sparkles, StickyNote, Trash2, Wand2, X, XCircle,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
@@ -20,6 +20,7 @@ import { Collapse, Empty, Mark, Modal, Select, inkVar, useMenu } from '../compon
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 import { detectStudyContextFromWebSignals, resolveQuestionStudyContext, resolveValidSubjectId } from '../lib/studyDetect';
 import { aggregateQuestionStats, getQuestionReviewState, questionAccuracyColor } from '../lib/questionReview';
+import { useIsMobile } from '../lib/useIsMobile';
 
 /* ================= constantes ================= */
 
@@ -229,7 +230,10 @@ export default function Questions({
     return allQuestionLogs;
   }, [allQuestionLogs, scopeSubjectId, scopeTopicId]);
 
+  const isMobile = useIsMobile();
   const [genOpen, setGenOpen] = useState(false);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [mobileNotebookOpen, setMobileNotebookOpen] = useState(false);
   const [sectionTab, setSectionTab] = useState<'resolver' | 'desempenho'>('resolver');
   const [viewMode, setViewMode] = useState<'caderno' | 'lista'>('caderno');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -559,6 +563,25 @@ export default function Questions({
             </button>
           </div>
         </div>
+      ) : isMobile ? (
+        <div className="m-top-head q-m-head">
+          <div>
+            <h1>Questões</h1>
+            <p className="m-head-sub num">
+              {stats.totalAttempts > 0 ? `${stats.hitRate}% de acerto` : `${stats.total} no banco`}
+              {stats.dueTodayCount > 0 ? ` · ${stats.dueTodayCount} para refazer` : ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            className={`m-icon-box${subjectFilter !== 'all' || bancaFilter !== 'all' || aiFilter !== 'all' || q ? ' active' : ''}`}
+            onClick={() => setMobileFilterOpen(true)}
+            aria-label="Filtros e opções"
+            title="Filtros e opções"
+          >
+            <SlidersHorizontal size={18} />
+          </button>
+        </div>
       ) : (
         <div className="page-head q-b1-head">
           <div>
@@ -710,95 +733,131 @@ export default function Questions({
         </Empty>
       ) : (
         <div className="q-workspace">
-          {/* Barra de filtros em uma única linha (B1) */}
-          <div className="q-filter-bar-b1">
-            <div className="seg q-status-seg" role="group" aria-label="Status das questões">
-              <button aria-pressed={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); setActiveIndex(0); }}>
-                Todas<span className="count">{questions.length}</span>
-              </button>
-              <button aria-pressed={statusFilter === 'review-due'} onClick={() => { setStatusFilter('review-due'); setActiveIndex(0); }}>
-                Para refazer<span className="count">{stats.dueTodayCount}</span>
-              </button>
-              <button aria-pressed={statusFilter === 'unanswered'} onClick={() => { setStatusFilter('unanswered'); setActiveIndex(0); }}>
-                Inéditas<span className="count">{stats.unanswered}</span>
-              </button>
-              <button aria-pressed={statusFilter === 'wrong'} onClick={() => { setStatusFilter('wrong'); setActiveIndex(0); }}>
-                Erros<span className="count">{stats.lastWrongCount}</span>
-              </button>
-              <button aria-pressed={statusFilter === 'bookmarked'} onClick={() => { setStatusFilter('bookmarked'); setActiveIndex(0); }}>
-                Favoritas<span className="count">{bookmarkedCount}</span>
-              </button>
+          {/* Barra de filtros em uma única linha (B1) / Mobile (C6) */}
+          {isMobile ? (
+            <div className="q-m-controls">
+              <div className="seg m-full-seg" role="group" aria-label="Status das questões">
+                <button aria-pressed={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); setActiveIndex(0); }}>
+                  Todas
+                </button>
+                <button aria-pressed={statusFilter === 'review-due'} onClick={() => { setStatusFilter('review-due'); setActiveIndex(0); }}>
+                  Refazer
+                </button>
+                <button aria-pressed={statusFilter === 'wrong'} onClick={() => { setStatusFilter('wrong'); setActiveIndex(0); }}>
+                  Erros
+                </button>
+                <button aria-pressed={statusFilter === 'unanswered'} onClick={() => { setStatusFilter('unanswered'); setActiveIndex(0); }}>
+                  Inéditas
+                </button>
+              </div>
+              {viewMode === 'caderno' && filtered.length > 0 && (
+                <div className="q-m-progress-row">
+                  <span className="num">{activeIndex + 1} de {filtered.length}</span>
+                  <div className="q-m-progress-track">
+                    <i style={{ width: `${Math.round(((activeIndex + 1) / Math.max(1, filtered.length)) * 100)}%` }} />
+                  </div>
+                  {!isTopicScoped && (
+                    <button
+                      type="button"
+                      className="q-m-caderno-link"
+                      onClick={() => setMobileNotebookOpen(true)}
+                    >
+                      Ver caderno
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+          ) : (
+            <div className="q-filter-bar-b1">
+              <div className="seg q-status-seg" role="group" aria-label="Status das questões">
+                <button aria-pressed={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); setActiveIndex(0); }}>
+                  Todas<span className="count">{questions.length}</span>
+                </button>
+                <button aria-pressed={statusFilter === 'review-due'} onClick={() => { setStatusFilter('review-due'); setActiveIndex(0); }}>
+                  Para refazer<span className="count">{stats.dueTodayCount}</span>
+                </button>
+                <button aria-pressed={statusFilter === 'unanswered'} onClick={() => { setStatusFilter('unanswered'); setActiveIndex(0); }}>
+                  Inéditas<span className="count">{stats.unanswered}</span>
+                </button>
+                <button aria-pressed={statusFilter === 'wrong'} onClick={() => { setStatusFilter('wrong'); setActiveIndex(0); }}>
+                  Erros<span className="count">{stats.lastWrongCount}</span>
+                </button>
+                <button aria-pressed={statusFilter === 'bookmarked'} onClick={() => { setStatusFilter('bookmarked'); setActiveIndex(0); }}>
+                  Favoritas<span className="count">{bookmarkedCount}</span>
+                </button>
+              </div>
 
-            <div className="q-filter-right-b1">
-              {!isTopicScoped && (
+              <div className="q-filter-right-b1">
+                {!isTopicScoped && (
+                  <Select
+                    className="q-compact-sel"
+                    value={subjectFilter}
+                    onChange={(val) => { setSubjectFilter(val); setActiveIndex(0); }}
+                    ariaLabel="Filtrar por matéria"
+                    options={[
+                      { value: 'all', label: 'Todas as matérias' },
+                      ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                      ...customSubjectsList.map((c) => ({ value: `custom:${c}`, label: c })),
+                    ]}
+                  />
+                )}
+
                 <Select
                   className="q-compact-sel"
-                  value={subjectFilter}
-                  onChange={(val) => { setSubjectFilter(val); setActiveIndex(0); }}
-                  ariaLabel="Filtrar por matéria"
+                  value={bancaFilter}
+                  onChange={(val) => { setBancaFilter(val); setActiveIndex(0); }}
+                  ariaLabel="Filtrar por banca"
                   options={[
-                    { value: 'all', label: 'Todas as matérias' },
-                    ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
-                    ...customSubjectsList.map((c) => ({ value: `custom:${c}`, label: c })),
+                    { value: 'all', label: 'Todas as bancas' },
+                    ...BANCAS.map((b) => ({ value: b.id, label: b.shortName })),
                   ]}
                 />
-              )}
 
-              <Select
-                className="q-compact-sel"
-                value={bancaFilter}
-                onChange={(val) => { setBancaFilter(val); setActiveIndex(0); }}
-                ariaLabel="Filtrar por banca"
-                options={[
-                  { value: 'all', label: 'Todas as bancas' },
-                  ...BANCAS.map((b) => ({ value: b.id, label: b.shortName })),
-                ]}
-              />
-
-              {searchOpen || q ? (
-                <div className="q-search-inline">
-                  <Search size={14} />
-                  <input
-                    className="field"
-                    autoFocus={searchOpen && !q}
-                    placeholder="Buscar enunciado…"
-                    value={q}
-                    onChange={(e) => { setQ(e.target.value); setActiveIndex(0); }}
-                    onBlur={() => { if (!q) setSearchOpen(false); }}
-                  />
+                {searchOpen || q ? (
+                  <div className="q-search-inline">
+                    <Search size={14} />
+                    <input
+                      className="field"
+                      autoFocus={searchOpen && !q}
+                      placeholder="Buscar enunciado…"
+                      value={q}
+                      onChange={(e) => { setQ(e.target.value); setActiveIndex(0); }}
+                      onBlur={() => { if (!q) setSearchOpen(false); }}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      onClick={() => { setQ(''); setSearchOpen(false); setActiveIndex(0); }}
+                      aria-label="Limpar busca"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    className="icon-btn sm"
-                    onClick={() => { setQ(''); setSearchOpen(false); setActiveIndex(0); }}
-                    aria-label="Limpar busca"
+                    className="btn icon-only-btn"
+                    onClick={() => setSearchOpen(true)}
+                    title="Buscar enunciado, lei ou fonte"
+                    aria-label="Buscar questões"
                   >
-                    <X size={13} />
+                    <Search size={15} />
                   </button>
-                </div>
-              ) : (
+                )}
+
                 <button
                   type="button"
-                  className="btn icon-only-btn"
-                  onClick={() => setSearchOpen(true)}
-                  title="Buscar enunciado, lei ou fonte"
-                  aria-label="Buscar questões"
+                  className={`btn icon-only-btn${hasMenuActiveFilter ? ' active-filter' : ''}`}
+                  onClick={openFilterMoreMenu}
+                  title="Mais filtros e opções (IA, modo Lista, Caderno de erros, refazer)"
+                  aria-label="Mais filtros e opções"
                 >
-                  <Search size={15} />
+                  <MoreHorizontal size={15} />
                 </button>
-              )}
-
-              <button
-                type="button"
-                className={`btn icon-only-btn${hasMenuActiveFilter ? ' active-filter' : ''}`}
-                onClick={openFilterMoreMenu}
-                title="Mais filtros e opções (IA, modo Lista, Caderno de erros, refazer)"
-                aria-label="Mais filtros e opções"
-              >
-                <MoreHorizontal size={15} />
-              </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {filtered.length === 0 ? (
             <Empty
@@ -826,9 +885,30 @@ export default function Questions({
                     onNext={activeIndex < filtered.length - 1 ? () => setActiveIndex((i) => Math.min(filtered.length - 1, i + 1)) : undefined}
                   />
                 )}
+                {isMobile && filtered.length > 1 && (
+                  <div className="q-m-bottom-bar">
+                    <button
+                      type="button"
+                      className="m-icon-box q-m-prev-btn"
+                      disabled={activeIndex <= 0}
+                      onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
+                      aria-label="Questão anterior"
+                    >
+                      <ArrowLeft size={18} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary q-m-next-btn"
+                      disabled={activeIndex >= filtered.length - 1}
+                      onClick={() => setActiveIndex((i) => Math.min(filtered.length - 1, i + 1))}
+                    >
+                      Próxima questão
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {!isTopicScoped && (
+              {!isTopicScoped && !isMobile && (
                 <aside className="q-b1-side" aria-label="Caderno e acerto por matéria">
                   <section className="q-side-card">
                     <div className="q-side-card-head">
@@ -922,6 +1002,176 @@ export default function Questions({
         </div>
       )}
       {filterMenu.node}
+
+      {isMobile && mobileFilterOpen && (
+        <Modal
+          title="Filtros e opções"
+          onClose={() => setMobileFilterOpen(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setSubjectFilter('all');
+                  setBancaFilter('all');
+                  setAiFilter('all');
+                  setQ('');
+                  setActiveIndex(0);
+                }}
+              >
+                Limpar
+              </button>
+              <button type="button" className="btn primary" onClick={() => setMobileFilterOpen(false)}>
+                Aplicar
+              </button>
+            </>
+          }
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div>
+              <label className="label" htmlFor="qm-search">Buscar no enunciado</label>
+              <input
+                id="qm-search"
+                className="field"
+                placeholder="Palavra, lei ou fonte…"
+                value={q}
+                onChange={(e) => { setQ(e.target.value); setActiveIndex(0); }}
+              />
+            </div>
+
+            {!isTopicScoped && (
+              <div>
+                <label className="label">Matéria</label>
+                <Select
+                  value={subjectFilter}
+                  onChange={(val) => { setSubjectFilter(val); setActiveIndex(0); }}
+                  ariaLabel="Filtrar por matéria"
+                  options={[
+                    { value: 'all', label: 'Todas as matérias' },
+                    ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                    ...customSubjectsList.map((c) => ({ value: `custom:${c}`, label: c })),
+                  ]}
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="label">Banca</label>
+              <Select
+                value={bancaFilter}
+                onChange={(val) => { setBancaFilter(val); setActiveIndex(0); }}
+                ariaLabel="Filtrar por banca"
+                options={[
+                  { value: 'all', label: 'Todas as bancas' },
+                  ...BANCAS.map((b) => ({ value: b.id, label: b.shortName })),
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="label">Status extra</label>
+              <div className="seg m-full-seg" role="group">
+                <button aria-pressed={statusFilter === 'bookmarked'} onClick={() => { setStatusFilter(statusFilter === 'bookmarked' ? 'all' : 'bookmarked'); setActiveIndex(0); }}>
+                  Favoritas ({bookmarkedCount})
+                </button>
+                <button aria-pressed={statusFilter === 'correct'} onClick={() => { setStatusFilter(statusFilter === 'correct' ? 'all' : 'correct'); setActiveIndex(0); }}>
+                  Acertos ({stats.lastCorrectCount})
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="label">Modo e tela</label>
+              <div className="seg m-full-seg" role="group">
+                <button aria-pressed={sectionTab === 'resolver' && viewMode === 'caderno'} onClick={() => { setSectionTab('resolver'); setViewMode('caderno'); }}>
+                  Caderno
+                </button>
+                <button aria-pressed={sectionTab === 'resolver' && viewMode === 'lista'} onClick={() => { setSectionTab('resolver'); setViewMode('lista'); }}>
+                  Lista
+                </button>
+                {!isTopicScoped && (
+                  <button aria-pressed={sectionTab === 'desempenho'} onClick={() => { setSectionTab('desempenho'); setMobileFilterOpen(false); }}>
+                    Desempenho
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="btn" onClick={() => { setMobileFilterOpen(false); setGenOpen(true); }}>
+                <Sparkles size={15} />Gerar questões
+              </button>
+              {stats.resolvedQuestions > 0 && (
+                <button type="button" className="btn danger" onClick={() => { setMobileFilterOpen(false); void handleResetFiltered(); }}>
+                  <RotateCcw size={15} />Refazer do zero
+                </button>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {isMobile && mobileNotebookOpen && (
+        <Modal title="Caderno" onClose={() => setMobileNotebookOpen(false)}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div className="q-side-pills">
+              {filtered.map((item, idx) => {
+                const last = item.attempts?.[item.attempts.length - 1];
+                const cls = [
+                  'q-pill num',
+                  idx === activeIndex ? 'current' : '',
+                  last ? (last.correct ? 'hit' : 'miss') : '',
+                ].filter(Boolean).join(' ');
+                return (
+                  <button
+                    key={item.id}
+                    className={cls}
+                    onClick={() => {
+                      setActiveIndex(idx);
+                      setMobileNotebookOpen(false);
+                    }}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="q-side-summary num">
+              {filteredCorrect} {filteredCorrect === 1 ? 'acerto' : 'acertos'} · {filteredWrong} {filteredWrong === 1 ? 'erro' : 'erros'} · {filteredUnanswered} sem resposta
+            </div>
+            {subjectBreakdown.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <strong style={{ fontSize: 14 }}>Acerto por matéria</strong>
+                <div className="q-side-subj-list">
+                  {subjectBreakdown.map((sb) => {
+                    const rate = sb.attempts > 0 ? pct(sb.hits, sb.attempts) : null;
+                    return (
+                      <button
+                        key={sb.key}
+                        type="button"
+                        className={`q-side-subj-row${subjectFilter === sb.key ? ' on' : ''}`}
+                        onClick={() => {
+                          setSubjectFilter((cur) => (cur === sb.key ? 'all' : sb.key));
+                          setActiveIndex(0);
+                          setMobileNotebookOpen(false);
+                        }}
+                      >
+                        <i className="dot" style={sb.ink ? inkVar(sb.ink) : undefined} />
+                        <span className="n">{sb.name}</span>
+                        <b className="num" style={{ color: rate !== null ? questionAccuracyColor(rate) : 'var(--text-3)' }}>
+                          {rate !== null ? `${rate}%` : '—'}
+                        </b>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
 
       {genOpen && (
         <GenerateQuestionsModal

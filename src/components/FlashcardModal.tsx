@@ -67,6 +67,7 @@ import {
   resolveFlashcardSettings,
   sanitizeFlashcardHtml,
 } from '../lib/fsrs';
+import { resolveFlashcardImagesInHtml } from '../lib/fcImageCache';
 import {
   captureLineInlineContext,
   cleanDanglingInlineBreaks,
@@ -312,7 +313,7 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
     const el = ref.current;
     if (!el) return;
     if (value !== lastHtmlRef.current) {
-      el.innerHTML = sanitizeFlashcardHtml(value);
+      el.innerHTML = resolveFlashcardImagesInHtml(sanitizeFlashcardHtml(value));
       lastHtmlRef.current = value;
       undoRef.current.reset(el.innerHTML, null);
     }
@@ -321,7 +322,7 @@ const RichTextField = forwardRef<RichFieldHandle, RichTextFieldProps>(function R
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.innerHTML = sanitizeFlashcardHtml(value);
+    el.innerHTML = resolveFlashcardImagesInHtml(sanitizeFlashcardHtml(value));
     lastHtmlRef.current = value;
     undoRef.current.reset(el.innerHTML, null);
     let focusTimer: ReturnType<typeof setTimeout> | null = null;

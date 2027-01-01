@@ -1,5 +1,5 @@
 import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Layers, Library as LibraryIcon, ListChecks, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, BookOpenCheck, CheckSquare, Layers, Library as LibraryIcon, ListChecks, Moon, MoreHorizontal, Music, PanelLeftClose, PanelLeftOpen, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { useNews, unseenCount } from './lib/news';
 import { useWeb } from './lib/web';
 import { ANKI_SUBJECT_ID, timerTotalElapsed, useStore } from './lib/store';
@@ -46,8 +46,12 @@ import { detectSidebarAutoMode, resolveEffectiveSidebarCollapsed } from './lib/s
 import { hasOpenBlockingOverlay, isTextInputTarget, shouldBlockFocusSpace } from './lib/uiGuards';
 import { ask, useConfirm } from './lib/confirm';
 import { useUpdate } from './lib/update';
+import { useIsMobile } from './lib/useIsMobile';
+import { closeFlashcardModal, useFlashcardDraft } from './lib/flashcardDraft';
+import { PwaOfflinePill, PwaUpdateBanner } from './components/PwaBanners';
 import Dashboard from './views/Dashboard';
 import Tasks from './views/Tasks';
+import More from './views/More';
 
 const Pdfs = lazy(() => import('./views/Pdfs'));
 const Highlights = lazy(() => import('./views/Highlights'));
@@ -109,8 +113,11 @@ export default function App() {
   const [idlePrompt, setIdlePrompt] = useState<{ idleStartedAt: number; returnedAt: number | null } | null>(null);
   const idlePromptRef = useRef<{ idleStartedAt: number; returnedAt: number | null } | null>(null);
   const lastIdleResolvedAtRef = useRef(0);
+  const [bgTimerPrompt, setBgTimerPrompt] = useState<{ awayMs: number } | null>(null);
+  const hiddenTimerAtRef = useRef<number | null>(null);
   const [recoveryModalDismissed, setRecoveryModalDismissed] = useState(false);
   const autoBackupRunningRef = useRef(false);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     idlePromptRef.current = idlePrompt;
@@ -176,7 +183,134 @@ export default function App() {
       root.dataset.theme = theme;
     }
     bridge.setTheme?.(theme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'light' ? '#f7f5f1' : '#000000');
+    }
   }, [theme]);
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('mobile-web', isMobile);
+    return () => {
+      root.classList.remove('mobile-web');
+    };
+  }, [isMobile]);
+
+  // No modo web: detecta tela apagada ou app em segundo plano com o cronômetro ligado
+  useEffect(() => {
+    if (bridge.native || typeof document === 'undefined') return;
+    const onVisibility = () => {
+      const st = useStore.getState();
+      if (document.hidden) {
+        if (st.timer.running) {
+          const at = Date.now();
+          hiddenTimerAtRef.current = at;
+          st.pauseAt(at);
+        } else {
+          hiddenTimerAtRef.current = null;
+        }
+        return;
+      }
+      const hiddenAt = hiddenTimerAtRef.current;
+      hiddenTimerAtRef.current = null;
+      if (hiddenAt == null) return;
+      const awayMs = Math.max(0, Date.now() - hiddenAt);
+      if (awayMs < 60_000) {
+        st.addBackgroundTime(awayMs, true);
+      } else {
+        setBgTimerPrompt({ awayMs });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  // No modo web mobile: botão voltar do aparelho volta uma tela e fecha janelas sem sair do app
+  useEffect(() => {
+    if (!isMobile || typeof window === 'undefined') return;
+    const ensureGuard = () => {
+      try {
+        if (!window.history.state?.__verticeGuard) {
+          window.history.pushState({ __verticeGuard: true, ts: Date.now() }, '');
+        }
+      } catch {}
+    };
+    ensureGuard();
+
+    const onPopState = () => {
+      const st = useStore.getState();
+      let handled = false;
+
+      // 1. Fecha diálogos/modais abertos (confirm, busca, sessão manual, editor de flashcard, tarefas, overlays)
+      if (useConfirm.getState().ask) {
+        const cur = useConfirm.getState().ask;
+        useConfirm.setState({ ask: null });
+        cur?.resolve(false);
+        handled = true;
+      } else if (useFlashcardDraft.getState().draft) {
+        closeFlashcardModal();
+        handled = true;
+      } else if (st.commandOpen) {
+        st.toggleCommand(false);
+        handled = true;
+      } else if (st.manualSessionOpen) {
+        st.setManualSessionOpen(false);
+        handled = true;
+      } else if (st.tasksOpen) {
+        st.toggleTasks(false);
+        handled = true;
+      } else {
+        const openOverlayClose = document.querySelector<HTMLElement>(
+          '.overlay:not(.closing) [aria-label="Fechar"], .overlay:not(.closing) .m-sheet-close',
+        );
+        if (openOverlayClose) {
+          openOverlayClose.click();
+          handled = true;
+        }
+      }
+
+      // 2. Navegação interna de telas
+      if (!handled) {
+        if (st.flashcardReviewActive) {
+          window.dispatchEvent(new CustomEvent('vertice:mobile-back'));
+          handled = true;
+        } else if (st.summaryOpen && (st.view === 'pdf' || st.view === 'biblioteca')) {
+          if (st.returnTopic) st.returnToTopic();
+          else st.openSummary(null);
+          handled = true;
+        } else if (st.view === 'edital' && st.topicId) {
+          st.closeTopic();
+          handled = true;
+        } else if (st.view === 'edital' && st.mobileSubjectOpen) {
+          st.setMobileSubjectOpen(false);
+          handled = true;
+        } else if (
+          st.view === 'biblioteca'
+          || st.view === 'foco'
+          || st.view === 'redacoes'
+          || st.view === 'ajustes'
+          || st.view === 'pdf'
+          || st.view === 'marcacoes'
+        ) {
+          st.go('mais');
+          handled = true;
+        } else if (st.view !== 'inicio') {
+          st.go('inicio');
+          handled = true;
+        }
+      }
+
+      if (handled) {
+        try {
+          window.history.pushState({ __verticeGuard: true, ts: Date.now() }, '');
+        } catch {}
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isMobile]);
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('side-collapsed', effectiveSidebarCollapsed);
@@ -650,13 +784,22 @@ export default function App() {
     setIdlePrompt(null);
   };
 
+  const mobileSummaryReading = isMobile && Boolean(summaryOpen) && (view === 'pdf' || view === 'biblioteca');
+  const hideMobileNav = flashcardReviewActive || mobileSummaryReading;
+  const showMobileTimerStrip = isMobile && timer.running && view !== 'foco' && !hideMobileNav;
+  const bgMinutes = bgTimerPrompt ? Math.max(1, Math.round(bgTimerPrompt.awayMs / 60000)) : 0;
+
   return (
-    <div className={`app${bridge.native ? '' : ' web'}${effectiveSidebarCollapsed ? ' side-collapsed' : ''}`}>
+    <div
+      className={`app${bridge.native ? '' : ' web'}${isMobile ? ' mobile-web' : ''}${effectiveSidebarCollapsed ? ' side-collapsed' : ''}${hideMobileNav ? ' mobile-nav-hidden' : ''}${showMobileTimerStrip ? ' mobile-has-timer' : ''}`}
+    >
       <div className="drag" />
-      <div className="side-shell" aria-hidden={effectiveSidebarCollapsed || undefined}>
+      <div className="side-shell" aria-hidden={effectiveSidebarCollapsed || isMobile || undefined}>
         <Sidebar />
       </div>
       <div className="main-wrap">
+        <PwaOfflinePill />
+        <PwaUpdateBanner />
         {dataRecovery?.status === 'recovered' && recoveryModalDismissed && (
           <div
             role="status"
@@ -726,6 +869,7 @@ export default function App() {
               {view === 'redacoes' && <Essays />}
               {view === 'foco' && <Focus />}
               {view === 'ajustes' && <SettingsView />}
+              {view === 'mais' && <More />}
             </main>
           )}
         </Suspense>
@@ -745,7 +889,11 @@ export default function App() {
       >
         <PanelLeftOpen size={15} />
       </button>
-      <CollapsedTimer visible={effectiveSidebarCollapsed && timer.running && view !== 'foco' && view !== 'pdf'} />
+      {!isMobile && (
+        <CollapsedTimer visible={effectiveSidebarCollapsed && timer.running && view !== 'foco' && view !== 'pdf'} />
+      )}
+      {isMobile && showMobileTimerStrip && <MobileTimerStrip />}
+      {isMobile && !hideMobileNav && <MobileBottomNav />}
       <CommandPalette />
       {manualSessionOpen && <SessionModal onClose={() => useStore.getState().setManualSessionOpen(false)} />}
       {dataRecovery?.status === 'recovered' && !recoveryModalDismissed && (
@@ -814,6 +962,43 @@ export default function App() {
         >
           <p className="muted" style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55 }}>
             O computador ficou sem uso por <b>{fmtMinutes(idleDurationMinutes)}</b> enquanto o cronômetro contava. Se você estava lendo ou assistindo aula, pode manter esse tempo.
+          </p>
+        </Modal>
+      )}
+      {bgTimerPrompt && (
+        <Modal
+          title="Você saiu do app com o cronômetro ligado"
+          onClose={() => setBgTimerPrompt(null)}
+          footer={
+            <>
+              <button
+                className="btn ghost"
+                onClick={() => {
+                  const mins = bgMinutes;
+                  setBgTimerPrompt(null);
+                  useStore.getState().start();
+                  useStore.getState().notify(`${fmtMinutes(mins)} descontados do cronômetro.`);
+                }}
+              >
+                Descontar tempo
+              </button>
+              <button
+                className="btn primary"
+                autoFocus
+                onClick={() => {
+                  const ms = bgTimerPrompt.awayMs;
+                  setBgTimerPrompt(null);
+                  useStore.getState().addBackgroundTime(ms, true);
+                  useStore.getState().notify(`${fmtMinutes(bgMinutes)} mantidos no cronômetro.`);
+                }}
+              >
+                Manter {fmtMinutes(bgMinutes)}
+              </button>
+            </>
+          }
+        >
+          <p className="muted" style={{ margin: 0, fontSize: 14, lineHeight: 1.55 }}>
+            A tela apagou ou o app ficou em segundo plano por <b>{fmtMinutes(bgMinutes)}</b>. Deseja manter esse tempo na sessão atual ou descontar?
           </p>
         </Modal>
       )}
@@ -1195,6 +1380,120 @@ function CollapsedTimer({ visible }: { visible: boolean }) {
         <Pause size={14} />
       </button>
     </div>
+  );
+}
+
+function MobileTimerStrip() {
+  const timer = useStore((s) => s.timer);
+  const now = useStore((s) => s.now);
+  const subjects = useStore((s) => s.data.subjects);
+  const { pause, go } = useStore.getState();
+
+  const elapsed = timerTotalElapsed(timer, now);
+  const clock = fmtStopwatch(elapsed);
+  const activeSubject = timer.subjectId && timer.subjectId !== ANKI_SUBJECT_ID
+    ? subjects.find((s) => s.id === timer.subjectId)
+    : undefined;
+  const label = timer.subjectId === ANKI_SUBJECT_ID
+    ? 'Anki'
+    : activeSubject?.name || 'Cronômetro';
+
+  return (
+    <div className="m-timer-strip" role="region" aria-label="Cronômetro em andamento">
+      <button type="button" className="m-timer-strip-main" onClick={() => go('foco')}>
+        <span className="m-timer-dot" aria-hidden="true" />
+        <span className="m-timer-clock num">{clock}</span>
+        <span className="m-timer-subj">{label}</span>
+      </button>
+      <button
+        type="button"
+        className="m-timer-pause"
+        onClick={(e) => {
+          e.stopPropagation();
+          pause();
+        }}
+        aria-label="Pausar cronômetro"
+        title="Pausar cronômetro"
+      >
+        <Pause size={16} />
+      </button>
+    </div>
+  );
+}
+
+function MobileBottomNav() {
+  const view = useStore((s) => s.view);
+  const now = useStore((s) => s.now);
+  const settings = useStore((s) => s.data.settings);
+  const flashcards = useStore((s) => s.data.flashcards) || [];
+  const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
+  const questions = useStore((s) => s.data.questions) || [];
+
+  const minuteTick = Math.floor(now / 60000);
+  const nowMs = minuteTick * 60000 + 59999;
+  const dueFlashcardsCount = useMemo(
+    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards, nowMs).totalDue,
+    [flashcards, flashcardLogs, settings.flashcards, nowMs],
+  );
+  const dueQuestionsCount = useMemo(
+    () => countDueQuestions(questions, nowMs),
+    [questions, nowMs],
+  );
+
+  const isMoreActive =
+    view === 'mais'
+    || view === 'biblioteca'
+    || view === 'foco'
+    || view === 'redacoes'
+    || view === 'ajustes'
+    || view === 'pdf'
+    || view === 'marcacoes';
+
+  const items: { id: 'inicio' | 'edital' | 'flashcards' | 'questoes' | 'mais'; label: string; icon: any; badge?: number; active: boolean }[] = [
+    { id: 'inicio', label: 'Início', icon: Home, active: view === 'inicio' },
+    { id: 'edital', label: 'Matérias', icon: BookOpen, active: view === 'edital' },
+    { id: 'flashcards', label: 'Flashcards', icon: Layers, badge: dueFlashcardsCount, active: view === 'flashcards' },
+    { id: 'questoes', label: 'Questões', icon: ListChecks, badge: dueQuestionsCount, active: view === 'questoes' },
+    { id: 'mais', label: 'Mais', icon: MoreHorizontal, active: isMoreActive },
+  ];
+
+  return (
+    <nav className="m-bottom-nav" aria-label="Navegação principal">
+      {items.map((item) => {
+        const Icon = item.icon;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            className={`m-bnav-item${item.active ? ' active' : ''}`}
+            aria-current={item.active ? 'page' : undefined}
+            onClick={() => {
+              const st = useStore.getState();
+              if (item.id === 'edital') {
+                if (st.view === 'edital') {
+                  if (st.topicId) st.closeTopic();
+                  else if (st.mobileSubjectOpen) st.setMobileSubjectOpen(false);
+                } else {
+                  st.setMobileSubjectOpen(false);
+                  st.closeTopic();
+                  st.go('edital');
+                }
+              } else {
+                st.go(item.id);
+              }
+            }}
+          >
+            <span className="m-bnav-ic">
+              <Icon size={21} />
+              {item.badge != null && item.badge > 0 && (
+                <span className="m-bnav-badge num">{item.badge > 99 ? '99+' : item.badge}</span>
+              )}
+            </span>
+            <span className="m-bnav-lbl">{item.label}</span>
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 

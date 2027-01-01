@@ -12,6 +12,14 @@ import {
   type BackupPdfNotesEntry,
   type PreparedBackup,
 } from './backup';
+import {
+  clearWebFcImageCache,
+  dataUrlToFcImageEntry,
+  getAllWebFcImages,
+  hydrateWebFcImageCache,
+  setWebFcImageCache,
+} from './fcImageCache';
+import { getWebStorage, type createWebStorage } from './webDb';
 import type { FlashcardReviewLog } from './types';
 
 export type { BackupPdfNotesEntry, PreparedBackup };
@@ -116,8 +124,9 @@ export interface Bridge {
   platform: string;
   load(): Promise<DataLoadResult>;
   resolveDataRecovery?(action: 'retry' | 'unlock'): Promise<DataLoadResult | { ok: boolean }>;
-  save(data: any): Promise<{ ok: boolean; error?: string; blocked?: boolean }>;
+  save(data: any): Promise<{ ok: boolean; error?: string; blocked?: boolean; quotaExceeded?: boolean }>;
   saveSync(data: any): boolean;
+  savePreMigrationBackup?(key: string, data: any): Promise<boolean>;
   onDownload(fn: (p: { ok: boolean; path: string; name: string; pdf: boolean }) => void): (() => void) | void;
   openDataFolder(): Promise<string>;
   exportBackup(json: string, pdfs?: { path: string; name: string }[]): Promise<ExportBackupResult>;
@@ -413,11 +422,13 @@ function readAsDataURL(f: File): Promise<string> {
   return new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.readAsDataURL(f); });
 }
 
-// Na prévia, PDFs, áudios e imagens grandes de resumos ficam no cache local (e localStorage)
-const FC_LOGS_KEY = 'vertice-flashcard-logs';
+// No modo web, dados, histórico de revisões, imagens de flashcards, imagens de resumos
+// e anotações de PDFs são armazenados no IndexedDB (com espelho em memória para acesso síncrono).
 const memPdfs = new Map<string, Uint8Array>();
 const memAudio = new Map<string, { data: Uint8Array; mime: string }>();
 const memSummaryAssets = new Map<string, Record<string, string>>();
+const memPdfNotes = new Map<string, any[]>();
+let memFcLogsRaw = '';
 
 function parseWebFlashcardLogsJsonl(raw: string): FlashcardReviewLog[] {
   const byId = new Map<string, FlashcardReviewLog>();
@@ -454,71 +465,61 @@ function serializeWebFlashcardLogsJsonl(logs: FlashcardReviewLog[]): string {
   return lines.length ? `${lines.join('\n')}\n` : '';
 }
 
-function webReadFlashcardLogsRaw(): string {
-  try {
-    return localStorage.getItem(FC_LOGS_KEY) || '';
-  } catch {
-    return '';
-  }
+async function webReadFlashcardLogsRaw(): Promise<string> {
+  if (memFcLogsRaw) return memFcLogsRaw;
+  const raw = await getWebStorage().loadFlashcardLogsRaw();
+  memFcLogsRaw = raw;
+  return raw;
 }
 
-function webWriteFlashcardLogsRaw(raw: string): void {
-  try {
-    if (!raw) localStorage.removeItem(FC_LOGS_KEY);
-    else localStorage.setItem(FC_LOGS_KEY, raw);
-  } catch {}
+async function webWriteFlashcardLogsRaw(raw: string): Promise<void> {
+  memFcLogsRaw = raw;
+  await getWebStorage().saveFlashcardLogsRaw(raw);
 }
 
-function webLoadSummaryAssets(summaryId: string): Record<string, string> {
+async function webLoadSummaryAssets(summaryId: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   if (DEMO_SUMMARY_ASSETS[summaryId]) Object.assign(out, DEMO_SUMMARY_ASSETS[summaryId]);
-  try {
-    const raw = localStorage.getItem(SUMMARY_ASSET_PREFIX + summaryId);
-    if (raw) Object.assign(out, JSON.parse(raw));
-  } catch {}
+  const stored = await getWebStorage().loadSummaryAssets(summaryId);
+  Object.assign(out, stored);
   const mem = memSummaryAssets.get(summaryId);
   if (mem) Object.assign(out, mem);
   return out;
 }
 
-function webSaveSummaryAssets(summaryId: string, assets: SummaryAssetFile[]) {
+async function webSaveSummaryAssets(summaryId: string, assets: SummaryAssetFile[]) {
   if (!VALID_SUMMARY_ID.test(summaryId)) return;
-  const cur = webLoadSummaryAssets(summaryId);
+  const cur = await webLoadSummaryAssets(summaryId);
   for (const a of assets) {
     const clean = sanitizeRelPath(a.relPath);
     if (!clean || !IMG_MIME_BY_EXT[extOf(clean)]) continue;
     cur[clean] = a.dataUrl;
   }
   memSummaryAssets.set(summaryId, cur);
-  try { localStorage.setItem(SUMMARY_ASSET_PREFIX + summaryId, JSON.stringify(cur)); } catch {}
+  await getWebStorage().saveSummaryAssets(summaryId, cur);
 }
 
-function webLoadAllSummaryAssets(): Record<string, Record<string, string>> {
+async function webLoadAllSummaryAssets(): Promise<Record<string, Record<string, string>>> {
   const all: Record<string, Record<string, string>> = {};
   for (const [id, map] of Object.entries(DEMO_SUMMARY_ASSETS)) {
     all[id] = { ...map };
   }
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || !k.startsWith(SUMMARY_ASSET_PREFIX)) continue;
-      const id = k.slice(SUMMARY_ASSET_PREFIX.length);
-      if (!VALID_SUMMARY_ID.test(id)) continue;
-      const parsed = JSON.parse(localStorage.getItem(k) || '{}');
-      if (parsed && typeof parsed === 'object') all[id] = { ...(all[id] || {}), ...parsed };
-    }
-  } catch {}
+  const stored = await getWebStorage().loadAllSummaryAssets();
+  for (const [id, map] of Object.entries(stored)) {
+    if (!VALID_SUMMARY_ID.test(id)) continue;
+    all[id] = { ...(all[id] || {}), ...map };
+  }
   for (const [id, map] of memSummaryAssets.entries()) {
     all[id] = { ...(all[id] || {}), ...map };
   }
   return all;
 }
 
-function webRestoreAllSummaryAssets(allAssets: Record<string, Record<string, string>>) {
+async function webRestoreAllSummaryAssets(allAssets: Record<string, Record<string, string>>) {
   for (const [id, map] of Object.entries(allAssets)) {
     if (!VALID_SUMMARY_ID.test(id) || !map) continue;
     const list = Object.entries(map).map(([relPath, dataUrl]) => ({ relPath, dataUrl }));
-    webSaveSummaryAssets(id, list);
+    await webSaveSummaryAssets(id, list);
   }
 }
 
@@ -544,48 +545,135 @@ function pickLocalFiles(accept: string, directory = false): Promise<File[]> {
   });
 }
 
-function webLoadAllPdfNotes(pdfs?: { path: string; name: string }[]): { entries: BackupPdfNotesEntry[]; skipped: string[] } {
+async function webLoadAllPdfNotes(pdfs?: { path: string; name: string }[]): Promise<{ entries: BackupPdfNotesEntry[]; skipped: string[] }> {
   const entries: BackupPdfNotesEntry[] = [];
   const skipped: string[] = [];
   const seen = new Set<string>();
-  const addFromPath = (p: string, name?: string) => {
+  const storedMap = await getWebStorage().loadAllPdfNotes();
+  const addFromPath = (p: string, notes: any[] | undefined, name?: string) => {
     const key = p.trim().toLowerCase();
     if (!key || seen.has(key)) return;
     seen.add(key);
-    try {
-      const raw = localStorage.getItem('vertice-pdf:' + p);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const fileName = p.split(/[\\/]/).pop() || name || 'documento.pdf';
-        entries.push({ path: p, fileName, notes: parsed });
-      }
-    } catch {
-      skipped.push(`Anotações de ${name || p}: falha ao ler`);
+    if (Array.isArray(notes) && notes.length > 0) {
+      const fileName = p.split(/[\\/]/).pop() || name || 'documento.pdf';
+      entries.push({ path: p, fileName, notes });
     }
   };
-  for (const item of pdfs || []) addFromPath(item.path, item.name);
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k || !k.startsWith('vertice-pdf:')) continue;
-      addFromPath(k.slice('vertice-pdf:'.length));
-    }
-  } catch {}
+  for (const item of pdfs || []) {
+    const notes = memPdfNotes.get(item.path) || storedMap[item.path];
+    addFromPath(item.path, notes, item.name);
+  }
+  for (const [p, notes] of Object.entries(storedMap)) {
+    addFromPath(p, notes);
+  }
+  for (const [p, notes] of memPdfNotes.entries()) {
+    addFromPath(p, notes);
+  }
   return { entries, skipped };
 }
 
-function webRestoreAllPdfNotes(entries: BackupPdfNotesEntry[]): { skipped: string[] } {
+async function webRestoreAllPdfNotes(entries: BackupPdfNotesEntry[]): Promise<{ skipped: string[] }> {
   const skipped: string[] = [];
   for (const entry of entries || []) {
     if (!entry?.path || !Array.isArray(entry.notes) || !entry.notes.length) continue;
-    try {
-      localStorage.setItem('vertice-pdf:' + entry.path, JSON.stringify(entry.notes));
-    } catch {
+    memPdfNotes.set(entry.path, entry.notes);
+    const res = await getWebStorage().savePdfNotes(entry.path, entry.notes);
+    if (!res.ok) {
       skipped.push(`Anotações de ${entry.fileName || entry.path}: falha ao gravar`);
     }
   }
   return { skipped };
+}
+
+/** Helpers exportados para testes automatizados de backup web (PC ↔ Celular) */
+export async function applyWebBackupExtrasWithStorage(
+  prepared: PreparedBackup,
+  storage: ReturnType<typeof createWebStorage>,
+): Promise<{ skipped: string[] }> {
+  const skipped: string[] = [];
+  if (prepared.allAssets && Object.keys(prepared.allAssets).length > 0) {
+    for (const [id, map] of Object.entries(prepared.allAssets)) {
+      if (!VALID_SUMMARY_ID.test(id) || !map) continue;
+      const existing = await storage.loadSummaryAssets(id);
+      const merged = { ...existing, ...map };
+      memSummaryAssets.set(id, merged);
+      const res = await storage.saveSummaryAssets(id, merged);
+      if (!res.ok) skipped.push(`resumos/${id}: falha ao salvar imagens`);
+    }
+  }
+  if (prepared.pdfNotes && prepared.pdfNotes.length > 0) {
+    for (const entry of prepared.pdfNotes) {
+      if (!entry?.path || !Array.isArray(entry.notes) || !entry.notes.length) continue;
+      memPdfNotes.set(entry.path, entry.notes);
+      const res = await storage.savePdfNotes(entry.path, entry.notes);
+      if (!res.ok) skipped.push(`Anotações de ${entry.fileName || entry.path}: falha ao gravar`);
+    }
+  }
+  if (prepared.flashcardImages && Object.keys(prepared.flashcardImages).length > 0) {
+    hydrateWebFcImageCache(prepared.flashcardImages);
+    const res = await storage.saveAllFlashcardImages(prepared.flashcardImages);
+    if (res.skipped.length) skipped.push(...res.skipped);
+  }
+  if (typeof prepared.flashcardLogsRaw === 'string') {
+    const parsed = parseWebFlashcardLogsJsonl(prepared.flashcardLogsRaw);
+    const serialized = serializeWebFlashcardLogsJsonl(parsed);
+    memFcLogsRaw = serialized;
+    await storage.saveFlashcardLogsRaw(serialized);
+  }
+  if (prepared.localPrefs) {
+    restoreLocalPrefs(prepared.localPrefs);
+  }
+  return { skipped };
+}
+
+export async function buildWebBackupWithStorage(
+  json: string,
+  storage: ReturnType<typeof createWebStorage>,
+  pdfs?: { path: string; name: string }[],
+): Promise<{ bytes: Uint8Array; skipped: string[]; isZip: boolean }> {
+  const storedAssets = await storage.loadAllSummaryAssets();
+  const allAssets: Record<string, Record<string, string>> = {};
+  for (const [id, map] of Object.entries(storedAssets)) {
+    if (VALID_SUMMARY_ID.test(id)) allAssets[id] = { ...map };
+  }
+  const storedFcImages = await storage.loadAllFlashcardImages();
+  const flashcardImages: Record<string, string> = { ...storedFcImages };
+  const flashcardLogsRaw = await storage.loadFlashcardLogsRaw();
+  const storedNotes = await storage.loadAllPdfNotes();
+  const pdfNotes: BackupPdfNotesEntry[] = [];
+  const seenPdf = new Set<string>();
+  for (const item of pdfs || []) {
+    const key = item.path.trim().toLowerCase();
+    if (!key || seenPdf.has(key)) continue;
+    const notes = storedNotes[item.path];
+    if (Array.isArray(notes) && notes.length > 0) {
+      seenPdf.add(key);
+      pdfNotes.push({ path: item.path, fileName: item.path.split(/[\\/]/).pop() || item.name || 'documento.pdf', notes });
+    }
+  }
+  for (const [p, notes] of Object.entries(storedNotes)) {
+    const key = p.trim().toLowerCase();
+    if (!key || seenPdf.has(key) || !notes.length) continue;
+    seenPdf.add(key);
+    pdfNotes.push({ path: p, fileName: p.split(/[\\/]/).pop() || 'documento.pdf', notes });
+  }
+  const prefs = snapshotLocalPrefs();
+  const hasExtra =
+    Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
+    Object.keys(flashcardImages).length > 0 ||
+    Object.keys(prefs).length > 0 ||
+    pdfNotes.length > 0 ||
+    Boolean(flashcardLogsRaw.trim());
+
+  if (hasExtra) {
+    const built = await buildBackupZip(json, allAssets, prefs, pdfNotes, {
+      flashcardLogsRaw,
+      flashcardImages,
+    });
+    return { bytes: built.bytes, skipped: built.skipped, isZip: true };
+  }
+  const enc = new TextEncoder();
+  return { bytes: enc.encode(json), skipped: [], isZip: false };
 }
 
 let webLastActivityAt = Date.now();
@@ -601,13 +689,45 @@ const web: Bridge = {
   platform: 'web',
   async load(): Promise<DataLoadResult> {
     try {
-      const s = localStorage.getItem(KEY);
-      if (s === null) return { status: 'missing' };
-      const parsed = JSON.parse(s);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { status: 'error', error: 'Dados salvos no navegador estão inválidos.' };
+      const storage = getWebStorage();
+      void storage.requestPersistence();
+      await storage.migrateFromLocalStorage();
+
+      // Hidrata imagens de flashcards e histórico do IndexedDB antes da UI renderizar
+      const [fcImgs, logsRaw, storedAssets, storedNotes, mainData] = await Promise.all([
+        storage.loadAllFlashcardImages().catch(() => ({})),
+        storage.loadFlashcardLogsRaw().catch(() => ''),
+        storage.loadAllSummaryAssets().catch(() => ({})),
+        storage.loadAllPdfNotes().catch(() => ({})),
+        storage.loadMainData(),
+      ]);
+
+      hydrateWebFcImageCache(fcImgs);
+      memFcLogsRaw = logsRaw;
+      for (const [id, map] of Object.entries(storedAssets)) memSummaryAssets.set(id, map);
+      for (const [p, notes] of Object.entries(storedNotes)) memPdfNotes.set(p, notes);
+
+      if (mainData !== null && mainData !== undefined) {
+        if (typeof mainData !== 'object' || Array.isArray(mainData)) {
+          return { status: 'error', error: 'Dados salvos no navegador estão inválidos.' };
+        }
+        void storage.checkSpaceWarning();
+        return { status: 'ok', data: mainData };
       }
-      return { status: 'ok', data: parsed };
+
+      // Fallback somente leitura se ainda restou algo no localStorage (ex.: erro de cota na migração)
+      try {
+        const legacy = localStorage.getItem(KEY);
+        if (legacy !== null) {
+          const parsed = JSON.parse(legacy);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { status: 'ok', data: parsed };
+          }
+          return { status: 'error', error: 'Dados salvos no navegador estão inválidos.' };
+        }
+      } catch {}
+
+      return { status: 'missing' };
     } catch (e: any) {
       return { status: 'error', error: String(e?.message || e) };
     }
@@ -617,31 +737,37 @@ const web: Bridge = {
     return { ok: true };
   },
   async save(data) {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(data));
-      return { ok: true };
-    } catch (e: any) {
-      return { ok: false, error: String(e?.message || e) };
-    }
+    return getWebStorage().saveMainData(data);
   },
-  saveSync(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch { return false; } },
+  saveSync(data) {
+    void getWebStorage().saveMainData(data);
+    return true;
+  },
+  async savePreMigrationBackup(key, data) {
+    return getWebStorage().savePreMigrationBackup(key, data);
+  },
   onDownload() { return () => {}; },
-  async openDataFolder() { return 'localStorage'; },
+  async openDataFolder() { return 'IndexedDB'; },
   async exportBackup(json, pdfs) {
     try {
       const stamp = new Date().toISOString().slice(0, 10);
-      const allAssets = webLoadAllSummaryAssets();
+      const storage = getWebStorage();
+      const allAssets = await webLoadAllSummaryAssets();
+      const storedFcImages = await storage.loadAllFlashcardImages();
+      const flashcardImages: Record<string, string> = { ...storedFcImages, ...getAllWebFcImages() };
       const prefs = snapshotLocalPrefs();
-      const pdfNotesRes = webLoadAllPdfNotes(pdfs);
-      const flashcardLogsRaw = webReadFlashcardLogsRaw();
+      const pdfNotesRes = await webLoadAllPdfNotes(pdfs);
+      const flashcardLogsRaw = await webReadFlashcardLogsRaw();
       const hasExtra =
         Object.values(allAssets).some((m) => Object.keys(m).length > 0) ||
+        Object.keys(flashcardImages).length > 0 ||
         Object.keys(prefs).length > 0 ||
         pdfNotesRes.entries.length > 0 ||
         Boolean(flashcardLogsRaw.trim());
       if (hasExtra) {
         const built = await buildBackupZip(json, allAssets, prefs, pdfNotesRes.entries, {
           flashcardLogsRaw,
+          flashcardImages,
         });
         downloadBlob(new Blob([built.bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `vertice-backup-${stamp}.zip`);
         return { ok: true, skipped: [...pdfNotesRes.skipped, ...built.skipped] };
@@ -662,21 +788,7 @@ const web: Bridge = {
     return { json: await f.text(), allAssets: {}, pdfNotes: [], skipped: [] };
   },
   async applyBackupExtras(prepared) {
-    const skipped: string[] = [];
-    if (prepared.allAssets && Object.keys(prepared.allAssets).length > 0) {
-      webRestoreAllSummaryAssets(prepared.allAssets);
-    }
-    if (prepared.pdfNotes && prepared.pdfNotes.length > 0) {
-      skipped.push(...webRestoreAllPdfNotes(prepared.pdfNotes).skipped);
-    }
-    if (typeof prepared.flashcardLogsRaw === 'string') {
-      const parsed = parseWebFlashcardLogsJsonl(prepared.flashcardLogsRaw);
-      webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(parsed));
-    }
-    if (prepared.localPrefs) {
-      restoreLocalPrefs(prepared.localPrefs);
-    }
-    return { skipped };
+    return applyWebBackupExtrasWithStorage(prepared, getWebStorage());
   },
   async pickBackupFolder() { return null; },
   async writeAutoBackup() { return { ok: false, error: 'Disponível apenas no app instalado.' }; },
@@ -690,10 +802,17 @@ const web: Bridge = {
     return true;
   },
   async external(url) { openExternalUrlSafe(url); return true; },
-  async clearWebData() { return true; },
+  async clearWebData() {
+    memSummaryAssets.clear();
+    memPdfNotes.clear();
+    memFcLogsRaw = '';
+    clearWebFcImageCache();
+    await getWebStorage().clearAll();
+    return true;
+  },
   syncWebKeybindings() {},
   async updateCheck() { return false; },
-  async updateGet() { return { state: 'disabled', version: null, notes: '', progress: 0, error: null, current: 'prévia', enabled: false, checkedAt: 0 }; },
+  async updateGet() { return { state: 'disabled', version: null, notes: '', progress: 0, error: null, current: 'web', enabled: false, checkedAt: 0 }; },
   async updateInstall() { return false; },
   onUpdate() { return () => {}; },
   async newsPci() { return { ok: false, error: 'web' }; },
@@ -704,25 +823,28 @@ const web: Bridge = {
   },
   async pdfRead(p) {
     const d = memPdfs.get(p);
-    return d ? { ok: true, data: d.slice(), mtime: 0 } : { ok: false, error: 'Na prévia, abra o PDF de novo pelo botão Abrir PDF.' };
+    return d ? { ok: true, data: d.slice(), mtime: 0 } : { ok: false, error: 'Os arquivos PDF ficam salvos no seu computador.' };
   },
   async pdfExists(p) { return memPdfs.has(p); },
-  async pdfNotesGet(p) { try { return JSON.parse(localStorage.getItem('vertice-pdf:' + p) || 'null'); } catch { return null; } },
+  async pdfNotesGet(p) {
+    if (memPdfNotes.has(p)) return memPdfNotes.get(p) || null;
+    const notes = await getWebStorage().loadPdfNotes(p);
+    if (notes) memPdfNotes.set(p, notes);
+    return notes;
+  },
   async pdfNotesSet(p, n) {
-    try {
-      if (!n || !n.length) localStorage.removeItem('vertice-pdf:' + p);
-      else localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n));
-    } catch {}
-    return true;
+    if (!n || !n.length) memPdfNotes.delete(p);
+    else memPdfNotes.set(p, n);
+    const res = await getWebStorage().savePdfNotes(p, n || []);
+    return res.ok;
   },
   pdfNotesSetSync(p, n) {
-    try {
-      if (!n || !n.length) localStorage.removeItem('vertice-pdf:' + p);
-      else localStorage.setItem('vertice-pdf:' + p, JSON.stringify(n));
-    } catch {}
+    if (!n || !n.length) memPdfNotes.delete(p);
+    else memPdfNotes.set(p, n);
+    void getWebStorage().savePdfNotes(p, n || []);
     return true;
   },
-  async pdfSave() { return { ok: false, error: 'Na prévia não dá para gravar arquivos. No app instalado, as marcações vão para o PDF.' }; },
+  async pdfSave() { return { ok: false, error: 'No modo web não dá para gravar arquivos PDF locais. No app do PC, as marcações vão para o PDF.' }; },
   async pdfReveal() { return false; },
   async pdfFromDrop(f) { return f.name.toLowerCase().endsWith('.pdf') ? keepFile(f) : null; },
   async audioPick() {
@@ -735,7 +857,7 @@ const web: Bridge = {
   },
   async audioRead(p) {
     const d = memAudio.get(p);
-    return d ? { ok: true, data: d.data.slice(), mime: d.mime } : { ok: false, error: 'Na prévia, selecione o arquivo de áudio novamente.' };
+    return d ? { ok: true, data: d.data.slice(), mime: d.mime } : { ok: false, error: 'Selecione o arquivo de áudio novamente.' };
   },
   async youtubeMeta(videoId) {
     try {
@@ -746,44 +868,55 @@ const web: Bridge = {
     } catch { return null; }
   },
   async fcLogsLoad() {
-    return parseWebFlashcardLogsJsonl(webReadFlashcardLogsRaw());
+    return parseWebFlashcardLogsJsonl(await webReadFlashcardLogsRaw());
   },
   async fcLogsAppend(log) {
     if (!log?.id) return false;
-    const prev = webReadFlashcardLogsRaw();
+    const prev = await webReadFlashcardLogsRaw();
     const sep = prev && !prev.endsWith('\n') ? '\n' : '';
-    webWriteFlashcardLogsRaw(`${prev}${sep}${JSON.stringify(log)}\n`);
+    await webWriteFlashcardLogsRaw(`${prev}${sep}${JSON.stringify(log)}\n`);
     return true;
   },
   async fcLogsDelete(id) {
     if (!id) return false;
-    const prev = webReadFlashcardLogsRaw();
+    const prev = await webReadFlashcardLogsRaw();
     const sep = prev && !prev.endsWith('\n') ? '\n' : '';
-    webWriteFlashcardLogsRaw(`${prev}${sep}${JSON.stringify({ op: 'del', id })}\n`);
+    await webWriteFlashcardLogsRaw(`${prev}${sep}${JSON.stringify({ op: 'del', id })}\n`);
     return true;
   },
   async fcLogsMigrate(logs) {
-    const existing = parseWebFlashcardLogsJsonl(webReadFlashcardLogsRaw());
+    const existing = parseWebFlashcardLogsJsonl(await webReadFlashcardLogsRaw());
     if (!logs?.length) return existing;
     const seen = new Set(existing.map((l) => l.id));
     const missing = logs.filter((l) => l?.id && !seen.has(l.id));
     if (!missing.length) return existing;
     const merged = [...existing, ...missing].sort((a, b) => (a.reviewedAt || 0) - (b.reviewedAt || 0));
-    webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(merged));
+    await webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(merged));
     return merged;
   },
   async fcLogsReplace(logs) {
-    webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(logs || []));
+    await webWriteFlashcardLogsRaw(serializeWebFlashcardLogsJsonl(logs || []));
     return true;
   },
   fcImageSaveSync(dataUrl) {
-    return typeof dataUrl === 'string' && dataUrl.trim() ? dataUrl.trim() : null;
+    const entry = dataUrlToFcImageEntry(dataUrl);
+    if (!entry) return typeof dataUrl === 'string' && dataUrl.trim() ? dataUrl.trim() : null;
+    if (entry.dataUrl) {
+      setWebFcImageCache(entry.fileName, entry.dataUrl);
+      void getWebStorage().saveFlashcardImage(entry.fileName, entry.dataUrl);
+    }
+    return entry.ref;
   },
   async fcImagesLoadAll() {
-    return { images: {}, skipped: [] };
+    const stored = await getWebStorage().loadAllFlashcardImages();
+    const merged = { ...stored, ...getAllWebFcImages() };
+    hydrateWebFcImageCache(merged);
+    return { images: merged, skipped: [] };
   },
-  async fcImagesRestoreAll() {
-    return { skipped: [] };
+  async fcImagesRestoreAll(images) {
+    hydrateWebFcImageCache(images);
+    const res = await getWebStorage().saveAllFlashcardImages(images);
+    return { skipped: res.skipped };
   },
   onWebOpen() { return () => {}; },
   onWebKey() { return () => {}; },
@@ -829,7 +962,7 @@ const web: Bridge = {
   onPowerPause() { return () => {}; },
   async getSystemIdleTime() { return Math.max(0, Math.floor((Date.now() - webLastActivityAt) / 1000)); },
   async summarySaveAssets(summaryId, assets) {
-    webSaveSummaryAssets(summaryId, assets);
+    await webSaveSummaryAssets(summaryId, assets);
     return true;
   },
   async summaryLoadAssets(summaryId) {
@@ -837,7 +970,7 @@ const web: Bridge = {
   },
   async summaryDeleteAssets(summaryId) {
     memSummaryAssets.delete(summaryId);
-    try { localStorage.removeItem(SUMMARY_ASSET_PREFIX + summaryId); } catch {}
+    await getWebStorage().deleteSummaryAssets(summaryId);
     return true;
   },
   async summaryPickImages() {
@@ -956,7 +1089,7 @@ const web: Bridge = {
     return { sourceName: rootName, items };
   },
   async summaryExport({ summaryId, fileName, markdown }) {
-    const assets = webLoadSummaryAssets(summaryId);
+    const assets = await webLoadSummaryAssets(summaryId);
     if (Object.keys(assets).length > 0) {
       const bytes = await buildSummaryZip(fileName, markdown, assets);
       downloadBlob(new Blob([bytes.buffer as ArrayBuffer], { type: 'application/zip' }), `${fileName}.zip`);

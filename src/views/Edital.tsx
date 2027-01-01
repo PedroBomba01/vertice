@@ -1,6 +1,7 @@
 import { Suspense, lazy, useMemo, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   BookOpenCheck,
   ChevronRight,
@@ -27,6 +28,7 @@ import { INKS, fmtMinutes, inkHex, parseEdital, pct, subjectStats } from '../lib
 import { Check, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { aggregateQuestionStats, questionAccuracyColor } from '../lib/questionReview';
+import { useIsMobile } from '../lib/useIsMobile';
 
 const TopicClassroom = lazy(() => import('./TopicClassroom'));
 
@@ -37,14 +39,17 @@ export default function Edital() {
   const editalPdfId = useStore((s) => s.data.editalPdfId);
   const selectedId = useStore((s) => s.subjectId);
   const topicId = useStore((s) => s.topicId);
+  const mobileSubjectOpen = useStore((s) => s.mobileSubjectOpen);
   const {
     selectSubject,
+    setMobileSubjectOpen,
     addPdfs,
     openPdf,
     setEditalPdf,
     notify,
   } = useStore.getState();
 
+  const isMobile = useIsMobile();
   const [modal, setModal] = useState<null | 'new' | 'import' | { edit: Subject }>(null);
   const importMenu = useMenu();
 
@@ -98,6 +103,123 @@ export default function Edital() {
         `${totals.all} ${totals.all === 1 ? 'assunto' : 'assuntos'}`,
         `${totalPct}% do edital`,
       ].join(' · ');
+
+  const openMobileAddMenu = (e: React.MouseEvent) => {
+    importMenu.open(e, [
+      { label: 'Nova matéria', icon: <Plus />, onClick: () => setModal('new') },
+      { label: 'Importar texto do edital', icon: <Upload />, onClick: () => setModal('import') },
+    ]);
+  };
+
+  if (isMobile) {
+    // Nível 3: Assunto em tela inteira
+    if (subject && activeTopic) {
+      return (
+        <div className="page edital-page m-edital-topic-page">
+          <Suspense fallback={null}>
+            <TopicClassroom key={`${subject.id}:${activeTopic.id}`} subject={subject} topic={activeTopic} />
+          </Suspense>
+        </div>
+      );
+    }
+
+    // Nível 2: Lista de assuntos da matéria (C3)
+    if (subject && mobileSubjectOpen) {
+      return (
+        <div className="page edital-page m-edital-subj-page">
+          <SubjectPanel
+            key={subject.id}
+            subject={subject}
+            minutes={sessions.filter((x) => x.subjectId === subject.id).reduce((a, b) => a + b.minutes, 0)}
+            onEdit={() => setModal({ edit: subject })}
+            isMobile
+            onBack={() => setMobileSubjectOpen(false)}
+          />
+          {modal && typeof modal === 'object' && <SubjectModal subject={modal.edit} onClose={() => setModal(null)} />}
+        </div>
+      );
+    }
+
+    // Nível 1: Lista de matérias (C2)
+    return (
+      <div className="page edital-page m-edital-list-page">
+        <div className="m-top-head">
+          <div>
+            <h1>Matérias</h1>
+            <p className="m-head-sub">
+              {subjects.length === 0
+                ? 'Organize seu edital por matéria e assunto.'
+                : `${totals.all} ${totals.all === 1 ? 'assunto' : 'assuntos'} · ${totalPct}% do edital`}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="m-icon-box"
+            onClick={openMobileAddMenu}
+            aria-label="Adicionar ou importar matéria"
+            title="Adicionar ou importar matéria"
+          >
+            <Plus size={19} />
+          </button>
+        </div>
+
+        {!subjects.length ? (
+          <Empty
+            icon={<BookOpenCheck size={20} />}
+            title="Monte suas matérias"
+            text="Crie as matérias uma a uma ou importe o conteúdo programático inteiro."
+          >
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button type="button" className="btn" onClick={() => setModal('import')}><Upload />Importar edital</button>
+              <button type="button" className="btn primary" onClick={() => setModal('new')}><Plus />Nova matéria</button>
+            </div>
+          </Empty>
+        ) : (
+          <div className="m-subj-list">
+            {subjects.map((s) => {
+              const st = subjectStats(s);
+              const p = Math.round(st.progress * 100);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="m-subj-card"
+                  style={inkVar(s.ink)}
+                  onClick={() => {
+                    selectSubject(s.id);
+                    setMobileSubjectOpen(true);
+                  }}
+                >
+                  <span className="m-subj-card-top">
+                    <i className="dot" style={inkVar(s.ink)} />
+                    <span className="m-subj-name">{s.name}</span>
+                    <span className="m-subj-pct num">{p}%</span>
+                    <ChevronRight size={16} className="m-subj-chev" />
+                  </span>
+                  <span className="subj-item-bar">
+                    <i style={{ width: `${p}%`, background: 'var(--ink)' }} />
+                  </span>
+                  <span className="m-subj-sub num">
+                    {st.done} de {st.total}
+                    {s.weight !== 1 ? ` · peso ${s.weight}` : ''}
+                  </span>
+                </button>
+              );
+            })}
+            <div className="m-edital-weighted">
+              <span>Ponderado pelos pesos</span>
+              <b className="num">{Math.round(totals.weighted * 100)}%</b>
+            </div>
+          </div>
+        )}
+
+        {modal === 'new' && <SubjectModal onClose={() => setModal(null)} />}
+        {modal === 'import' && <ImportModal onClose={() => setModal(null)} defaultSubject={subject?.id} />}
+        {modal && typeof modal === 'object' && <SubjectModal subject={modal.edit} onClose={() => setModal(null)} />}
+        {importMenu.node}
+      </div>
+    );
+  }
 
   return (
     <div className="page edital-page">
@@ -192,7 +314,19 @@ export default function Edital() {
   );
 }
 
-function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes: number; onEdit: () => void }) {
+function SubjectPanel({
+  subject,
+  minutes,
+  onEdit,
+  isMobile = false,
+  onBack,
+}: {
+  subject: Subject;
+  minutes: number;
+  onEdit: () => void;
+  isMobile?: boolean;
+  onBack?: () => void;
+}) {
   const pdfs = useStore((s) => s.data.pdfs) || [];
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
@@ -321,15 +455,17 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     },
   ]);
 
-  const topicMenu = (e: React.MouseEvent, t: Topic) => menu.open(e, [
+  const topicMenu = (e: React.MouseEvent, t: Topic, idx: number) => menu.open(e, [
     { label: 'Abrir assunto', icon: <BookOpenCheck />, onClick: () => openTopic(subject.id, t.id) },
-    { label: 'Ir para PDFs', icon: <FileText />, onClick: () => openTopic(subject.id, t.id, { tab: 'pdfs' }) },
+    ...(isMobile ? [] : [{ label: 'Ir para PDFs', icon: <FileText />, onClick: () => openTopic(subject.id, t.id, { tab: 'pdfs' }) }]),
     { label: 'Ir para resumos', icon: <NotebookText />, onClick: () => openTopic(subject.id, t.id, { tab: 'resumos' }) },
     { label: 'Ir para questões', icon: <ListChecks />, onClick: () => openTopic(subject.id, t.id, { tab: 'questoes' }) },
     'sep',
     { label: 'Renomear', icon: <Pencil />, onClick: () => setEditing(t.id) },
     { label: 'Avançar nível', icon: <IndentIncrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.min(2, t.level + 1) }) },
     { label: 'Recuar nível', icon: <IndentDecrease />, onClick: () => updateTopic(subject.id, t.id, { level: Math.max(0, t.level - 1) }) },
+    ...(isMobile && idx > 0 ? [{ label: 'Mover para cima', icon: <ArrowUp />, onClick: () => moveTopic(subject.id, idx, idx - 1) }] : []),
+    ...(isMobile && idx < subject.topics.length - 1 ? [{ label: 'Mover para baixo', icon: <ArrowDown />, onClick: () => moveTopic(subject.id, idx, idx + 1) }] : []),
     'sep',
     {
       label: 'Excluir assunto',
@@ -352,59 +488,85 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   ].join(' · ');
 
   return (
-    <section className="subj-panel" style={inkVar(subject.ink)} aria-label={subject.name}>
-      <div className="subj-head">
-        <div className="title-row">
-          <div className="subj-title-inline">
-            <h2 className="subj-name-wrap">
-              <span className="subj-name-sizer" aria-hidden="true">{subject.name || 'Matéria'}</span>
-              <input
-                className="inline-edit"
-                value={subject.name}
-                onChange={(e) => updateSubject(subject.id, { name: e.target.value })}
-                aria-label="Nome da matéria"
-              />
-            </h2>
-            <span className="subj-meta-inline num">{subjMetaText}</span>
+    <section className={`subj-panel${isMobile ? ' m-subj-panel' : ''}`} style={inkVar(subject.ink)} aria-label={subject.name}>
+      {isMobile ? (
+        <div className="m-subj-head">
+          <div className="m-nav-bar">
+            <button type="button" className="m-icon-box" onClick={onBack} aria-label="Voltar para matérias">
+              <ArrowLeft size={18} />
+            </button>
+            <h1 className="m-nav-title">{subject.name}</h1>
+            <button type="button" className="m-icon-box" onClick={subjectMenu} aria-label="Opções da matéria">
+              <MoreHorizontal size={18} />
+            </button>
           </div>
-          <button type="button" className="btn icon-only-btn" onClick={subjectMenu} aria-label="Opções da matéria" title="Opções da matéria">
-            <MoreHorizontal size={15} />
-          </button>
+          <div className="m-subj-prog-row">
+            <span className="num">{st.done} de {st.total}</span>
+            <div className="progress-line"><i style={{ width: `${st.progress * 100}%` }} /></div>
+            <span className="num">{minutes ? fmtMinutes(minutes) : '0 min'}</span>
+          </div>
+          <div className="seg m-full-seg" role="group" aria-label="Filtro">
+            <button aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>Todos</button>
+            <button aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>Pendentes</button>
+            <button aria-pressed={filter === 'done'} onClick={() => setFilter('done')}>Estudados</button>
+          </div>
         </div>
-        {subjectPdfs.length > 0 && (
-          <div className="edital-pdfs" aria-label="PDFs gerais da matéria">
-            {subjectPdfs.map((p) => {
-              const exCount = (p.excerpts || []).filter((ex) => ex.subjectId === subject.id).length;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="edital-pdf-btn"
-                  onClick={() => openPdf(p.id)}
-                  title={`Abrir PDF: ${p.name}${exCount ? ` (${exCount} ${exCount === 1 ? 'trecho vinculado' : 'trechos vinculados'})` : ''}`}
-                >
-                  <FileText size={13} />
-                  <span>{p.name}</span>
-                  {exCount > 0 && <em className="pg num">{exCount}</em>}
-                </button>
-              );
-            })}
+      ) : (
+        <>
+          <div className="subj-head">
+            <div className="title-row">
+              <div className="subj-title-inline">
+                <h2 className="subj-name-wrap">
+                  <span className="subj-name-sizer" aria-hidden="true">{subject.name || 'Matéria'}</span>
+                  <input
+                    className="inline-edit"
+                    value={subject.name}
+                    onChange={(e) => updateSubject(subject.id, { name: e.target.value })}
+                    aria-label="Nome da matéria"
+                  />
+                </h2>
+                <span className="subj-meta-inline num">{subjMetaText}</span>
+              </div>
+              <button type="button" className="btn icon-only-btn" onClick={subjectMenu} aria-label="Opções da matéria" title="Opções da matéria">
+                <MoreHorizontal size={15} />
+              </button>
+            </div>
+            {subjectPdfs.length > 0 && (
+              <div className="edital-pdfs" aria-label="PDFs gerais da matéria">
+                {subjectPdfs.map((p) => {
+                  const exCount = (p.excerpts || []).filter((ex) => ex.subjectId === subject.id).length;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="edital-pdf-btn"
+                      onClick={() => openPdf(p.id)}
+                      title={`Abrir PDF: ${p.name}${exCount ? ` (${exCount} ${exCount === 1 ? 'trecho vinculado' : 'trechos vinculados'})` : ''}`}
+                    >
+                      <FileText size={13} />
+                      <span>{p.name}</span>
+                      {exCount > 0 && <em className="pg num">{exCount}</em>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            <div className="progress-line"><i style={{ width: `${st.progress * 100}%` }} /></div>
           </div>
-        )}
-        <div className="progress-line"><i style={{ width: `${st.progress * 100}%` }} /></div>
-      </div>
 
-      <div className="toolbar">
-        <div className="search">
-          <Search />
-          <input className="field" placeholder="Buscar assunto" value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-        <div className="seg" role="group" aria-label="Filtro">
-          <button aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>Todos<span className="count">{st.total}</span></button>
-          <button aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>Pendentes<span className="count">{st.total - st.done}</span></button>
-          <button aria-pressed={filter === 'done'} onClick={() => setFilter('done')}>Estudados<span className="count">{st.done}</span></button>
-        </div>
-      </div>
+          <div className="toolbar">
+            <div className="search">
+              <Search />
+              <input className="field" placeholder="Buscar assunto" value={q} onChange={(e) => setQ(e.target.value)} />
+            </div>
+            <div className="seg" role="group" aria-label="Filtro">
+              <button aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>Todos<span className="count">{st.total}</span></button>
+              <button aria-pressed={filter === 'open'} onClick={() => setFilter('open')}>Pendentes<span className="count">{st.total - st.done}</span></button>
+              <button aria-pressed={filter === 'done'} onClick={() => setFilter('done')}>Estudados<span className="count">{st.done}</span></button>
+            </div>
+          </div>
+        </>
+      )}
 
       <div className="topics" role="table" aria-label="Assuntos">
         <div className="topics-head" role="row">
@@ -437,14 +599,14 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
               key={t.id}
               className={cls}
               role="row"
-              draggable={!q && filter === 'all' && editing !== t.id}
-              onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); setDrag({ from: i, over: null, after: false }); }}
-              onDragOver={(e) => { if (!drag) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setDrag({ ...drag, over: i, after: e.clientY > r.top + r.height / 2 }); }}
-              onDrop={(e) => { e.preventDefault(); if (drag && drag.over !== null) { let to = drag.over + (drag.after ? 1 : 0); if (drag.from < to) to--; if (to !== drag.from) moveTopic(subject.id, drag.from, to); } setDrag(null); }}
+              draggable={!isMobile && !q && filter === 'all' && editing !== t.id}
+              onDragStart={(e) => { if (isMobile) return; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); setDrag({ from: i, over: null, after: false }); }}
+              onDragOver={(e) => { if (isMobile || !drag) return; e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); setDrag({ ...drag, over: i, after: e.clientY > r.top + r.height / 2 }); }}
+              onDrop={(e) => { if (isMobile) return; e.preventDefault(); if (drag && drag.over !== null) { let to = drag.over + (drag.after ? 1 : 0); if (drag.from < to) to--; if (to !== drag.from) moveTopic(subject.id, drag.from, to); } setDrag(null); }}
               onDragEnd={() => setDrag(null)}
-              onContextMenu={(e) => topicMenu(e, t)}
+              onContextMenu={(e) => topicMenu(e, t, i)}
             >
-              <GripVertical size={14} className="grip" />
+              {!isMobile && <GripVertical size={14} className="grip" />}
               <div className="topic-check-cell">
                 <Check on={t.done} onChange={(v) => updateTopic(subject.id, t.id, { done: v })} ink={subject.ink} label={t.title} />
               </div>
@@ -481,38 +643,53 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                     )}
                   </span>
                 )}
-              </div>
-              <div
-                className="topic-col-q num"
-                onClick={() => editing !== t.id && openTopic(subject.id, t.id, { tab: 'questoes' })}
-              >
-                {acc && acc.pct !== null ? (
-                  <span
-                    className="topic-acc-txt"
-                    style={{ color: questionAccuracyColor(acc.pct) }}
-                    title={`${acc.correct} ${acc.correct === 1 ? 'acerto' : 'acertos'} em ${acc.total} ${acc.total === 1 ? 'questão' : 'questões'}`}
-                  >
-                    {acc.pct}% de acerto
+                {isMobile && editing !== t.id && (
+                  <span className="m-topic-sub num">
+                    {acc && acc.pct !== null && (
+                      <span style={{ color: questionAccuracyColor(acc.pct), fontWeight: 500 }}>
+                        {acc.pct}% de acerto
+                      </span>
+                    )}
+                    {acc && acc.pct !== null && matParts.length > 0 && ' · '}
+                    {matParts.length > 0 ? matParts.join(' · ') : (!acc || acc.pct === null ? 'sem material' : '')}
                   </span>
-                ) : (
-                  <span className="faint">sem questões</span>
                 )}
               </div>
-              <div
-                className="topic-col-mat num"
-                onClick={() => editing !== t.id && openTopic(subject.id, t.id)}
-              >
-                {matParts.length > 0 ? (
-                  <span>{matParts.join(' · ')}</span>
-                ) : (
-                  <span className="faint">sem material</span>
-                )}
-              </div>
+              {!isMobile && (
+                <>
+                  <div
+                    className="topic-col-q num"
+                    onClick={() => editing !== t.id && openTopic(subject.id, t.id, { tab: 'questoes' })}
+                  >
+                    {acc && acc.pct !== null ? (
+                      <span
+                        className="topic-acc-txt"
+                        style={{ color: questionAccuracyColor(acc.pct) }}
+                        title={`${acc.correct} ${acc.correct === 1 ? 'acerto' : 'acertos'} em ${acc.total} ${acc.total === 1 ? 'questão' : 'questões'}`}
+                      >
+                        {acc.pct}% de acerto
+                      </span>
+                    ) : (
+                      <span className="faint">sem questões</span>
+                    )}
+                  </div>
+                  <div
+                    className="topic-col-mat num"
+                    onClick={() => editing !== t.id && openTopic(subject.id, t.id)}
+                  >
+                    {matParts.length > 0 ? (
+                      <span>{matParts.join(' · ')}</span>
+                    ) : (
+                      <span className="faint">sem material</span>
+                    )}
+                  </div>
+                </>
+              )}
               <div className="topic-end-cell">
                 <button
                   type="button"
                   className="icon-btn sm topic-more-btn"
-                  onClick={(e) => { e.stopPropagation(); topicMenu(e, t); }}
+                  onClick={(e) => { e.stopPropagation(); topicMenu(e, t, i); }}
                   aria-label="Opções do assunto"
                   title="Opções do assunto"
                 >

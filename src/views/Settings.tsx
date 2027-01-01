@@ -23,6 +23,8 @@ import { ask } from '../lib/confirm';
 import Shortcuts from './Shortcuts';
 import { getBindingLabel } from '../lib/keybindings';
 import { useUpdate, updateText } from '../lib/update';
+import { applyPwaUpdate, checkForPwaUpdate, usePwa } from '../lib/pwa';
+import { PwaInstallPromptCard } from '../components/PwaBanners';
 
 type SettingsTabId = 'geral' | 'flashcards' | 'atalhos' | 'dados' | 'atualizacoes';
 
@@ -580,7 +582,42 @@ function FormatColorPicker({
 
 function UpdatesSection() {
   const u = useUpdate((x) => x.s);
+  const pwa = usePwa();
   const releaseUrl = u?.releaseUrl || 'https://github.com/PedroBomba01/vertice/releases/latest';
+
+  if (!bridge.native) {
+    return (
+      <section className="set-group">
+        <h2 className="sec">Versão web e aplicativo</h2>
+        <p>No navegador ou celular, o Vértice funciona sem internet e avisa quando houver versão nova.</p>
+        <div className="set-row">
+          <div>
+            <div className="t">Versão web</div>
+            <div className="d">
+              {pwa.updateReady
+                ? 'Nova versão pronta para aplicar.'
+                : pwa.offline
+                  ? 'Sem internet — usando versão salva no aparelho.'
+                  : 'Você está na versão mais recente.'}
+            </div>
+          </div>
+          <div className="c">
+            {pwa.updateReady ? (
+              <button className="btn primary" disabled={pwa.updating} onClick={() => void applyPwaUpdate()}>
+                {pwa.updating ? 'Atualizando...' : 'Atualizar'}
+              </button>
+            ) : (
+              <button className="btn" disabled={pwa.offline} onClick={() => checkForPwaUpdate()}>
+                Procurar atualizações
+              </button>
+            )}
+          </div>
+        </div>
+        <PwaInstallPromptCard />
+      </section>
+    );
+  }
+
   return (
     <section className="set-group">
       <h2 className="sec">Atualizações</h2>

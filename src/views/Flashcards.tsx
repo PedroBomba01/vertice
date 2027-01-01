@@ -7,11 +7,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
 } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   ArrowUpDown,
   CheckCircle2,
   ChevronDown,
@@ -98,6 +101,8 @@ import { ask } from '../lib/confirm';
 import { AnkiTransferModal } from '../components/FlashcardModal';
 import { FlashcardImageResizer } from '../components/FlashcardImageResizer';
 import { ImageOcclusionView } from '../components/ImageOcclusion';
+import { getWebFcImageVersion, subscribeWebFcImages } from '../lib/fcImageCache';
+import { useIsMobile } from '../lib/useIsMobile';
 import { handleFlashcardRichCopy } from '../lib/flashcardCopy';
 import {
   detectStudyContextFromWebSignals,
@@ -254,6 +259,9 @@ export default function Flashcards({
   const rawFcSettings = useStore((s) => s.data.settings.flashcards);
   const fcSettings = useMemo(() => resolveFlashcardSettings(rawFcSettings), [rawFcSettings]);
   const colorVars = useMemo(() => flashcardColorVars(fcSettings, theme) as CSSProperties, [fcSettings, theme]);
+  const isMobile = useIsMobile();
+  const fcImgVersion = useSyncExternalStore(subscribeWebFcImages, getWebFcImageVersion, getWebFcImageVersion);
+  void fcImgVersion;
 
   const {
     go,
@@ -290,6 +298,13 @@ export default function Flashcards({
     return () => {
       if (active) useStore.getState().setFlashcardReviewActive(false);
     };
+  }, [reviewScope]);
+
+  useEffect(() => {
+    if (!reviewScope) return;
+    const onMobileBack = () => setReviewScope(null);
+    window.addEventListener('vertice:mobile-back', onMobileBack);
+    return () => window.removeEventListener('vertice:mobile-back', onMobileBack);
   }, [reviewScope]);
   const [transferModal, setTransferModal] = useState<{ tab: 'import' | 'export'; scope?: string } | null>(null);
   const [openMenuDeckId, setOpenMenuDeckId] = useState<string | null>(null);
@@ -885,34 +900,69 @@ export default function Flashcards({
   const content = (
     <div className="fc-page" style={colorVars}>
       {!embedded && (
-        <div className="page-head">
-          <div>
+        isMobile ? (
+          <div className="m-top-head fc-m-head">
             <h1>Flashcards</h1>
-          </div>
-          <div className="actions">
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}
-              title="Importar do Anki ou exportar baralhos"
-              aria-label="Importar ou exportar para o Anki"
-            >
-              <ArrowUpDown size={16} />
-            </button>
-            <button type="button" className="btn" onClick={openNew}>
-              <Plus size={14} />Novo card
-            </button>
-            {globalDue.totalDue > 0 && (
+            <div className="fc-m-head-acts">
               <button
                 type="button"
-                className="btn primary"
-                onClick={() => startReview({ label: 'Todos os baralhos' })}
+                className="m-icon-box"
+                onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}
+                title="Importar ou exportar Anki"
+                aria-label="Importar ou exportar Anki"
               >
-                <Play size={14} />Revisar agora ({globalDue.totalDue})
+                <ArrowUpDown size={17} />
               </button>
-            )}
+              <button
+                type="button"
+                className="m-icon-box"
+                onClick={openNew}
+                title="Novo card"
+                aria-label="Novo card"
+              >
+                <Plus size={18} />
+              </button>
+              {globalDue.totalDue > 0 && (
+                <button
+                  type="button"
+                  className="btn primary fc-m-rev-btn"
+                  onClick={() => startReview({ label: 'Todos os baralhos' })}
+                >
+                  <Play size={14} />Revisar ({globalDue.totalDue})
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="page-head">
+            <div>
+              <h1>Flashcards</h1>
+            </div>
+            <div className="actions">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setTransferModal({ tab: 'import', scope: scopeSubjectId })}
+                title="Importar do Anki ou exportar baralhos"
+                aria-label="Importar ou exportar para o Anki"
+              >
+                <ArrowUpDown size={16} />
+              </button>
+              <button type="button" className="btn" onClick={openNew}>
+                <Plus size={14} />Novo card
+              </button>
+              {globalDue.totalDue > 0 && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => startReview({ label: 'Todos os baralhos' })}
+                >
+                  <Play size={14} />Revisar agora ({globalDue.totalDue})
+                </button>
+              )}
+            </div>
+          </div>
+        )
       )}
 
       {embedded && (
@@ -1016,7 +1066,7 @@ export default function Flashcards({
           {tab === 'baralhos' && !scopeTopicId ? (
             <>
             <div className="fc-decks">
-              {decks.map((d) => {
+              {decks.map((d, deckIdx) => {
                 const progress = d.total > 0 ? d.mastered / d.total : 0;
                 const menuOpen = openMenuDeckId === d.id;
                 const isDragging = deckDrag?.fromId === d.id;
@@ -1036,7 +1086,7 @@ export default function Flashcards({
                     key={d.id}
                     className={rowClass}
                     style={{ '--fc-deck-depth': d.depth } as CSSProperties}
-                    draggable={canDragDecks && !menuOpen && !renameDeck && !settingsDeck}
+                    draggable={!isMobile && canDragDecks && !menuOpen && !renameDeck && !settingsDeck}
                     onDragStart={(e) => {
                       if (!canDragDecks) return;
                       setOpenMenuDeckId(null);
@@ -1185,6 +1235,32 @@ export default function Flashcards({
                             >
                               <Pencil size={14} />Renomear
                             </button>
+                            {isMobile && deckIdx > 0 && canDragDecks && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="fc-deck-menu-item"
+                                onClick={() => {
+                                  setOpenMenuDeckId(null);
+                                  moveFlashcardDeckHierarchy(deckTree.orderedIds, d.id, decks[deckIdx - 1].id, 'before');
+                                }}
+                              >
+                                <ArrowUp size={14} />Mover para cima
+                              </button>
+                            )}
+                            {isMobile && deckIdx < decks.length - 1 && canDragDecks && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="fc-deck-menu-item"
+                                onClick={() => {
+                                  setOpenMenuDeckId(null);
+                                  moveFlashcardDeckHierarchy(deckTree.orderedIds, d.id, decks[deckIdx + 1].id, 'after');
+                                }}
+                              >
+                                <ArrowDown size={14} />Mover para baixo
+                              </button>
+                            )}
                             {d.depth > 0 && (
                               <button
                                 type="button"
@@ -2709,6 +2785,9 @@ function ReviewSession({
   const initialTotalRef = useRef<number>(0);
   const transitionTimerRef = useRef<number | null>(null);
   const pendingCommitRef = useRef<(() => void) | null>(null);
+  const isMobile = useIsMobile();
+  const fcImgVersion = useSyncExternalStore(subscribeWebFcImages, getWebFcImageVersion, getWebFcImageVersion);
+  void fcImgVersion;
   const cardCtxMenu = useMenu();
 
   const flushPendingTransition = () => {
@@ -3232,37 +3311,90 @@ function ReviewSession({
     cardCtxMenu.open(e, items);
   };
 
+  const openMobileReviewMenu = (e: React.MouseEvent) => {
+    const items: MenuItem[] = [
+      {
+        label: isPaper ? 'Estilo: Tema do app' : 'Estilo: Papel claro',
+        icon: <Settings2 />,
+        onClick: () => onChangeCardStyle(isPaper ? 'theme' : 'paper'),
+      },
+      {
+        label: 'Diminuir fonte',
+        icon: <ArrowDown />,
+        onClick: () => onChangeFontScale(Math.max(FC_FONT_SCALE_MIN, Number(((fcSettings.fontScale ?? 1) - 0.1).toFixed(2)))),
+      },
+      {
+        label: 'Aumentar fonte',
+        icon: <ArrowUp />,
+        onClick: () => onChangeFontScale(Math.min(FC_FONT_SCALE_MAX, Number(((fcSettings.fontScale ?? 1) + 0.1).toFixed(2)))),
+      },
+    ];
+    if (currentCard) {
+      items.push(
+        'sep',
+        {
+          label: 'Editar card',
+          icon: <Pencil />,
+          onClick: () => openFlashcardModal({ editCard: currentCard }),
+        },
+        {
+          label: 'Pular nesta sessão',
+          icon: <SkipForward />,
+          onClick: handleSkip,
+        },
+        {
+          label: 'Suspender card',
+          icon: <PauseCircle />,
+          onClick: () => {
+            onToggleSuspend(currentCard.id);
+            setNow(Date.now());
+          },
+        },
+      );
+      if (currentCard.reps > 0) {
+        items.push({
+          label: 'Reiniciar progresso',
+          icon: <RotateCcw />,
+          onClick: async () => {
+            if (await ask('Reiniciar este card?', { text: 'O intervalo será zerado para Novo.', action: 'Reiniciar' })) {
+              onReset(currentCard.id);
+              setNow(Date.now());
+            }
+          },
+        });
+      }
+      items.push(
+        'sep',
+        {
+          label: 'Excluir card',
+          icon: <Trash2 />,
+          danger: true,
+          onClick: async () => {
+            const ok = await ask('Excluir este flashcard?', {
+              text: 'Esta ação não pode ser desfeita.',
+              action: 'Excluir',
+              danger: true,
+            });
+            if (ok) {
+              onDeleteCard(currentCard.id);
+              setRevealed(false);
+              setNow(Date.now());
+            }
+          },
+        },
+      );
+    }
+    cardCtxMenu.open(e, items);
+  };
+
   return (
     <div className="fc-review-shell" onContextMenu={handleReviewContextMenu}>
-      <div className="fc-review-top">
-        <div className="fc-review-meta">
-          <button type="button" className="btn sm" onClick={onExit}>
-            <ArrowLeft size={14} />Voltar
+      {isMobile ? (
+        <div className="fc-review-top fc-m-review-top">
+          <button type="button" className="m-icon-box" onClick={onExit} aria-label="Voltar aos baralhos">
+            <ArrowLeft size={18} />
           </button>
-          <span className="sep">·</span>
-          <span>{scope.label}</span>
-        </div>
-        <div className="fc-review-right">
-          <div className="fc-style-ctrl" role="group" aria-label="Estilo do cartão">
-            <button
-              type="button"
-              className="fc-font-btn"
-              aria-pressed={isPaper}
-              onClick={() => onChangeCardStyle('paper')}
-              title="Cartão em papel claro com cabeçalho azul"
-            >
-              Papel
-            </button>
-            <button
-              type="button"
-              className="fc-font-btn"
-              aria-pressed={!isPaper}
-              onClick={() => onChangeCardStyle('theme')}
-              title="Cartão seguindo o tema do app"
-            >
-              Tema
-            </button>
-          </div>
+          <span className="fc-m-review-title">{scope.label}</span>
           <div className="fc-queue-counters num" title="Novos · Aprendendo · Revisão">
             <span className={`q-new${currentCard?.state === 'new' ? ' q-cur' : ''}`}>
               {queueCounts.newCount}
@@ -3274,8 +3406,54 @@ function ReviewSession({
               {queueCounts.revCount}
             </span>
           </div>
+          <button type="button" className="m-icon-box" onClick={openMobileReviewMenu} aria-label="Opções do cartão">
+            <MoreHorizontal size={18} />
+          </button>
         </div>
-      </div>
+      ) : (
+        <div className="fc-review-top">
+          <div className="fc-review-meta">
+            <button type="button" className="btn sm" onClick={onExit}>
+              <ArrowLeft size={14} />Voltar
+            </button>
+            <span className="sep">·</span>
+            <span>{scope.label}</span>
+          </div>
+          <div className="fc-review-right">
+            <div className="fc-style-ctrl" role="group" aria-label="Estilo do cartão">
+              <button
+                type="button"
+                className="fc-font-btn"
+                aria-pressed={isPaper}
+                onClick={() => onChangeCardStyle('paper')}
+                title="Cartão em papel claro com cabeçalho azul"
+              >
+                Papel
+              </button>
+              <button
+                type="button"
+                className="fc-font-btn"
+                aria-pressed={!isPaper}
+                onClick={() => onChangeCardStyle('theme')}
+                title="Cartão seguindo o tema do app"
+              >
+                Tema
+              </button>
+            </div>
+            <div className="fc-queue-counters num" title="Novos · Aprendendo · Revisão">
+              <span className={`q-new${currentCard?.state === 'new' ? ' q-cur' : ''}`}>
+                {queueCounts.newCount}
+              </span>
+              <span className={`q-learn${currentCard && (currentCard.state === 'learning' || currentCard.state === 'relearning') ? ' q-cur' : ''}`}>
+                {queueCounts.learnCount}
+              </span>
+              <span className={`q-rev${currentCard?.state === 'review' ? ' q-cur' : ''}`}>
+                {queueCounts.revCount}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="fc-progress-track" aria-hidden="true">
         <div className="fc-progress-fill" style={{ width: `${currentCard ? progressPct : 100}%` }} />
