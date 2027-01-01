@@ -69,9 +69,49 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          EXE="release/Vertice-Setup-$VER.exe"
+          SHA="release/Vertice-Setup-$VER.exe.sha256"
           if [ -f release-notes.md ]; then
             node -e "const fs=require('fs'); const s=fs.readFileSync('release-notes.md','utf8'); fs.writeFileSync('.release-notes-upload.md', s.length > 120000 ? s.slice(0, 120000) + '\n…' : s, 'utf8');"
-            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" "release/Vertice-Setup-$VER.exe.sha256" --target "$GITHUB_SHA" --title "Vértice $VER" --notes-file .release-notes-upload.md
-          else
-            gh release create "v$VER" "release/Vertice-Setup-$VER.exe" "release/Vertice-Setup-$VER.exe.sha256" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "Melhorias e correções."
           fi
+
+          for attempt in 1 2 3; do
+            echo "Tentativa $attempt de 3 para publicar v$VER..."
+            if gh release view "v$VER" >/dev/null 2>&1; then
+              if EXISTING=$(gh release view "v$VER" --json assets --jq '.assets[].name'); then
+                MISSING=()
+                for f in "$EXE" "$SHA"; do
+                  NAME="$(basename "$f")"
+                  if ! printf '%s\n' "$EXISTING" | tr -d '\r' | grep -Fxq "$NAME"; then
+                    MISSING+=("$f")
+                  fi
+                done
+                if [ "${#MISSING[@]}" -eq 0 ]; then
+                  echo "Todos os arquivos já estão publicados em v$VER."
+                  exit 0
+                fi
+                echo "Versão v$VER já existe; enviando arquivos faltantes: ${MISSING[*]}"
+                if gh release upload "v$VER" "${MISSING[@]}" --clobber; then
+                  exit 0
+                fi
+              fi
+            else
+              if [ -f release-notes.md ]; then
+                if gh release create "v$VER" "$EXE" "$SHA" --target "$GITHUB_SHA" --title "Vértice $VER" --notes-file .release-notes-upload.md; then
+                  exit 0
+                fi
+              else
+                if gh release create "v$VER" "$EXE" "$SHA" --target "$GITHUB_SHA" --title "Vértice $VER" --notes "Melhorias e correções."; then
+                  exit 0
+                fi
+              fi
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              echo "Tentativa $attempt falhou; aguardando 20 s..."
+              sleep 20
+            fi
+          done
+
+          echo "Falha ao publicar v$VER após 3 tentativas." >&2
+          exit 1

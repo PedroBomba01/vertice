@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, CheckCircle2,
+  AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, CheckCircle2, ChevronDown,
   Copy, ExternalLink, Eye, FileText, Globe, HelpCircle, Layers, ListChecks,
   MoreHorizontal, RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, X, XCircle,
 } from 'lucide-react';
@@ -1209,28 +1209,39 @@ function QuestionRunnerCard({
             <div className={`q-result-banner ${submittedResult.correct ? 'hit' : 'miss'}`}>
               {submittedResult.correct ? (
                 <div className="q-result-content">
-                  <b>Você acertou. Gabarito: {answerLabel}.</b>
-                  {question.generalExplanation && <p>{question.generalExplanation}</p>}
+                  <div className="q-result-head">
+                    <b className="q-result-title">Você acertou.</b>
+                    <span className="q-result-gab">Gabarito: {answerLabel}.</span>
+                  </div>
+                  {question.generalExplanation && <p className="q-result-exp">{question.generalExplanation}</p>}
                 </div>
               ) : (
                 <div className="q-result-content">
-                  <b>Você errou. Você marcou {formatShortChoiceLabel(question, submittedResult.chosenId)} · Gabarito: {answerLabel}.</b>
-                  {question.generalExplanation && <p>{question.generalExplanation}</p>}
+                  <div className="q-result-head">
+                    <b className="q-result-title">Você errou.</b>
+                    <span className="q-result-gab">Você marcou {formatShortChoiceLabel(question, submittedResult.chosenId)} · Gabarito: {answerLabel}.</span>
+                  </div>
+                  {question.generalExplanation && <p className="q-result-exp">{question.generalExplanation}</p>}
                 </div>
               )}
             </div>
           ) : (
             <div className="q-result-banner neutral">
               <div className="q-result-content">
-                <b>Gabarito: {answerLabel}.</b>
-                {question.generalExplanation && <p>{question.generalExplanation}</p>}
+                <div className="q-result-head">
+                  <b className="q-result-title">Gabarito: {answerLabel}.</b>
+                </div>
+                {question.generalExplanation && <p className="q-result-exp">{question.generalExplanation}</p>}
               </div>
             </div>
           )}
 
           {question.options.length > 0 && question.options.some((o) => Boolean(o.explanation?.trim())) && (
-            <details className="q-per-option-details">
-              <summary>Análise de cada alternativa</summary>
+            <details className="q-per-option-details" open>
+              <summary>
+                <ChevronDown size={14} className="q-details-chev" aria-hidden="true" />
+                <span>Análise de cada alternativa</span>
+              </summary>
               <div className="q-per-option-list">
                 {question.options.map((opt) => {
                   const isCorrect = opt.id.trim().toUpperCase() === question.correctOptionId.trim().toUpperCase();

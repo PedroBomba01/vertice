@@ -76,8 +76,14 @@ export default function Tasks() {
   const doneToday = dueToday.filter((t) => t.done).length;
 
   return (
-    <div className={`tasks-dock-shell${tasksOpen ? ' open' : ''}`} aria-hidden={!tasksOpen || undefined}>
-      <aside className="tasks-dock" aria-label="Painel de tarefas">
+    <>
+      <div
+        className={`tasks-backdrop${tasksOpen ? ' open' : ''}`}
+        onClick={() => toggleTasks(false)}
+        aria-hidden="true"
+      />
+      <div className={`tasks-dock-shell${tasksOpen ? ' open' : ''}`} aria-hidden={!tasksOpen || undefined}>
+        <aside className="tasks-dock" aria-label="Painel de tarefas">
         <header className="tasks-pad-head">
           <div className="tp-title">
             <CheckSquare size={15} className="tp-icon" />
@@ -202,6 +208,7 @@ export default function Tasks() {
         </div>
       </aside>
     </div>
+    </>
   );
 }
 
@@ -238,6 +245,7 @@ function DueChip({ value, onChange, disabled }: { value: string; onChange: (v: s
 function TaskRow({ t, interactive }: { t: Task; interactive: boolean }) {
   const subjects = useStore((s) => s.data.subjects);
   const { updateTask, removeTask } = useStore.getState();
+  const [editing, setEditing] = useState(false);
   const [draftTitle, setDraftTitle] = useState(t.title);
   useEffect(() => { setDraftTitle(t.title); }, [t.title]);
 
@@ -247,6 +255,7 @@ function TaskRow({ t, interactive }: { t: Task; interactive: boolean }) {
   const isToday = !t.done && t.due === today;
 
   const commitTitle = () => {
+    setEditing(false);
     const clean = draftTitle.trim();
     if (!clean || clean === t.title) {
       setDraftTitle(t.title);
@@ -259,15 +268,38 @@ function TaskRow({ t, interactive }: { t: Task; interactive: boolean }) {
     <div className={`tp-task${t.done ? ' done' : ''}`}>
       <Check on={t.done} onChange={(v) => updateTask(t.id, { done: v })} ink={s?.ink} round label={t.title} />
       <div className="tp-task-main">
-        <input
-          className="inline-edit tp-task-input"
-          value={draftTitle}
-          onChange={(e) => setDraftTitle(e.target.value)}
-          onBlur={commitTitle}
-          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-          aria-label="Título"
-          tabIndex={interactive ? 0 : -1}
-        />
+        {editing ? (
+          <textarea
+            className="inline-edit tp-task-input"
+            rows={2}
+            autoFocus
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                (e.target as HTMLTextAreaElement).blur();
+              }
+              if (e.key === 'Escape') {
+                setDraftTitle(t.title);
+                setEditing(false);
+              }
+            }}
+            aria-label="Título"
+            tabIndex={interactive ? 0 : -1}
+          />
+        ) : (
+          <button
+            type="button"
+            className="tp-task-title"
+            onClick={() => setEditing(true)}
+            title={t.title}
+            tabIndex={interactive ? 0 : -1}
+          >
+            {t.title}
+          </button>
+        )}
         {(s || (t.priority > 0 && !t.done) || t.due) && (
           <div className="tp-task-sub">
             {t.priority > 0 && !t.done && <span className={`flag p${t.priority}`}>{t.priority === 2 ? 'Urgente' : 'Alta'}</span>}

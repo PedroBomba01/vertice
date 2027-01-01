@@ -356,7 +356,8 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
       <div className="subj-head">
         <div className="title-row">
           <div className="subj-title-inline">
-            <h2>
+            <h2 className="subj-name-wrap">
+              <span className="subj-name-sizer" aria-hidden="true">{subject.name || 'Matéria'}</span>
               <input
                 className="inline-edit"
                 value={subject.name}

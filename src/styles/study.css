@@ -1062,16 +1062,48 @@
 .q-result-banner.hit {
   border-color: color-mix(in srgb, var(--go) 45%, transparent);
   background: color-mix(in srgb, var(--go) 11%, transparent);
-  color: var(--go);
+  color: var(--text);
 }
 .q-result-banner.miss {
   border-color: color-mix(in srgb, var(--red) 45%, transparent);
   background: var(--red-soft);
-  color: var(--red);
+  color: var(--text);
 }
 .q-result-banner.neutral {
   background: var(--raise);
   color: var(--text);
+}
+.q-result-content {
+  width: 100%;
+  min-width: 0;
+}
+.q-result-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.q-result-banner.hit .q-result-title {
+  color: var(--go);
+}
+.q-result-banner.miss .q-result-title {
+  color: var(--red);
+}
+.q-result-banner.neutral .q-result-title {
+  color: var(--text);
+}
+.q-result-gab {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.q-result-exp {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-line;
+  user-select: text;
 }
 
 .q-general-exp {
@@ -1243,6 +1275,15 @@
   min-width: 0;
   flex-shrink: 1;
 }
+.q-filter-right-b1 .icon-only-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+.q-compact-sel {
+  min-width: 0;
+}
 .q-compact-sel .ui-select-trigger {
   height: 32px;
   padding: 0 10px;
@@ -1311,6 +1352,7 @@
 .q-per-option-details > summary {
   cursor: pointer;
   font-size: 12.5px;
+  font-weight: 500;
   color: var(--text-2);
   user-select: none;
   list-style: none;
@@ -1318,8 +1360,23 @@
   align-items: center;
   gap: 6px;
 }
+.q-per-option-details > summary::-webkit-details-marker {
+  display: none;
+}
 .q-per-option-details > summary:hover {
   color: var(--text);
+}
+.q-per-option-details .q-details-chev {
+  flex: none;
+  color: var(--text-3);
+  transform: rotate(-90deg);
+  transition: transform 0.16s var(--ease);
+}
+.q-per-option-details[open] > summary .q-details-chev {
+  transform: rotate(0deg);
+}
+.q-per-option-details .q-per-option-list {
+  margin-top: 10px;
 }
 .q-card-actions-b1 {
   display: flex;
@@ -1384,16 +1441,16 @@
 .q-side-subj-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .q-side-subj-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 56px auto;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 3px 4px;
-  margin: 0 -4px;
+  padding: 4px 6px;
+  margin: 0 -6px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -1408,28 +1465,25 @@
 .q-side-subj-row.on {
   background: var(--fire-soft);
 }
-.q-side-subj-row .name {
+.q-side-subj-row .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--ink, var(--text-3));
+  display: block;
+}
+.q-side-subj-row .n {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.q-side-subj-row .bar {
-  height: 4px;
-  border-radius: 99px;
-  background: var(--line);
-  overflow: hidden;
-}
-.q-side-subj-row .bar i {
-  display: block;
-  height: 100%;
-  border-radius: 99px;
-}
-.q-side-subj-row .pct {
+.q-side-subj-row b {
   font-size: 12px;
   font-weight: 600;
   min-width: 34px;
   text-align: right;
+  white-space: nowrap;
 }
 .q-side-link {
   background: transparent;
@@ -1485,7 +1539,8 @@
   padding: 4px 6px;
   margin: -4px -6px;
   resize: none;
-  min-height: 48px;
+  overflow: hidden;
+  min-height: 32px;
   font-family: inherit;
   user-select: text;
 }
@@ -1535,8 +1590,33 @@
   gap: 8px;
   flex-shrink: 0;
 }
-.essay-utabs {
+.underline-tabs.essay-utabs {
   margin-top: 12px;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.underline-tabs.essay-utabs::-webkit-scrollbar {
+  display: none;
+}
+.underline-tabs.essay-utabs .u-tab {
+  white-space: nowrap;
+  flex-shrink: 0;
+  padding: 0 10px;
+}
+@media (max-width: 1180px) {
+  .essay-workspace {
+    grid-template-columns: 224px minmax(0, 1fr);
+    gap: 16px;
+  }
+  .underline-tabs.essay-utabs {
+    gap: 2px;
+  }
+  .underline-tabs.essay-utabs .u-tab {
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
 }
 .essay-line-bar-strip {
   display: flex;

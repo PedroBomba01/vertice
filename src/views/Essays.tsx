@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, Check, CheckCircle2, Copy, ExternalLink,
   FileCheck2, Globe, MoreHorizontal, PenTool, Plus, RotateCw, Search, Shuffle, Trash2, Wand2,
@@ -806,6 +806,20 @@ function EssayEditorAndReview({
   const [manualOpen, setManualOpen] = useState(false);
   const [structureOpen, setStructureOpen] = useState(false);
   const detailMenu = useMenu();
+  const themeRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = themeRef.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.height = 'auto';
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    fit();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fit) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [essay.id, essay.theme]);
 
   const banca = getBanca(essay.banca);
   const metrics = useMemo(() => countEssayMetrics(essay.content), [essay.content]);
@@ -876,8 +890,9 @@ function EssayEditorAndReview({
       <div className="essay-detail-head-b3">
         <div className="essay-theme-row">
           <textarea
+            ref={themeRef}
             className="essay-theme-input essay-theme-area"
-            rows={2}
+            rows={1}
             value={essay.theme}
             onChange={(e) => onUpdate({ theme: e.target.value })}
             placeholder="Tema da redação…"

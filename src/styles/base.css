@@ -424,22 +424,21 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .mini:hover { border-color: var(--line-2); }
 .mini.mini-unified {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  padding: 12px 12px 12px 14px;
+  padding: 12px 12px 10px 14px;
   border-radius: 14px;
   background: #0a0a0a;
   border: 1px solid var(--line-2);
 }
 .mini.mini-unified.current { border-color: color-mix(in srgb, var(--fire) 55%, var(--line-2)); }
-.mini-left {
+.mini-top-row {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
-  flex: 1;
-  gap: 2px;
 }
 .mini-clock-btn {
   display: inline-flex;
@@ -460,7 +459,8 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
 .mini .mini-subj { grid-column: 1 / -1; height: 29px; margin-top: 8px; padding: 0 9px; font-size: 12px; color: var(--text-2); border-radius: 6px; background-color: rgba(255, 255, 255, 0.03); }
 .mini .mini-subj:hover, .mini .mini-subj:focus, .mini .mini-subj.open { color: var(--text); }
 .mini-subj-inline {
-  height: 20px;
+  width: 100%;
+  height: 24px;
   max-width: 100%;
   padding: 0 2px 0 0;
   border: 0;
@@ -469,8 +469,8 @@ button { cursor: pointer; background: none; border: 0; padding: 0; }
   font-weight: 400;
   color: var(--text-2);
   border-radius: 6px;
-  justify-content: flex-start;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 6px;
   box-shadow: none;
 }
 .mini-subj-inline:hover:not(:disabled),

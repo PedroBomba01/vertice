@@ -1098,43 +1098,43 @@ function Sidebar() {
           </div>
         ) : null}
         <div className={`mini mini-unified${timer.running ? ' live' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Cronômetro automático">
-          <div className="mini-left">
+          <div className="mini-top-row">
             <button type="button" className="mini-clock-btn" onClick={() => go('foco')} title="Abrir tela Foco e cronômetro">
               <span className="t num">{fmtStopwatch(elapsed)}</span>
             </button>
-            <Select
-              className="mini-subj-inline"
-              value={timer.subjectId || ''}
-              onChange={(val) => setTimerSubject(val || undefined)}
-              ariaLabel="Matéria estudada"
-              title="Reconhecida automaticamente ao estudar (clique para escolher)"
-              options={[
-                { value: '', label: 'Sem matéria' },
-                ...(timer.subjectId === ANKI_SUBJECT_ID ? [{ value: ANKI_SUBJECT_ID, label: 'Anki', dotColor: 'var(--water)' }] : []),
-                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
-              ]}
-            />
+            <div className="mini-acts">
+              <button
+                type="button"
+                className="mini-act-btn"
+                onClick={() => go('foco')}
+                aria-label="Abrir sons, rádios e playlists"
+                title="Sons, rádios e playlists"
+              >
+                <Music size={15} />
+              </button>
+              <button
+                type="button"
+                className="mini-act-btn"
+                onClick={() => (timer.running ? pause() : start())}
+                aria-label={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
+                title={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
+              >
+                {timer.running ? <Pause size={15} /> : <Play size={15} />}
+              </button>
+            </div>
           </div>
-          <div className="mini-acts">
-            <button
-              type="button"
-              className="mini-act-btn"
-              onClick={() => go('foco')}
-              aria-label="Abrir sons, rádios e playlists"
-              title="Sons, rádios e playlists"
-            >
-              <Music size={15} />
-            </button>
-            <button
-              type="button"
-              className="mini-act-btn"
-              onClick={() => (timer.running ? pause() : start())}
-              aria-label={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
-              title={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
-            >
-              {timer.running ? <Pause size={15} /> : <Play size={15} />}
-            </button>
-          </div>
+          <Select
+            className="mini-subj-inline"
+            value={timer.subjectId || ''}
+            onChange={(val) => setTimerSubject(val || undefined)}
+            ariaLabel="Matéria estudada"
+            title="Reconhecida automaticamente ao estudar (clique para escolher)"
+            options={[
+              { value: '', label: 'Sem matéria' },
+              ...(timer.subjectId === ANKI_SUBJECT_ID ? [{ value: ANKI_SUBJECT_ID, label: 'Anki', dotColor: 'var(--water)' }] : []),
+              ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+            ]}
+          />
         </div>
       </div>
     </aside>

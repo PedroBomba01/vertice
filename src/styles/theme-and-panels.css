@@ -1717,10 +1717,19 @@
   flex-direction: column;
   gap: 4px;
 }
+.fc-settings-preview-b7 .fc-settings-preview-body {
+  padding: 0;
+}
 .fc-settings-preview-b7.paper {
-  background: #ffffff;
-  color: #1c1917;
-  border-color: rgba(42, 34, 24, 0.14);
+  background: #fbf8f1;
+  color: #17243a;
+  border-color: rgba(23, 36, 58, 0.16);
+}
+.fc-settings-preview-b7.paper .fc-settings-preview-body.fc-rich {
+  color: #17243a;
+}
+.fc-settings-preview-b7.paper .fc-settings-preview-cap {
+  color: #526075;
 }
 .fc-settings-preview-cap {
   font-size: 12px;
@@ -1829,4 +1838,13 @@
 :root[data-theme='light'] .fc-swatch-circle.on {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px #1c1917;
   border-color: #ffffff;
+}
+:root[data-theme='light'] .topic .ttl .mark {
+  background: color-mix(in srgb, var(--ink) 32%, transparent);
+}
+:root[data-theme='light'] .tasks-backdrop {
+  background: rgba(20, 18, 16, 0.34);
+}
+:root[data-theme='light'] .tasks-dock-shell.open {
+  box-shadow: -12px 0 32px rgba(20, 18, 16, 0.16);
 }
