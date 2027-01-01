@@ -50,6 +50,7 @@ import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { clearFcDrawerLayout, setFcDrawerLayout, useFcDrawerLayout } from '../lib/fcDrawerLayout';
 import { useDelayedUnmount } from '../lib/motion';
 import { compressImageBlobToDataUrl, startScreenSnip } from '../lib/snip';
+import { useIsMobile } from '../lib/useIsMobile';
 import type { Flashcard, FlashcardKind, FlashcardOcclusion } from '../lib/types';
 import {
   clampFlashcardImageWidth,
@@ -1261,6 +1262,7 @@ export function FlashcardEditorModal({
   const theme = useStore((s) => s.data.settings.theme) || 'dark';
   const fcSettings = resolveFlashcardSettings(useStore((s) => s.data.settings.flashcards));
   const { addFlashcard, updateFlashcard, notify } = useStore.getState();
+  const isMobile = useIsMobile();
 
   const draftId = 'id' in draft ? draft.id : 0;
   const editing = draft.editCard;
@@ -2234,10 +2236,28 @@ export function FlashcardEditorModal({
         />
 
         <div className="fc-drawer-head fc-drawer-head-editor">
-          <div className="fc-drawer-title">
-            <Layers size={14} className="web-ai-ico" />
-            <b>{editing ? 'Editar flashcard' : 'Novo flashcard'}</b>
-          </div>
+          {isMobile ? (
+            <div className="fc-drawer-head-top">
+              <div className="fc-drawer-title">
+                <Layers size={14} className="web-ai-ico" />
+                <b>{editing ? 'Editar flashcard' : 'Novo flashcard'}</b>
+              </div>
+              <button
+                type="button"
+                className="icon-btn sm fc-drawer-close"
+                onClick={onClose}
+                aria-label="Fechar editor"
+                title="Fechar"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          ) : (
+            <div className="fc-drawer-title">
+              <Layers size={14} className="web-ai-ico" />
+              <b>{editing ? 'Editar flashcard' : 'Novo flashcard'}</b>
+            </div>
+          )}
 
           <div className="fc-fmt-bar" role="toolbar" aria-label="Formatação geral dos campos">
             <button

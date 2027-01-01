@@ -498,6 +498,10 @@ export function createWebStorage(backend: WebDbBackend, options: WebStorageOptio
 
   async function savePreMigrationBackup(key: string, data: unknown): Promise<boolean> {
     try {
+      const existing = await backend.get<{ data: unknown }>('kv', `backup:${key}`);
+      if (existing && existing.data !== undefined) {
+        return true;
+      }
       await backend.put('kv', `backup:${key}`, { savedAt: Date.now(), data });
       const check = await backend.get<{ data: unknown }>('kv', `backup:${key}`);
       return Boolean(check && check.data !== undefined);

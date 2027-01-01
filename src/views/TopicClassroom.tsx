@@ -12,6 +12,7 @@ import { openFlashcardModal } from '../lib/flashcardDraft';
 import type { PdfDoc, PdfExcerpt, Subject, Summary, Topic } from '../lib/types';
 import { Check, Empty, Mark, Modal, Select, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
+import { useIsMobile } from '../lib/useIsMobile';
 
 const Questions = lazy(() => import('./Questions'));
 const Flashcards = lazy(() => import('./Flashcards'));
@@ -40,6 +41,7 @@ export default function TopicClassroom({
     setTimerSubject, start, pause, go, notify,
   } = useStore.getState();
   const hlMenu = useMenu();
+  const isMobile = useIsMobile();
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(topic.title);
@@ -71,7 +73,10 @@ export default function TopicClassroom({
     setEditingTitle(false);
     setNotesDraft(topic.notes || '');
     setNotesSavedAt(null);
-  }, [topic.id]);
+    if (isMobile && useStore.getState().topicTab === 'pdfs') {
+      setTopicTab('resumos');
+    }
+  }, [topic.id, isMobile, setTopicTab]);
 
   // Auto-save das anotações do assunto (e flush imediato ao sair para nunca perder digitação rápida)
   useEffect(() => {
@@ -317,23 +322,29 @@ export default function TopicClassroom({
         <div className="class-body">
           <div className="class-bar">
             <span className="class-sec-label">Materiais em PDF vinculados a este assunto</span>
-            <div className="class-add-row">
-              {pdfs.length > 0 && (
-                <button type="button" className="btn sm" onClick={() => setExcerptModal(true)}>
-                  <Bookmark size={13} />Vincular trecho de PDF
+            {!isMobile && (
+              <div className="class-add-row">
+                {pdfs.length > 0 && (
+                  <button type="button" className="btn sm" onClick={() => setExcerptModal(true)}>
+                    <Bookmark size={13} />Vincular trecho de PDF
+                  </button>
+                )}
+                <button type="button" className="btn sm" onClick={handlePickPdfForTopic}>
+                  <Upload size={13} />Adicionar PDF
                 </button>
-              )}
-              <button type="button" className="btn sm" onClick={handlePickPdfForTopic}>
-                <Upload size={13} />Adicionar PDF
-              </button>
-            </div>
+              </div>
+            )}
           </div>
 
           {topicPdfs.length === 0 && topicExcerpts.length === 0 ? (
             <Empty
               icon={<FileText size={20} />}
-              title="Nenhum PDF neste assunto ainda"
-              text="Use “Adicionar PDF” acima para incluir um PDF exclusivo deste assunto ou vincule o intervalo de páginas de uma apostila maior."
+              title={isMobile ? 'PDFs ficam no computador' : 'Nenhum PDF neste assunto ainda'}
+              text={
+                isMobile
+                  ? 'Os arquivos PDF ficam salvos no seu computador. No celular, use Resumos, Questões, Flashcards e Anotações.'
+                  : 'Use “Adicionar PDF” acima para incluir um PDF exclusivo deste assunto ou vincule o intervalo de páginas de uma apostila maior.'
+              }
             />
           ) : (
             <div className="class-cards">

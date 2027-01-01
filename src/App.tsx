@@ -758,6 +758,8 @@ export default function App() {
         <Suspense fallback={null}>
           <Welcome />
         </Suspense>
+        <ToastHost />
+        <ConfirmHost />
       </div>
     );
   }

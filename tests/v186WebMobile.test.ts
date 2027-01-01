@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import {
   createMemoryWebDbBackend,
@@ -391,3 +393,187 @@ test('Item 11: stampSyncChanges atualiza updatedAt em edições, grava tombstone
   assert.equal(restoredKeys.has('task:tk1'), false);
   assert.equal(restoredKeys.has('subject:s1'), true);
 });
+
+/* ==========================================================================
+   v1.1.87 — Correções da versão celular e segurança do backup pré-migração
+   ========================================================================== */
+
+test('v1.1.87 Item 14: abrir o app 3 vezes com flashcardLogs do JSONL migra só na 1ª e nunca sobrescreve o backup pré-migração', async () => {
+  const legacyData: Data = {
+    ...emptyData(),
+    subjects: [
+      {
+        id: 'subj-orig',
+        name: 'Direito Penal',
+        ink: 'fire',
+        weight: 2,
+        topics: [{ id: 'top-orig', title: 'Aplicação da Lei Penal', done: true, doneAt: 1700000500000 }],
+      } as Subject,
+    ],
+    tasks: [
+      { id: 'task-orig', title: 'Resolver questões da banca', done: false, createdAt: 1700000600000 } as Task,
+    ],
+    flashcards: [
+      {
+        id: 'fc-orig',
+        deck: 'Penal',
+        kind: 'basic',
+        front: 'Anterioridade',
+        back: 'Art. 5º, XXXIX',
+        state: 'review',
+        due: 1700000700000,
+        interval: 4,
+        reps: 2,
+        lapses: 0,
+        createdAt: 1700000700000,
+      } as Flashcard,
+    ],
+  };
+
+  // Logs carregados de flashcard-logs.jsonl sem updatedAt/deletedAt (como no app real)
+  const rawLogsJsonl =
+    JSON.stringify({ id: 'log-a', cardId: 'fc-orig', rating: 3, at: 1700000800000 }) +
+    '\n' +
+    JSON.stringify({ id: 'log-b', cardId: 'fc-orig', rating: 4, at: 1700000900000 }) +
+    '\n';
+
+  const backend = createMemoryWebDbBackend();
+  const storage = createWebStorage(backend, { storage: createMockStorage() });
+  await storage.saveMainData(legacyData);
+  await storage.saveFlashcardLogsRaw(rawLogsJsonl);
+
+  let migrationsExecuted = 0;
+  let originalBackupSerialized = '';
+
+  // Simula o ciclo de inicialização de store.init() 3 vezes seguidas
+  for (let boot = 1; boot <= 3; boot++) {
+    const diskMain = (await storage.loadMainData()) as Data;
+    const logsRaw = await storage.loadFlashcardLogsRaw();
+    const parsedLogs = logsRaw
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+
+    const hydrated: Data = {
+      ...emptyData(),
+      ...diskMain,
+      flashcardLogs: parsedLogs,
+    };
+
+    if (needsSyncMigration(hydrated)) {
+      migrationsExecuted++;
+      const res = await migrateDataForSync(hydrated, {
+        now: 1760000000000 + boot * 1000,
+        createBackup: (snap) => storage.savePreMigrationBackup('pre-sync-v1', snap),
+      });
+      assert.equal(res.migrated, true);
+      assert.equal(res.backupCreated, true);
+      // Persiste como stripLogsForDisk faz (sem flashcardLogs no JSON principal)
+      await storage.saveMainData({ ...res.data, flashcardLogs: [] });
+    }
+
+    const currentBackup = await storage.loadPreMigrationBackup('pre-sync-v1');
+    assert.ok(currentBackup, `Backup pré-migração deve existir após a abertura ${boot}`);
+
+    if (boot === 1) {
+      originalBackupSerialized = JSON.stringify(currentBackup);
+      assert.equal((currentBackup as Data).syncSchemaVersion, undefined);
+      assert.equal((currentBackup as Data).subjects[0].name, 'Direito Penal');
+    } else {
+      assert.equal(
+        JSON.stringify(currentBackup),
+        originalBackupSerialized,
+        `Backup pré-migração não pode mudar na abertura ${boot}`,
+      );
+    }
+  }
+
+  assert.equal(migrationsExecuted, 1, 'Migração deve rodar apenas na primeira abertura');
+
+  // Mesmo uma chamada direta posterior para savePreMigrationBackup nunca pode sobrescrever o backup existente
+  const overwriteAttempt = await storage.savePreMigrationBackup('pre-sync-v1', {
+    ...emptyData(),
+    syncSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+    subjects: [],
+  });
+  assert.equal(overwriteAttempt, true);
+  assert.equal(
+    JSON.stringify(await storage.loadPreMigrationBackup('pre-sync-v1')),
+    originalBackupSerialized,
+    'savePreMigrationBackup nunca deve sobrescrever um backup já gravado',
+  );
+});
+
+test('v1.1.87 Item 2: toda classe referenciada em src/styles/mobile.css existe em algum .tsx de src/', () => {
+  const rootDir = process.cwd();
+  const mobileCssPath = path.join(rootDir, 'src', 'styles', 'mobile.css');
+  const cssRaw = fs.readFileSync(mobileCssPath, 'utf8');
+
+  // Remove comentários e strings literais para inspecionar apenas seletores CSS reais
+  const cssNoComments = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '');
+
+  // Extrai todas as partes de seletor (antes de '{', fora de blocos de declarações)
+  const selectors: string[] = [];
+  let depth = 0;
+  let buf = '';
+  for (let i = 0; i < cssNoComments.length; i++) {
+    const ch = cssNoComments[i];
+    if (ch === '{') {
+      if (depth === 0) {
+        const trimmed = buf.trim();
+        if (trimmed && !trimmed.startsWith('@')) {
+          selectors.push(trimmed);
+        }
+      }
+      depth++;
+      buf = '';
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+      buf = '';
+    } else if (depth === 0) {
+      buf += ch;
+    }
+  }
+
+  const cssClasses = new Set<string>();
+  for (const sel of selectors) {
+    // Remove atributos [ ... ] para não confundir valores dentro de colchetes
+    const cleanSel = sel.replace(/\[[^\]]*\]/g, '');
+    for (const m of cleanSel.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+      cssClasses.add(m[1]);
+    }
+  }
+  assert.ok(cssClasses.size > 0, 'mobile.css deve conter classes CSS');
+
+  // Coleta todo o conteúdo de src/**/*.tsx
+  const tsxFiles: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && entry.name.endsWith('.tsx')) tsxFiles.push(full);
+    }
+  };
+  walk(path.join(rootDir, 'src'));
+  assert.ok(tsxFiles.length > 0, 'Deve encontrar arquivos .tsx em src/');
+
+  const allTsxText = tsxFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+
+  const missing: string[] = [];
+  for (const cls of [...cssClasses].sort()) {
+    const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?<![a-zA-Z0-9_-])${escaped}(?![a-zA-Z0-9_-])`);
+    if (!re.test(allTsxText)) {
+      missing.push(cls);
+    }
+  }
+
+  assert.deepEqual(
+    missing,
+    [],
+    `Classes em src/styles/mobile.css não encontradas em nenhum .tsx de src/: ${missing.join(', ')}`,
+  );
+});
+

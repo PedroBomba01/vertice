@@ -1962,6 +1962,8 @@ const BrowseRow = memo(function BrowseRow({
 }) {
   const c = group.primary;
   const st = groupStateLabel(group);
+  const isMobile = useIsMobile();
+  const rowMenu = useMenu();
   const frontHtml = useMemo(
     () => (group.kind === 'cloze' ? renderAllClozesHtml(c.front) : renderFlashcardHtml(c.front)),
     [group.kind, c.front],
@@ -2161,59 +2163,112 @@ const BrowseRow = memo(function BrowseRow({
         )}
       </div>
       <div className="fc-list-actions" onClick={(e) => e.stopPropagation()}>
-        {c.source && (
+        {isMobile ? (
           <button
             type="button"
-            className="icon-btn sm"
-            onClick={() => openCardSource(c.source!)}
-            title={`Abrir origem: ${c.source.title || 'material'}`}
-            aria-label="Abrir origem"
+            className="icon-btn sm fc-list-more-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              rowMenu.open(e, [
+                ...(c.source
+                  ? [{
+                      label: `Abrir origem${c.source.title ? `: ${c.source.title}` : ''}`,
+                      icon: <SourceIcon kind={c.source.kind} />,
+                      onClick: () => openCardSource(c.source!),
+                    }]
+                  : []),
+                {
+                  label: 'Editar flashcard',
+                  icon: <Pencil size={14} />,
+                  onClick: () => {
+                    if (useFlashcardDraft.getState().draft?.editCard?.id === c.id) closeFlashcardModal();
+                    else openFlashcardModal({ editCard: c });
+                  },
+                },
+                {
+                  label: group.allSuspended ? 'Reativar nas revisões' : 'Suspender das revisões',
+                  icon: group.allSuspended ? <PlayCircle size={14} /> : <PauseCircle size={14} />,
+                  onClick: onToggleSuspend,
+                },
+                ...(group.totalReps > 0
+                  ? [{
+                      label: 'Reiniciar progresso',
+                      icon: <RotateCcw size={14} />,
+                      onClick: onReset,
+                    }]
+                  : []),
+                'sep',
+                {
+                  label: 'Excluir flashcard',
+                  icon: <Trash2 size={14} />,
+                  danger: true,
+                  onClick: onDelete,
+                },
+              ]);
+            }}
+            aria-label="Opções do flashcard"
+            title="Opções do flashcard"
           >
-            <SourceIcon kind={c.source.kind} />
+            <MoreHorizontal size={16} />
           </button>
+        ) : (
+          <>
+            {c.source && (
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={() => openCardSource(c.source!)}
+                title={`Abrir origem: ${c.source.title || 'material'}`}
+                aria-label="Abrir origem"
+              >
+                <SourceIcon kind={c.source.kind} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={() => {
+                if (useFlashcardDraft.getState().draft?.editCard?.id === c.id) closeFlashcardModal();
+                else openFlashcardModal({ editCard: c });
+              }}
+              title="Editar flashcard"
+              aria-label="Editar flashcard"
+            >
+              <Pencil size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={onToggleSuspend}
+              title={group.allSuspended ? 'Reativar nas revisões' : 'Suspender das revisões'}
+              aria-label={group.allSuspended ? 'Reativar' : 'Suspender'}
+            >
+              {group.allSuspended ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
+            </button>
+            {group.totalReps > 0 && (
+              <button
+                type="button"
+                className="icon-btn sm"
+                onClick={onReset}
+                title="Reiniciar progresso FSRS"
+                aria-label="Reiniciar progresso"
+              >
+                <RotateCcw size={14} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={onDelete}
+              title="Excluir flashcard"
+              aria-label="Excluir flashcard"
+            >
+              <Trash2 size={14} />
+            </button>
+          </>
         )}
-        <button
-          type="button"
-          className="icon-btn sm"
-          onClick={() => {
-            if (useFlashcardDraft.getState().draft?.editCard?.id === c.id) closeFlashcardModal();
-            else openFlashcardModal({ editCard: c });
-          }}
-          title="Editar flashcard"
-          aria-label="Editar flashcard"
-        >
-          <Pencil size={14} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn sm"
-          onClick={onToggleSuspend}
-          title={group.allSuspended ? 'Reativar nas revisões' : 'Suspender das revisões'}
-          aria-label={group.allSuspended ? 'Reativar' : 'Suspender'}
-        >
-          {group.allSuspended ? <PlayCircle size={14} /> : <PauseCircle size={14} />}
-        </button>
-        {group.totalReps > 0 && (
-          <button
-            type="button"
-            className="icon-btn sm"
-            onClick={onReset}
-            title="Reiniciar progresso FSRS"
-            aria-label="Reiniciar progresso"
-          >
-            <RotateCcw size={14} />
-          </button>
-        )}
-        <button
-          type="button"
-          className="icon-btn sm"
-          onClick={onDelete}
-          title="Excluir flashcard"
-          aria-label="Excluir flashcard"
-        >
-          <Trash2 size={14} />
-        </button>
       </div>
+      {rowMenu.node}
     </div>
   );
 });
@@ -3736,7 +3791,7 @@ function ReviewSession({
                     >
                       <ChevronDown size={15} className="fc-reveal-flap-ic" aria-hidden="true" />
                       <span>Mostrar resposta</span>
-                      {(() => {
+                      {!isMobile && (() => {
                         const k = getBindingLabel('fc-rev:reveal', keybindings);
                         return k ? <kbd>{k}</kbd> : null;
                       })()}

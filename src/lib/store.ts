@@ -695,7 +695,8 @@ export const useStore = create<State>((set, get) => {
           subjectId: finalData.subjects[0]?.id ?? null,
           timer,
         });
-        if (shouldPersist || legacyLogs.length > 0 || didSyncMigrate) persist(finalData);
+        if (didSyncMigrate) persistNow(finalData);
+        else if (shouldPersist || legacyLogs.length > 0) persist(finalData);
       } else {
         const empty = emptyData();
         const prefs = readSoundPrefs();
@@ -760,7 +761,12 @@ export const useStore = create<State>((set, get) => {
       const st = get();
       const subj = st.data.subjects.find((s) => s.id === subjectId);
       const topic = subj?.topics.find((t) => t.id === topicId);
-      const tab = opts?.tab || 'pdfs';
+      const isMobileWeb =
+        !bridge.native
+        && typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(max-width: 759px)').matches;
+      const tab = opts?.tab || (isMobileWeb ? 'resumos' : 'pdfs');
       set({
         view: 'edital',
         courseTab: 'materias',

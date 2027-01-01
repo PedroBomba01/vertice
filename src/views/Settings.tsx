@@ -25,6 +25,7 @@ import { getBindingLabel } from '../lib/keybindings';
 import { useUpdate, updateText } from '../lib/update';
 import { applyPwaUpdate, checkForPwaUpdate, usePwa } from '../lib/pwa';
 import { PwaInstallPromptCard } from '../components/PwaBanners';
+import { useIsMobile } from '../lib/useIsMobile';
 
 type SettingsTabId = 'geral' | 'flashcards' | 'atalhos' | 'dados' | 'atualizacoes';
 
@@ -50,6 +51,9 @@ export default function SettingsView() {
   const s = useStore((x) => x.data.settings);
   const { updateSettings, updateFlashcardSettings, replaceData, restoreBackupData, notify, loadDemo, setSettingsTab } = useStore.getState();
   const tab = useStore((x) => x.settingsTab);
+  const isMobile = useIsMobile();
+  const visibleNav = isMobile ? SETTINGS_NAV.filter((item) => item.id !== 'atalhos') : SETTINGS_NAV;
+  const activeTab: SettingsTabId = isMobile && tab === 'atalhos' ? 'geral' : tab;
   const set = (p: Partial<Settings>) => updateSettings(p);
   const fc = resolveFlashcardSettings(s.flashcards);
   const setFc = (p: Partial<FlashcardSettings>) => updateFlashcardSettings(p);
@@ -182,18 +186,18 @@ export default function SettingsView() {
       <div className="page-head">
         <div>
           <h1>Ajustes</h1>
-          <p>Preferências salvas neste computador</p>
+          <p>Preferências salvas {bridge.native ? 'neste computador' : 'neste aparelho'}</p>
         </div>
       </div>
 
       <div className="settings-b7">
         <nav className="settings-nav-b7" aria-label="Seções dos ajustes">
-          {SETTINGS_NAV.map((item) => (
+          {visibleNav.map((item) => (
             <button
               key={item.id}
               type="button"
-              className={tab === item.id ? 'on' : ''}
-              aria-current={tab === item.id ? 'page' : undefined}
+              className={activeTab === item.id ? 'on' : ''}
+              aria-current={activeTab === item.id ? 'page' : undefined}
               onClick={() => setSettingsTab(item.id)}
             >
               {item.label}
@@ -202,9 +206,9 @@ export default function SettingsView() {
         </nav>
 
         <div className="settings-content-b7">
-          {tab === 'atalhos' ? (
+          {activeTab === 'atalhos' ? (
             <Shortcuts embedded />
-          ) : tab === 'flashcards' ? (
+          ) : activeTab === 'flashcards' ? (
             <div className="settings">
               <section className="set-group">
                 <h2 className="sec">Aparência dos cartões</h2>
@@ -376,7 +380,7 @@ export default function SettingsView() {
                 </div>
               </section>
             </div>
-          ) : tab === 'dados' ? (
+          ) : activeTab === 'dados' ? (
             <div className="settings">
               <section className="set-group">
                 <h2 className="sec">Navegador</h2>
@@ -402,7 +406,7 @@ export default function SettingsView() {
 
               <section className="set-group">
                 <h2 className="sec">Dados e backup</h2>
-                <p>Tudo fica salvo neste computador. O backup exporta um arquivo .zip com seus dados, histórico de revisões, imagens dos flashcards e resumos, anotações dos PDFs e preferências locais.</p>
+                <p>Tudo fica salvo {bridge.native ? 'neste computador' : 'neste aparelho'}. O backup exporta um arquivo .zip com seus dados, histórico de revisões, imagens dos flashcards e resumos, anotações dos PDFs e preferências locais.</p>
                 <div className="set-row">
                   <div><div className="t">Backup</div><div className="d">Matérias, arquivos, anotações dos PDFs, flashcards (com imagens e histórico), questões, resumos (com imagens), redações, tarefas, atalhos de teclado, preferências e histórico de estudo.</div></div>
                   <div className="c">
@@ -474,7 +478,7 @@ export default function SettingsView() {
                     <button
                       className="btn danger"
                       onClick={async () => {
-                        if (await ask('Apagar todos os dados?', { text: 'Matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas e histórico serão removidos deste computador. Não dá para desfazer.', action: 'Apagar dados', danger: true })) {
+                        if (await ask('Apagar todos os dados?', { text: `Matérias, arquivos, flashcards, questões, resumos, redações, tarefas, abas e histórico serão removidos ${bridge.native ? 'deste computador' : 'deste aparelho'}. Não dá para desfazer.`, action: 'Apagar dados', danger: true })) {
                           const cur = useStore.getState().data;
                           for (const pdf of cur.pdfs || []) { if (pdf.path) bridge.pdfNotesSet(pdf.path, []).catch(() => {}); }
                           for (const sum of cur.summaries || []) { bridge.summaryDeleteAssets(sum.id).catch(() => {}); }
@@ -502,7 +506,7 @@ export default function SettingsView() {
                 </div>
               </section>
             </div>
-          ) : tab === 'atualizacoes' ? (
+          ) : activeTab === 'atualizacoes' ? (
             <div className="settings">
               <UpdatesSection />
             </div>

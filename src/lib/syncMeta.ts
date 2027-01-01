@@ -99,7 +99,6 @@ export function needsSyncMigration(data: Data): boolean {
   if (listNeedsMeta(data.questionLogs)) return true;
   if (listNeedsMeta(data.summaries)) return true;
   if (listNeedsMeta(data.flashcards)) return true;
-  if (listNeedsMeta(data.flashcardLogs)) return true;
   if (listNeedsMeta(data.trash)) return true;
   return false;
 }
@@ -203,7 +202,7 @@ export async function migrateDataForSync(
     questionLogs: normalizeArray(rawData.questionLogs),
     summaries: normalizeArray(rawData.summaries),
     flashcards: normalizeArray(rawData.flashcards),
-    flashcardLogs: normalizeArray(rawData.flashcardLogs),
+    flashcardLogs: rawData.flashcardLogs || [],
     trash,
   };
 
