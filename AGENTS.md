@@ -35,25 +35,30 @@ feito em **Electron + React + TypeScript + Vite**. Interface em português do Br
 - `src/lib/backup.ts`: backup completo `.zip` (dados, `flashcard-logs.jsonl`, imagens dos
   flashcards, imagens dos resumos, anotações dos PDFs e preferências locais) e backup automático
   semanal configurável em Ajustes (mantendo os 8 mais recentes).
-- `src/views/`: telas (`Dashboard`, `Edital`, `Pdfs` + `TrashView`, `Summaries`, `Questions`,
-  `Essays`, `Flashcards`, `Tasks`, `Focus`, `Browser`, `News`, `Settings`, `Shortcuts`, `Welcome`).
+- `src/views/`: telas (`Dashboard`, `Edital`, `Library`, `Pdfs` + `TrashView`, `Summaries`, `Questions`,
+  `Essays`, `Flashcards`, `Tasks` em painel fixo à direita, `Focus`, `Browser`, `News`, `Settings`, `Shortcuts`, `Welcome`).
 - `src/components/`: componentes reutilizáveis (`ui.tsx`, `FlashcardModal.tsx`,
   `BrowserAiWidget.tsx`, `GlobalSearch.tsx`, `PlaylistHost.tsx`, etc.).
-- `src/styles/`: folhas modulares importadas por `src/styles.css` (tema escuro `#000` e tema claro).
+- `src/styles/`: folhas modulares importadas por `src/styles.css` (tema escuro `#000` com `--text-3: #8a8a8a` e tema claro quente `#f7f5f1`).
 - `build/installer.nsi`: instalador NSIS próprio (por usuário, sem admin). `build/icon.*`: ícone.
 
 ## Regras de design (seguir sempre)
 
-- Fundo **preto puro** (`#000`) no modo escuro (e modo claro de leitura em Ajustes), fonte
-  **Geist** (Inter como reserva), hierarquia por tamanho e peso.
-- Cores com significado (não decorar): **laranja** `--fire` = ação principal e item ativo;
-  **âmbar** `--amber` = destaque e "hoje"; **vermelho** `--red` = urgência/atrasado/erro;
-  **verde** `--go` = concluído/acerto ≥ 80%; **azul água** `--water` = sons e destaques frios.
-- Matérias usam cores de marca-texto (`INKS` em `src/lib/util.ts`); o nome da matéria fica
-  "marcado" na proporção do progresso.
+- Fundo **preto puro** (`#000`) no modo escuro (com `--text-3: #8a8a8a`) e fundo levemente quente
+  (`#f7f5f1`) no modo claro em Ajustes; fonte **Geist** (Inter como reserva), hierarquia por tamanho e peso.
+- Cores com significado (não decorar): **laranja** `--fire` = ação principal (um `.btn.primary` por tela,
+  demais em contorno) e item ativo; **âmbar** `--amber` = destaque e "hoje"; **vermelho** `--red` =
+  urgência/atrasado/exclusão/erro; **verde**, **âmbar** e **vermelho** = acerto em questões; percentual
+  de progresso do edital sempre em cor neutra; **azul água** `--water` = sons e destaques frios.
+- Matérias usam cores de marca-texto (`INKS` em `src/lib/util.ts`) em pontos e barras finas; os
+  assuntos estudados mantêm o marca-texto suave inteiro. **Flashcards** preserva os tokens e estilos originais.
+- Abas sublinhadas (`.underline-tabs`) para trocar de seção; controle segmentado (`.seg`) para filtro ou modo de ver.
+- Escala visual: tamanhos `28, 20, 16, 14, 13, 12 px`, pesos `400, 500, 600` e raios `6, 10, 14 px`
+  (exceções: relógio, números grandes, boas-vindas e textos ajustáveis pelo usuário).
 - Nada de rótulos em CAIXA ALTA, emojis como ícone ou gradientes decorativos. Ícones: `lucide-react`.
 - Textos curtos, em português, voz ativa. Botão diz o que faz ("Salvar anotação", não "OK").
 - Nunca use `alert/confirm/prompt`: use `ask()` de `src/lib/confirm.ts`.
+- Padrões das telas internas: **Questões** separa *Resolver* (questão no topo + coluna lateral *Caderno* e *Acerto por matéria*) e *Desempenho*; o leitor de **Resumo** usa barra de uma linha com ações secundárias no menu de três pontos; **Redações** usa tema em até 2 linhas e faixa inline editável; **Navegador** mantém *Seus sites* e *Últimos acessados* (máx. 10, só local, filtrando URLs de login/token via `isSafeHistoryUrl`); **Notícias** usa abas sublinhadas por região, badge de UF e pré-abre a primeira sem marcar como lida; **Foco** traz relógio de 96 px, lista *Hoje* e cartão único de áudio; **Ajustes** tem navegação lateral com largura fixa de `720px` e amostras de cor circulares; no leitor de **PDF**, o cronômetro fica na barra de ferramentas (não flutuando sobre a página).
 
 ## Rodar e testar
 

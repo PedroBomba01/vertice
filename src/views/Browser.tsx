@@ -1,7 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, ListChecks, Maximize2, NotebookText, Pin, PinOff, Plus, RotateCcw, RotateCw, ScanSearch, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Clock, Columns2, Copy, Crop, ExternalLink, FileText, Globe, Layers, ListChecks, Maximize2, NotebookText, Pencil, Pin, PinOff, Plus, RotateCcw, RotateCw, ScanSearch, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { useStore } from '../lib/store';
-import { useWeb, normalizeUrl, type WebTab } from '../lib/web';
+import { useWeb, normalizeUrl, type WebSite, type WebTab } from '../lib/web';
 import { bridge } from '../lib/bridge';
 import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
@@ -1051,7 +1051,13 @@ function Frame({
     const el = ref.current;
     if (!el) return;
     frames.set(tab.id, el);
-    const upd = () => { try { patch(tab.id, { canBack: el.canGoBack(), canForward: el.canGoForward(), current: el.getURL() }); } catch {} };
+    const upd = () => {
+      try {
+        const curUrl = el.getURL();
+        patch(tab.id, { canBack: el.canGoBack(), canForward: el.canGoForward(), current: curUrl });
+        if (curUrl) useWeb.getState().recordVisit(curUrl, el.getTitle?.() || tab.title);
+      } catch {}
+    };
     const onFocus = () => { focusWebRef.current?.(); probeRef.current?.(tab.id, false); };
     const on: Record<string, (e: any) => void> = {
       'did-start-loading': () => patch(tab.id, { loading: true }),
@@ -1060,7 +1066,11 @@ function Frame({
       'did-fail-load': () => { patch(tab.id, { loading: false }); upd(); },
       'did-navigate': () => { upd(); probeRef.current?.(tab.id, true); },
       'did-navigate-in-page': () => { upd(); probeRef.current?.(tab.id, false); },
-      'page-title-updated': (e) => { patch(tab.id, { title: e.title }); probeRef.current?.(tab.id, false); },
+      'page-title-updated': (e) => {
+        patch(tab.id, { title: e.title });
+        try { const u = el.getURL(); if (u && e.title) useWeb.getState().recordVisit(u, e.title); } catch {}
+        probeRef.current?.(tab.id, false);
+      },
       'page-favicon-updated': (e) => e.favicons?.[0] && patch(tab.id, { favicon: e.favicons[0] }),
       focus: onFocus,
     };
@@ -1082,29 +1092,294 @@ function Frame({
   return <webview ref={ref} className={`web-frame${active ? ' on' : ''}`} src={tab.url} partition="persist:vertice-web" allowpopups="true" />;
 }
 
+function formatRelativeVisit(ts: number): string {
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'agora';
+  if (diffMin < 60) return `há ${diffMin} min`;
+  const diffH = Math.floor(diffMin / 60);
+  if (diffH < 24) return `há ${diffH} h`;
+  const diffD = Math.floor(diffH / 24);
+  if (diffD === 1) return 'ontem';
+  if (diffD < 7) return `há ${diffD} d`;
+  return new Date(ts).toLocaleDateString('pt-BR', { day: 'numeric', month: 'short' }).replace('.', '');
+}
+
 function NewTab({ onPick }: { onPick: (url: string, title?: string, favicon?: string) => void }) {
   const keybindings = useStore((s) => s.data.settings.keybindings);
+  const { sites, recents, addSite, updateSite, removeSite, reorderSites, recordVisit, clearRecents } = useWeb();
+  const siteCtx = useMenu();
   const [q, setQ] = useState('');
+  const [siteModal, setSiteModal] = useState<{ mode: 'add' } | { mode: 'edit'; site: WebSite } | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [dragSite, setDragSite] = useState<{ id: string; over: string | null; after: boolean } | null>(null);
+
   const hints = [
-    { id: 'web:new-tab', text: 'nova aba' },
-    { id: 'web:close-tab', text: 'fecha' },
-    { id: 'web:reopen-tab', text: 'reabre fechada' },
-    { id: 'web:next-tab', text: 'alterna' },
-    { id: 'web:focus-address', text: 'endereço' },
+    { id: 'web:new-tab', label: 'Nova aba' },
+    { id: 'web:close-tab', label: 'Fechar aba' },
+    { id: 'web:reopen-tab', label: 'Reabrir aba fechada' },
+    { id: 'web:next-tab', label: 'Próxima aba' },
+    { id: 'web:prev-tab', label: 'Aba anterior' },
+    { id: 'web:focus-address', label: 'Focar endereço' },
+    { id: 'web:reload', label: 'Recarregar página' },
+    { id: 'web:toggle-pin', label: 'Fixar ou desafixar aba' },
   ]
-    .map((h) => {
-      const k = getBindingLabel(h.id, keybindings);
-      return k ? `${k} ${h.text}` : '';
-    })
-    .filter(Boolean);
+    .map((h) => ({ label: h.label, keys: getBindingLabel(h.id, keybindings) }))
+    .filter((h) => Boolean(h.keys));
+
+  const openUrl = (url: string, title?: string) => {
+    const normalized = normalizeUrl(url);
+    recordVisit(normalized, title);
+    onPick(normalized, title);
+  };
+
+  const openSiteMenu = (e: React.MouseEvent, site: WebSite) => {
+    siteCtx.open(e, [
+      { label: 'Editar site', icon: <Pencil />, onClick: () => setSiteModal({ mode: 'edit', site }) },
+      { label: 'Remover site', icon: <Trash2 />, danger: true, onClick: () => removeSite(site.id) },
+    ]);
+  };
+
   return (
-    <div className="new-tab">
-      <form onSubmit={(e) => { e.preventDefault(); if (q.trim()) onPick(q); }}>
-        <input className="field" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Endereço do site ou pesquisa no Google" />
-      </form>
-      <p className="faint" style={{ fontSize: 12.5, marginTop: 36, textAlign: 'center' }}>
-        {hints.length ? `${hints.join(', ')}. ` : ''}Clique direito numa aba para fixar.
-      </p>
+    <div className="new-tab new-tab-b4">
+      <div className="new-tab-inner">
+        <form
+          className="new-tab-search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (q.trim()) openUrl(q);
+          }}
+        >
+          <Search size={16} />
+          <input
+            className="field"
+            autoFocus
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Endereço do site ou pesquisa no Google"
+            aria-label="Endereço do site ou pesquisa no Google"
+          />
+        </form>
+
+        <section className="nt-section" aria-label="Seus sites">
+          <div className="nt-sec-head">
+            <h2>Seus sites</h2>
+          </div>
+          <div className="nt-sites-grid">
+            {sites.map((site) => {
+              const host = hostOf(site.url);
+              const initial = (site.title.trim()[0] || host[0] || '?').toUpperCase();
+              const isDragging = dragSite?.id === site.id;
+              const isOver = dragSite && dragSite.over === site.id && dragSite.id !== site.id;
+              return (
+                <div
+                  key={site.id}
+                  className={`nt-site-card${isDragging ? ' dragging' : ''}${isOver ? (dragSite.after ? ' drop-after' : ' drop-before') : ''}`}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('application/x-vertice-site', site.id);
+                    setDragSite({ id: site.id, over: null, after: false });
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragSite) return;
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const after = e.clientX > rect.left + rect.width / 2;
+                    if (dragSite.over !== site.id || dragSite.after !== after) {
+                      setDragSite({ id: dragSite.id, over: site.id, after });
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!dragSite) return;
+                    e.preventDefault();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const after = e.clientX > rect.left + rect.width / 2;
+                    reorderSites(dragSite.id, site.id, after);
+                    setDragSite(null);
+                  }}
+                  onDragEnd={() => setDragSite(null)}
+                  onContextMenu={(e) => openSiteMenu(e, site)}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openUrl(site.url, site.title)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') openUrl(site.url, site.title); }}
+                  title={`${site.title} (${host}) — arraste para reordenar`}
+                >
+                  <span className="nt-site-glyph" aria-hidden="true">{initial}</span>
+                  <div className="nt-site-meta">
+                    <span className="nt-site-name">{site.title}</span>
+                    <span className="nt-site-host">{host}</span>
+                  </div>
+                  <div className="nt-site-acts" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      onClick={() => setSiteModal({ mode: 'edit', site })}
+                      aria-label={`Editar ${site.title}`}
+                      title="Editar site"
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      onClick={() => removeSite(site.id)}
+                      aria-label={`Remover ${site.title}`}
+                      title="Remover site"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="nt-site-add"
+              onClick={() => setSiteModal({ mode: 'add' })}
+            >
+              <Plus size={15} />
+              <span>Adicionar site</span>
+            </button>
+          </div>
+        </section>
+
+        <section className="nt-section" aria-label="Últimos acessados">
+          <div className="nt-sec-head">
+            <h2>Últimos acessados</h2>
+            {recents.length > 0 && (
+              <button type="button" className="nt-clear-btn" onClick={clearRecents}>
+                Limpar
+              </button>
+            )}
+          </div>
+          {recents.length === 0 ? (
+            <p className="nt-recents-empty">
+              Os sites abertos aqui aparecem nesta lista (até 10, salvos só neste computador). Páginas de login e links com token nunca são salvos.
+            </p>
+          ) : (
+            <div className="nt-recents-list">
+              {recents.map((item) => (
+                <button
+                  key={item.url}
+                  type="button"
+                  className="nt-recent-row"
+                  onClick={() => openUrl(item.url, item.title)}
+                  title={item.url}
+                >
+                  <Clock size={14} />
+                  <span className="nt-recent-title">{item.title}</span>
+                  <span className="nt-recent-host">{hostOf(item.url)}</span>
+                  <span className="nt-recent-time num">{formatRelativeVisit(item.visitedAt)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <div className="nt-footer">
+          <button type="button" className="nt-shortcuts-link" onClick={() => setShowShortcuts(true)}>
+            Atalhos do navegador
+          </button>
+        </div>
+      </div>
+
+      {siteCtx.node}
+
+      {siteModal && (
+        <WebSiteModal
+          initial={siteModal.mode === 'edit' ? siteModal.site : undefined}
+          onSave={(title, url) => {
+            if (siteModal.mode === 'edit') updateSite(siteModal.site.id, { title, url });
+            else addSite({ title, url });
+            setSiteModal(null);
+          }}
+          onClose={() => setSiteModal(null)}
+        />
+      )}
+
+      {showShortcuts && (
+        <Modal
+          title="Atalhos do navegador"
+          onClose={() => setShowShortcuts(false)}
+          footer={(close) => <button className="btn" onClick={close}>Fechar</button>}
+        >
+          <div className="nt-kb-list">
+            {hints.map((h) => (
+              <div key={h.label} className="nt-kb-row">
+                <span>{h.label}</span>
+                <kbd>{h.keys}</kbd>
+              </div>
+            ))}
+            <div className="nt-kb-row">
+              <span>Fixar ou gerenciar aba</span>
+              <span className="faint">Botão direito na aba</span>
+            </div>
+          </div>
+        </Modal>
+      )}
     </div>
+  );
+}
+
+function WebSiteModal({
+  initial,
+  onSave,
+  onClose,
+}: {
+  initial?: WebSite;
+  onSave: (title: string, url: string) => void;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(initial?.title || '');
+  const [url, setUrl] = useState(initial?.url || '');
+  const ok = Boolean(title.trim() && url.trim());
+
+  const submit = (close: () => void) => {
+    if (!ok) return;
+    onSave(title.trim(), url.trim());
+    close();
+  };
+
+  return (
+    <Modal
+      title={initial ? 'Editar site' : 'Adicionar site'}
+      onClose={onClose}
+      footer={(close) => (
+        <>
+          <button className="btn ghost" onClick={close}>Cancelar</button>
+          <button className="btn primary" disabled={!ok} onClick={() => submit(close)}>
+            {initial ? 'Salvar site' : 'Adicionar site'}
+          </button>
+        </>
+      )}
+    >
+      {(close) => (
+        <>
+          <div>
+            <label className="label" htmlFor="nt-site-title">Nome</label>
+            <input
+              id="nt-site-title"
+              className="field"
+              autoFocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Ex.: TEC Concursos"
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="nt-site-url">Endereço</label>
+            <input
+              id="nt-site-url"
+              className="field"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && ok && submit(close)}
+              placeholder="https://www.tecconcursos.com.br"
+            />
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }

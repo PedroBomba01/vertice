@@ -17,7 +17,7 @@
   align-items: center;
   gap: 6px;
   border-bottom: 1px solid var(--line);
-  padding-bottom: 10px;
+  padding-bottom: 0;
   flex-wrap: wrap;
 }
 
@@ -96,10 +96,10 @@
   align-items: center;
   gap: 14px;
   padding: 13px 16px;
-  margin-bottom: 22px;
-  border-radius: 12px;
+  margin-bottom: 16px;
+  border-radius: 14px;
   border: 1px solid var(--line-2);
-  background: var(--raise);
+  background: #0a0a0a;
   text-align: left;
   transition: border-color .16s var(--ease), background .16s var(--ease), transform .16s var(--ease);
 }
@@ -164,17 +164,12 @@
 .topic-card-row .topic-open-area {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   align-items: flex-start;
   cursor: pointer;
   min-width: 0;
-  padding: 2px 4px;
+  padding: 2px 0;
   border-radius: 6px;
-}
-.topic-card-row .topic-open-area:hover .topic-chev {
-  opacity: 1;
-  transform: translateX(2px);
-  color: var(--white);
 }
 .topic-main-line {
   display: inline-flex;
@@ -286,46 +281,8 @@
 }
 
 .class-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.class-tabs button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 33px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13px;
-  font-weight: 500;
-  transition: color .14s, background .14s, border-color .14s;
-}
-.class-tabs button:hover {
-  color: var(--white);
-  background: var(--raise);
-  border-color: var(--line-2);
-}
-.class-tabs button[aria-selected='true'] {
-  color: var(--white);
-  background: color-mix(in srgb, var(--fire) 15%, var(--raise));
-  border-color: color-mix(in srgb, var(--fire) 55%, var(--line-2));
-}
-.class-tabs button .num {
-  font-size: 11.5px;
-  color: var(--text-3);
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--raise-2);
-}
-.class-tabs button[aria-selected='true'] .num {
-  color: var(--fire);
-  background: color-mix(in srgb, var(--fire) 14%, transparent);
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
 }
 
 .class-body {

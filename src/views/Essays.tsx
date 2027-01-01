@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, Check, CheckCircle2, Copy, ExternalLink,
-  FileCheck2, Globe, PenTool, Plus, RotateCw, Search, Shuffle, Trash2, Wand2,
+  FileCheck2, Globe, MoreHorizontal, PenTool, Plus, RotateCw, Search, Shuffle, Trash2, Wand2,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
@@ -9,7 +9,7 @@ import { bridge } from '../lib/bridge';
 import { ask } from '../lib/confirm';
 import { dayKey, parseJsonFromAiResponse, pct, shortDate, uid } from '../lib/util';
 import type { Essay, EssayBanca, EssayCriterion, EssayReview, EssayThemeItem } from '../lib/types';
-import { Empty, Modal, Select } from '../components/ui';
+import { Empty, Modal, Select, useMenu } from '../components/ui';
 
 /* ================= bancas e rubricas ================= */
 
@@ -616,70 +616,31 @@ export default function Essays() {
     }
   };
 
+  const headerSummary = (() => {
+    const countPart = `${essays.length} ${essays.length === 1 ? 'redação' : 'redações'}`;
+    if (essays.length === 0) return 'Nenhuma redação ainda';
+    if (reviewedEssays.length === 0) return `${countPart} · nenhuma corrigida ainda`;
+    const revPart = `${reviewedEssays.length} ${reviewedEssays.length === 1 ? 'corrigida' : 'corrigidas'}`;
+    const bestPart = bestEssay?.review ? ` · melhor ${bestEssay.review.totalScore}/${bestEssay.review.maxScore}` : '';
+    return `${countPart} · ${revPart} · média ${avgPct}%${bestPart}`;
+  })();
+
   return (
     <div className="page essay-page">
-      <div className="page-head">
+      <div className="page-head essay-b3-head">
         <div>
           <h1>Redações</h1>
-          <p>Gere temas inéditos no padrão da sua banca, escreva com controle de linhas e corrija com o Claude mantendo todo o histórico de notas e pareceres.</p>
+          <p className="num">{headerSummary}</p>
         </div>
         <div className="actions">
           <button className="btn" onClick={() => setThemeModalOpen(true)}>
-            <Wand2 />Temas de Redação
+            <Wand2 />Temas
           </button>
-          <button className="btn primary" onClick={createBlankEssay}>
+          <button className={`btn${essays.length === 0 ? ' primary' : ''}`} onClick={createBlankEssay}>
             <Plus />Nova redação
           </button>
         </div>
       </div>
-
-      {/* Resumo de desempenho */}
-      <section className="kpis essay-kpis" aria-label="Desempenho em redações">
-        <div className="kpi">
-          <div className="k-label">Redações no histórico</div>
-          <div className="k-value num">
-            {essays.length}
-            <small>{reviewedEssays.length} {reviewedEssays.length === 1 ? 'corrigida' : 'corrigidas'}</small>
-          </div>
-          <div className="k-sub">
-            {essays.length - reviewedEssays.length > 0
-              ? `${essays.length - reviewedEssays.length} em rascunho`
-              : essays.length > 0
-                ? 'Todas as redações corrigidas'
-                : 'Crie ou sorteie um tema para começar'}
-          </div>
-        </div>
-        <div className="kpi">
-          <div className="k-label">Média de aproveitamento</div>
-          <div className="k-value num">
-            {reviewedEssays.length ? <>{avgPct}<small>%</small></> : '—'}
-          </div>
-          <div className={`goal${avgPct >= 80 ? ' met' : ''}`}>
-            <i style={{ width: `${Math.min(100, avgPct)}%` }} />
-          </div>
-          <div className="k-sub">
-            {reviewedEssays.length
-              ? avgPct >= 80
-                ? 'Excelente competitividade (≥ 80%)'
-                : 'Meta recomendada: atingir 80% ou mais'
-              : 'Aparece após a primeira correção'}
-          </div>
-        </div>
-        <div className="kpi">
-          <div className="k-label">Melhor nota registrada</div>
-          <div className="k-value num">
-            {bestEssay && bestEssay.review ? (
-              <>
-                {bestEssay.review.totalScore}
-                <small>/ {bestEssay.review.maxScore} ({pct(bestEssay.review.totalScore, bestEssay.review.maxScore)}%)</small>
-              </>
-            ) : '—'}
-          </div>
-          <div className="k-sub">
-            {bestEssay ? `${getBanca(bestEssay.banca).shortName} · ${shortDate(dayKey(bestEssay.createdAt))}` : 'Sem notas registradas'}
-          </div>
-        </div>
-      </section>
 
       {essays.length === 0 ? (
         <Empty
@@ -688,7 +649,7 @@ export default function Essays() {
           text="Sorteie um tema no padrão da sua banca (Cebraspe, FGV, AOCP, Idecan, FCC, Vunesp), escreva controlando o limite de 30 linhas e envie para correção detalhada no Claude."
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn primary" onClick={() => setThemeModalOpen(true)}><Wand2 />Temas de Redação</button>
+            <button className="btn" onClick={() => setThemeModalOpen(true)}><Wand2 />Temas de Redação</button>
             <button className="btn" onClick={createBlankEssay}><Plus />Redação em branco</button>
           </div>
         </Empty>
@@ -844,6 +805,7 @@ function EssayEditorAndReview({
   const [editingPrompt, setEditingPrompt] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [structureOpen, setStructureOpen] = useState(false);
+  const detailMenu = useMenu();
 
   const banca = getBanca(essay.banca);
   const metrics = useMemo(() => countEssayMetrics(essay.content), [essay.content]);
@@ -885,19 +847,62 @@ function EssayEditorAndReview({
 
   const lineNumberArray = Array.from({ length: Math.max(essay.maxLines, metrics.estimatedLines, 30) }, (_, i) => i + 1);
 
+  const lineProgressPct = essay.maxLines > 0 ? Math.min(100, Math.round((metrics.estimatedLines / essay.maxLines) * 100)) : 0;
+
+  const openDetailMenu = (e: React.MouseEvent) => {
+    detailMenu.open(e, [
+      {
+        label: 'Registrar nota manualmente',
+        icon: <CheckCircle2 />,
+        onClick: () => setManualOpen(true),
+      },
+      {
+        label: 'Trocar tema',
+        icon: <Wand2 />,
+        onClick: onOpenThemes,
+      },
+      'sep',
+      {
+        label: 'Excluir redação',
+        icon: <Trash2 />,
+        danger: true,
+        onClick: onDelete,
+      },
+    ]);
+  };
+
   return (
-    <section className="essay-detail">
-      <div className="essay-detail-head">
-        <div className="essay-head-main">
+    <section className="essay-detail essay-detail-b3">
+      <div className="essay-detail-head-b3">
+        <div className="essay-theme-row">
+          <textarea
+            className="essay-theme-input essay-theme-area"
+            rows={2}
+            value={essay.theme}
+            onChange={(e) => onUpdate({ theme: e.target.value })}
+            placeholder="Tema da redação…"
+            aria-label="Tema da redação"
+          />
+          <button
+            type="button"
+            className="btn icon-only-btn"
+            onClick={openDetailMenu}
+            aria-label="Mais ações da redação"
+            title="Mais ações (nota manual, trocar tema, excluir)"
+          >
+            <MoreHorizontal />
+          </button>
+        </div>
+
+        <div className="essay-meta-strip">
           <div className="essay-head-kicker">
             <Select
               className="sm-select"
               value={essay.banca}
               onChange={(val) => handleBancaChange(val as EssayBanca)}
               ariaLabel="Banca examinadora"
-              options={BANCAS.map((b) => ({ value: b.id, label: b.name }))}
+              options={BANCAS.map((b) => ({ value: b.id, label: b.shortName }))}
             />
-            <span>·</span>
             <label className="inline-num-field">
               Nota máx.
               <input
@@ -909,9 +914,8 @@ function EssayEditorAndReview({
                 onChange={(e) => onUpdate({ maxScore: Math.max(1, Number(e.target.value) || banca.defaultMaxScore) })}
               />
             </label>
-            <span>·</span>
+            <span className="essay-sep">·</span>
             <label className="inline-num-field">
-              Linhas
               <input
                 type="number"
                 className="field num"
@@ -935,16 +939,16 @@ function EssayEditorAndReview({
                   onUpdate({ maxLines: nextMax });
                 }}
               />
+              <span>linhas</span>
             </label>
-            <span>·</span>
+            <span className="essay-sep">·</span>
             <label className="inline-num-field">
-              Tempo
               <input
                 type="number"
                 className="field num"
                 min={0}
                 max={300}
-                placeholder="min"
+                placeholder="—"
                 value={essay.durationMinutes || ''}
                 onChange={(e) => onUpdate({ durationMinutes: Number(e.target.value) || undefined })}
               />
@@ -952,50 +956,43 @@ function EssayEditorAndReview({
             </label>
           </div>
 
-          <input
-            className="essay-theme-input"
-            value={essay.theme}
-            onChange={(e) => onUpdate({ theme: e.target.value })}
-            placeholder="Tema da redação…"
-            aria-label="Tema da redação"
-          />
-        </div>
-
-        <div className="essay-head-actions">
-          <button className="btn primary" onClick={onOpenClaude} title="Corrigir redação com o Claude">
-            <Wand2 />Avaliar no Claude
-          </button>
-          <button className="btn" onClick={openStructureCheck} title="Conferir linhas, parágrafos, conectivos e períodos longos">
-            <FileCheck2 />Checagem de estrutura
-          </button>
-          <button className="icon-btn" onClick={onDelete} aria-label="Excluir redação" title="Excluir redação">
-            <Trash2 />
-          </button>
+          <div className="essay-head-actions">
+            <button className="btn" onClick={openStructureCheck} title="Conferir linhas, parágrafos, conectivos e períodos longos">
+              Checar estrutura
+            </button>
+            <button className="btn primary" onClick={onOpenClaude} title="Corrigir redação com o Claude">
+              <Wand2 />Avaliar no Claude
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Abas internas da redação */}
-      <div className="essay-subbar">
-        <div className="seg" role="tablist" aria-label="Visualização da redação">
-          <button role="tab" aria-pressed={tab === 'texto'} onClick={() => setTab('texto')}>
-            Folha de redação
-          </button>
-          <button role="tab" aria-pressed={tab === 'proposta'} onClick={() => setTab('proposta')}>
-            Proposta e comando{(essay.command || essay.motivatingTexts?.length) ? ' •' : ''}
-          </button>
-          <button role="tab" aria-pressed={tab === 'parecer'} onClick={() => setTab('parecer')}>
-            Parecer e nota{essay.review ? ` (${essay.review.totalScore}/${essay.review.maxScore})` : ''}
-          </button>
-        </div>
+      {/* Abas sublinhadas da redação (B3) */}
+      <div className="underline-tabs essay-utabs" role="tablist" aria-label="Visualização da redação">
+        <button type="button" role="tab" aria-selected={tab === 'texto'} className={`u-tab${tab === 'texto' ? ' on' : ''}`} onClick={() => setTab('texto')}>
+          Folha de redação
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'proposta'} className={`u-tab${tab === 'proposta' ? ' on' : ''}`} onClick={() => setTab('proposta')}>
+          Proposta e comando{(essay.command || essay.motivatingTexts?.length) ? ' •' : ''}
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'parecer'} className={`u-tab${tab === 'parecer' ? ' on' : ''}`} onClick={() => setTab('parecer')}>
+          Parecer e nota{essay.review ? ` (${essay.review.totalScore}/${essay.review.maxScore})` : ''}
+        </button>
+      </div>
 
-        <div className="essay-metrics num">
+      <div className="essay-line-bar-strip num">
+        <div className="essay-line-bar-left">
           <span className={`line-indicator ${lineStatus}`}>
-            {metrics.estimatedLines} / {essay.maxLines} linhas
-            {lineStatus === 'under' && ` (mín. ${essay.minLines})`}
-            {lineStatus === 'over' && ' (acima do limite)'}
+            {metrics.estimatedLines} de {essay.maxLines} linhas
+            {lineStatus === 'under' && ` · mínimo ${essay.minLines}`}
+            {lineStatus === 'over' && ' · acima do limite'}
           </span>
-          <span>·</span>
-          <span>{metrics.words} palavras</span>
+          <div className={`essay-line-track ${lineStatus}`}>
+            <i style={{ width: `${lineProgressPct}%` }} />
+          </div>
+        </div>
+        <div className="essay-metrics">
+          <span>{metrics.words} {metrics.words === 1 ? 'palavra' : 'palavras'}</span>
           <span>·</span>
           <span>{metrics.paragraphs} {metrics.paragraphs === 1 ? 'parágrafo' : 'parágrafos'}</span>
           <span>·</span>
@@ -1144,7 +1141,7 @@ function EssayEditorAndReview({
               <h3>Esta redação ainda não foi corrigida</h3>
               <p>Você pode enviar para correção aprofundada usando sua assinatura do Claude, registrar sua nota manualmente ou conferir a estrutura do texto.</p>
               <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap', marginTop: 12 }}>
-                <button className="btn primary" onClick={onOpenClaude}><Wand2 />Avaliar com o Claude</button>
+                <button className="btn" onClick={onOpenClaude}><Wand2 />Avaliar com o Claude</button>
                 <button className="btn" onClick={openStructureCheck}><FileCheck2 />Checagem de estrutura</button>
                 <button className="btn ghost" onClick={() => setManualOpen(true)}>Registrar nota manualmente</button>
               </div>
@@ -1179,6 +1176,7 @@ function EssayEditorAndReview({
           onClose={() => setManualOpen(false)}
         />
       )}
+      {detailMenu.node}
     </section>
   );
 }

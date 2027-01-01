@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, CheckSquare, ChevronUp, Flag, GripHorizontal, Plus, Trash2, X } from 'lucide-react';
+import { CalendarDays, CheckSquare, Flag, Plus, Trash2, X } from 'lucide-react';
 import { useStore } from '../lib/store';
 import type { Task } from '../lib/types';
 import { addDays, dayKey, inkHex, relDay, shortDate, todayKey } from '../lib/util';
@@ -8,46 +8,6 @@ import { ask } from '../lib/confirm';
 import { getBindingLabel } from '../lib/keybindings';
 
 type Filter = 'hoje' | 'semana' | 'todas' | 'feitas';
-type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-
-interface PadRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  collapsed?: boolean;
-}
-
-const STORAGE_KEY = 'vertice-tasks-pad-v1';
-const MIN_W = 320;
-const MIN_H = 280;
-const MIN_TOP = 42;
-
-function clampRect(r: PadRect): PadRect {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const w = Math.max(MIN_W, Math.min(r.w, vw - 24));
-  const h = Math.max(MIN_H, Math.min(r.h, vh - MIN_TOP - 12));
-  const maxX = Math.max(12, vw - w - 12);
-  const maxY = Math.max(MIN_TOP, vh - (r.collapsed ? 48 : h) - 12);
-  const x = Math.max(12, Math.min(r.x, maxX));
-  const y = Math.max(MIN_TOP, Math.min(r.y, maxY));
-  return { x, y, w, h, collapsed: !!r.collapsed };
-}
-
-function loadRect(): PadRect {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const fallback: PadRect = { x: Math.max(250, vw - 440 - 28), y: 56, w: 430, h: 520, collapsed: false };
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return clampRect(fallback);
-    const parsed = JSON.parse(raw);
-    if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && typeof parsed.w === 'number' && typeof parsed.h === 'number') {
-      return clampRect(parsed);
-    }
-  } catch {}
-  return clampRect(fallback);
-}
 
 export default function Tasks() {
   const tasksOpen = useStore((s) => s.tasksOpen);
@@ -59,16 +19,12 @@ export default function Tasks() {
   const today = useMemo(() => todayKey(minuteTick * 60000), [minuteTick]);
   const tasksShortcut = getBindingLabel('nav:tarefas', keybindings);
 
-  const [rect, setRect] = useState<PadRect>(loadRect);
-  const [interacting, setInteracting] = useState(false);
   const [filter, setFilter] = useState<Filter>('todas');
   const [title, setTitle] = useState('');
   const [due, setDue] = useState<string>(today);
   const [subjectId, setSubjectId] = useState('');
   const [priority, setPriority] = useState<0 | 1 | 2>(0);
   const lastDayRef = useRef(today);
-  const rectRef = useRef(rect);
-  rectRef.current = rect;
 
   useEffect(() => {
     if (today !== lastDayRef.current) {
@@ -76,97 +32,6 @@ export default function Tasks() {
       lastDayRef.current = today;
     }
   }, [today, tasksOpen]);
-
-  useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(rect)); } catch {}
-  }, [rect]);
-
-  useEffect(() => {
-    const onResize = () => setRect((r) => clampRect(r));
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('tasks-dragging', interacting);
-    return () => { document.documentElement.classList.remove('tasks-dragging'); };
-  }, [interacting]);
-
-  const startMove = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, input, select, label')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const init = rectRef.current;
-    setInteracting(true);
-
-    const onMove = (ev: MouseEvent) => {
-      const next = clampRect({
-        ...init,
-        x: init.x + (ev.clientX - startX),
-        y: init.y + (ev.clientY - startY),
-      });
-      setRect(next);
-    };
-    const onUp = () => {
-      setInteracting(false);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', onUp);
-  };
-
-  const startResize = (dir: ResizeDir, e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const init = rectRef.current;
-    setInteracting(true);
-
-    const onMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      let { x, y, w, h } = init;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-
-      if (dir.includes('e')) {
-        w = Math.max(MIN_W, Math.min(vw - x - 12, init.w + dx));
-      }
-      if (dir.includes('s')) {
-        h = Math.max(MIN_H, Math.min(vh - y - 12, init.h + dy));
-      }
-      if (dir.includes('w')) {
-        const maxLeft = init.x + init.w - MIN_W;
-        const newX = Math.max(12, Math.min(maxLeft, init.x + dx));
-        w = init.w + (init.x - newX);
-        x = newX;
-      }
-      if (dir.includes('n')) {
-        const maxTop = init.y + init.h - MIN_H;
-        const newY = Math.max(MIN_TOP, Math.min(maxTop, init.y + dy));
-        h = init.h + (init.y - newY);
-        y = newY;
-      }
-      setRect({ x, y, w, h, collapsed: false });
-    };
-    const onUp = () => {
-      setInteracting(false);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', onUp);
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', onUp);
-  };
 
   const submit = () => {
     const clean = title.trim();
@@ -205,65 +70,15 @@ export default function Tasks() {
     return out;
   }, [tasks, filter, today]);
 
-  const [mounted, setMounted] = useState(tasksOpen);
-  const [closing, setClosing] = useState(false);
-
-  useEffect(() => {
-    if (tasksOpen) {
-      setMounted(true);
-      setClosing(false);
-      return;
-    }
-    setClosing(true);
-    const t = setTimeout(() => {
-      setMounted(false);
-      setClosing(false);
-    }, 185);
-    return () => clearTimeout(t);
-  }, [tasksOpen]);
-
   const since7d = addDays(today, -6);
   const doneWeek = tasks.filter((t) => t.doneAt && dayKey(t.doneAt) >= since7d).length;
   const dueToday = tasks.filter((t) => t.due === today);
   const doneToday = dueToday.filter((t) => t.done).length;
 
-  if (!mounted) return null;
-
   return (
-    <>
-      {interacting && <div className="tasks-pad-shield" />}
-      <aside
-        className={`tasks-pad${rect.collapsed ? ' collapsed' : ''}${interacting ? ' interacting' : ''}${closing ? ' closing' : ''}`}
-        style={{
-          left: rect.x,
-          top: rect.y,
-          width: rect.w,
-          height: rect.collapsed ? 45 : rect.h,
-        }}
-        aria-label="Bloco de tarefas"
-      >
-        {!rect.collapsed && (
-          <>
-            <div className="tp-resizer n" onMouseDown={(e) => startResize('n', e)} />
-            <div className="tp-resizer s" onMouseDown={(e) => startResize('s', e)} />
-            <div className="tp-resizer e" onMouseDown={(e) => startResize('e', e)} />
-            <div className="tp-resizer w" onMouseDown={(e) => startResize('w', e)} />
-            <div className="tp-resizer ne" onMouseDown={(e) => startResize('ne', e)} />
-            <div className="tp-resizer nw" onMouseDown={(e) => startResize('nw', e)} />
-            <div className="tp-resizer sw" onMouseDown={(e) => startResize('sw', e)} />
-            <div className="tp-resizer se" onMouseDown={(e) => startResize('se', e)} title="Arraste para ajustar o tamanho" />
-          </>
-        )}
-
-        <header
-          className="tasks-pad-head"
-          onMouseDown={startMove}
-          onDragStart={(e) => e.preventDefault()}
-          onDoubleClick={(e) => {
-            if ((e.target as HTMLElement).closest('button')) return;
-            setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }));
-          }}
-        >
+    <div className={`tasks-dock-shell${tasksOpen ? ' open' : ''}`} aria-hidden={!tasksOpen || undefined}>
+      <aside className="tasks-dock" aria-label="Painel de tarefas">
+        <header className="tasks-pad-head">
           <div className="tp-title">
             <CheckSquare size={15} className="tp-icon" />
             <b>Tarefas</b>
@@ -271,28 +86,21 @@ export default function Tasks() {
               {counts.todas ? `${counts.todas} ${counts.todas === 1 ? 'aberta' : 'abertas'}${counts.hoje ? ` · ${counts.hoje} hoje` : ''}` : 'Tudo em dia'}
             </span>
           </div>
-          <GripHorizontal size={14} className="tp-grip" />
           <div className="tp-actions">
             <button
-              className="icon-btn sm tp-collapse-btn"
-              onClick={() => setRect((r) => clampRect({ ...r, collapsed: !r.collapsed }))}
-              aria-label={rect.collapsed ? 'Expandir tarefas' : 'Recolher tarefas'}
-              title={rect.collapsed ? 'Expandir' : 'Recolher'}
-            >
-              <ChevronUp className={`tp-chevron${rect.collapsed ? ' is-collapsed' : ''}`} />
-            </button>
-            <button
+              type="button"
               className="icon-btn sm"
               onClick={() => toggleTasks(false)}
               aria-label="Fechar tarefas"
               title={tasksShortcut ? `Fechar (${tasksShortcut})` : 'Fechar'}
+              tabIndex={tasksOpen ? 0 : -1}
             >
               <X />
             </button>
           </div>
         </header>
 
-        <div className="tp-content" aria-hidden={rect.collapsed}>
+        <div className="tp-content">
           <div className="tp-add">
             <div className="tp-add-top">
               <input
@@ -301,13 +109,21 @@ export default function Tasks() {
                 onChange={(e) => setTitle(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && submit()}
                 aria-label="Nova tarefa"
+                tabIndex={tasksOpen ? 0 : -1}
               />
-              <button className="btn primary tp-add-btn" onClick={submit} disabled={!title.trim()} title="Adicionar tarefa">
+              <button
+                type="button"
+                className="btn tp-add-btn"
+                onClick={submit}
+                disabled={!title.trim()}
+                title="Adicionar tarefa"
+                tabIndex={tasksOpen ? 0 : -1}
+              >
                 <Plus />Adicionar
               </button>
             </div>
             <div className="tp-add-meta">
-              <DueChip value={due} onChange={setDue} />
+              <DueChip value={due} onChange={setDue} disabled={!tasksOpen} />
               <Select
                 className="tp-subj-select"
                 value={subjectId}
@@ -319,12 +135,14 @@ export default function Tasks() {
                 ]}
               />
               <button
+                type="button"
                 className={`chip tp-prio-chip${priority ? ' on' : ''}`}
                 onClick={() => setPriority(((priority + 1) % 3) as 0 | 1 | 2)}
                 title="Prioridade"
                 aria-label="Prioridade"
+                tabIndex={tasksOpen ? 0 : -1}
               >
-                <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--fire)' : undefined }} />
+                <Flag style={{ color: priority === 2 ? 'var(--red)' : priority === 1 ? 'var(--amber)' : undefined }} />
                 {['Normal', 'Alta', 'Urgente'][priority]}
               </button>
             </div>
@@ -332,10 +150,10 @@ export default function Tasks() {
 
           <div className="tp-bar">
             <div className="seg tp-seg" role="group" aria-label="Filtro">
-              <button aria-pressed={filter === 'hoje'} onClick={() => setFilter('hoje')}>Hoje<span className="count">{counts.hoje}</span></button>
-              <button aria-pressed={filter === 'semana'} onClick={() => setFilter('semana')}>7 dias<span className="count">{counts.semana}</span></button>
-              <button aria-pressed={filter === 'todas'} onClick={() => setFilter('todas')}>Todas<span className="count">{counts.todas}</span></button>
-              <button aria-pressed={filter === 'feitas'} onClick={() => setFilter('feitas')}>Feitas<span className="count">{counts.feitas}</span></button>
+              <button aria-pressed={filter === 'hoje'} onClick={() => setFilter('hoje')} tabIndex={tasksOpen ? 0 : -1}>Hoje<span className="count">{counts.hoje}</span></button>
+              <button aria-pressed={filter === 'semana'} onClick={() => setFilter('semana')} tabIndex={tasksOpen ? 0 : -1}>7 dias<span className="count">{counts.semana}</span></button>
+              <button aria-pressed={filter === 'todas'} onClick={() => setFilter('todas')} tabIndex={tasksOpen ? 0 : -1}>Todas<span className="count">{counts.todas}</span></button>
+              <button aria-pressed={filter === 'feitas'} onClick={() => setFilter('feitas')} tabIndex={tasksOpen ? 0 : -1}>Feitas<span className="count">{counts.feitas}</span></button>
             </div>
           </div>
 
@@ -353,7 +171,7 @@ export default function Tasks() {
                     {g.title.charAt(0).toUpperCase() + g.title.slice(1)}
                     <span>{g.items.length}</span>
                   </h3>
-                  {g.items.map((t) => <TaskRow key={t.id} t={t} />)}
+                  {g.items.map((t) => <TaskRow key={t.id} t={t} interactive={tasksOpen} />)}
                 </div>
               ))
             )}
@@ -361,7 +179,9 @@ export default function Tasks() {
             {filter === 'feitas' && counts.feitas > 0 && (
               <div style={{ padding: '8px 4px 4px' }}>
                 <button
+                  type="button"
                   className="btn ghost"
+                  tabIndex={tasksOpen ? 0 : -1}
                   onClick={async () => {
                     const doneTasks = tasks.filter((t) => t.done);
                     if (await ask(`Apagar ${doneTasks.length} tarefa(s) concluída(s)?`, { text: 'Elas saem da lista e das contagens.', action: 'Apagar concluídas', danger: true })) {
@@ -377,15 +197,15 @@ export default function Tasks() {
 
           <footer className="tp-foot">
             <span className="num">Hoje: <b>{doneToday}/{dueToday.length}</b> concluídas</span>
-            <span className="num">Últimos 7 dias: <b>{doneWeek}</b></span>
+            <span className="num">7 dias: <b>{doneWeek}</b></span>
           </footer>
         </div>
       </aside>
-    </>
+    </div>
   );
 }
 
-function DueChip({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function DueChip({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   const today = todayKey();
   return (
     <label className={`chip tp-due-chip${value ? ' on' : ''}`} style={{ position: 'relative', cursor: 'pointer' }} title="Data">
@@ -398,6 +218,7 @@ function DueChip({ value, onChange }: { value: string; onChange: (v: string) => 
         onChange={(e) => onChange(e.target.value)}
         style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
         aria-label="Data da tarefa"
+        tabIndex={disabled ? -1 : 0}
         onClick={(e) => (e.target as any).showPicker?.()}
       />
       {value && (
@@ -414,7 +235,7 @@ function DueChip({ value, onChange }: { value: string; onChange: (v: string) => 
   );
 }
 
-function TaskRow({ t }: { t: Task }) {
+function TaskRow({ t, interactive }: { t: Task; interactive: boolean }) {
   const subjects = useStore((s) => s.data.subjects);
   const { updateTask, removeTask } = useStore.getState();
   const [draftTitle, setDraftTitle] = useState(t.title);
@@ -423,6 +244,7 @@ function TaskRow({ t }: { t: Task }) {
   const s = subjects.find((x) => x.id === t.subjectId);
   const today = todayKey();
   const late = !t.done && t.due && t.due < today;
+  const isToday = !t.done && t.due === today;
 
   const commitTitle = () => {
     const clean = draftTitle.trim();
@@ -444,12 +266,13 @@ function TaskRow({ t }: { t: Task }) {
           onBlur={commitTitle}
           onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
           aria-label="Título"
+          tabIndex={interactive ? 0 : -1}
         />
         {(s || (t.priority > 0 && !t.done) || t.due) && (
           <div className="tp-task-sub">
             {t.priority > 0 && !t.done && <span className={`flag p${t.priority}`}>{t.priority === 2 ? 'Urgente' : 'Alta'}</span>}
             {s && <span className="tp-task-subj"><i className="dot" style={inkVar(s.ink)} />{s.name}</span>}
-            <label className={`tp-task-due num${late ? ' late' : ''}`} style={{ position: 'relative', cursor: 'pointer' }}>
+            <label className={`tp-task-due num${late ? ' late' : isToday ? ' today' : ''}`} style={{ position: 'relative', cursor: 'pointer' }}>
               {t.due ? (late ? `${relDay(t.due)} · atrasada` : relDay(t.due)) : 'Sem data'}
               <input
                 type="date"
@@ -457,6 +280,7 @@ function TaskRow({ t }: { t: Task }) {
                 onChange={(e) => updateTask(t.id, { due: e.target.value || undefined })}
                 style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
                 aria-label="Alterar data"
+                tabIndex={interactive ? 0 : -1}
                 onClick={(e) => (e.target as any).showPicker?.()}
               />
             </label>
@@ -472,11 +296,18 @@ function TaskRow({ t }: { t: Task }) {
             onChange={(e) => updateTask(t.id, { due: e.target.value || undefined })}
             style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
             aria-label="Definir data"
+            tabIndex={interactive ? 0 : -1}
             onClick={(e) => (e.target as any).showPicker?.()}
           />
         </label>
       )}
-      <button className="icon-btn sm del" onClick={() => removeTask(t.id)} aria-label="Excluir tarefa">
+      <button
+        type="button"
+        className="icon-btn sm del"
+        onClick={() => removeTask(t.id)}
+        aria-label="Excluir tarefa"
+        tabIndex={interactive ? 0 : -1}
+      >
         <Trash2 />
       </button>
     </div>

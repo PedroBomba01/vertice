@@ -400,7 +400,7 @@ export interface Data {
   welcomed?: boolean;
 }
 
-export type View = 'inicio' | 'edital' | 'flashcards' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
+export type View = 'inicio' | 'edital' | 'flashcards' | 'biblioteca' | 'tarefas' | 'foco' | 'ajustes' | 'web' | 'pdf' | 'marcacoes' | 'noticias' | 'redacoes' | 'questoes';
 
 export interface PdfExcerpt {
   id: string;

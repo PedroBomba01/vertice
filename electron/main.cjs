@@ -86,14 +86,14 @@ function createWindow() {
     y: saved?.y,
     minWidth: 1040,
     minHeight: 680,
-    backgroundColor: light ? '#f6f7f9' : '#000000',
+    backgroundColor: light ? '#f7f5f1' : '#000000',
     show: false,
     title: 'Vértice',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: light ? '#f6f7f9' : '#000000',
-      symbolColor: light ? '#4b5563' : '#8f8f8f',
+      color: light ? '#f7f5f1' : '#000000',
+      symbolColor: light ? '#57534e' : '#8f8f8f',
       height: 38,
     },
     webPreferences: {
@@ -600,7 +600,7 @@ app.on('web-contents-created', (_e, contents) => {
             width: 520,
             height: 680,
             autoHideMenuBar: true,
-            backgroundColor: currentTheme === 'light' ? '#f6f7f9' : '#000000',
+            backgroundColor: currentTheme === 'light' ? '#f7f5f1' : '#000000',
             webPreferences: {
               partition: WEB_PARTITION,
               nodeIntegration: false,
@@ -678,11 +678,11 @@ ipcMain.handle('theme:set', (_e, theme) => {
   if (!win || win.isDestroyed()) return false;
   try {
     win.setTitleBarOverlay?.({
-      color: light ? '#f6f7f9' : '#000000',
-      symbolColor: light ? '#4b5563' : '#8f8f8f',
+      color: light ? '#f7f5f1' : '#000000',
+      symbolColor: light ? '#57534e' : '#8f8f8f',
       height: 38,
     });
-    win.setBackgroundColor?.(light ? '#f6f7f9' : '#000000');
+    win.setBackgroundColor?.(light ? '#f7f5f1' : '#000000');
   } catch {}
   return true;
 });

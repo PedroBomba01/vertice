@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowLeft, ArrowRight, Bookmark, BookOpen, Check, CheckCircle2,
   Copy, ExternalLink, Eye, FileText, Globe, HelpCircle, Layers, ListChecks,
-  RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, XCircle,
+  MoreHorizontal, RotateCcw, Scissors, Search, Sparkles, StickyNote, Trash2, Wand2, X, XCircle,
 } from 'lucide-react';
 import { useStore } from '../lib/store';
 import { useWeb } from '../lib/web';
@@ -16,7 +16,7 @@ import type {
   EssayBanca, QuestionDifficulty, QuestionFormat,
   QuestionOption, StudyQuestion,
 } from '../lib/types';
-import { Collapse, Empty, Mark, Modal, Select, inkVar } from '../components/ui';
+import { Collapse, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { shouldIgnoreViewShortcut } from '../lib/uiGuards';
 import { detectStudyContextFromWebSignals, resolveQuestionStudyContext, resolveValidSubjectId } from '../lib/studyDetect';
 import { aggregateQuestionStats, getQuestionReviewState, questionAccuracyColor } from '../lib/questionReview';
@@ -81,6 +81,36 @@ const DIFFICULTIES: { id: QuestionDifficulty; label: string }[] = [
   { id: 'media', label: 'Média' },
   { id: 'dificil', label: 'Difícil' },
 ];
+
+function isTrueFalseQuestion(question: Pick<StudyQuestion, 'format' | 'options'>): boolean {
+  if (question.format === 'tf') return true;
+  if (question.options.length === 2) {
+    const ids = question.options.map((o) => o.id.trim().toUpperCase()).sort().join(',');
+    const texts = question.options.map((o) => o.text.trim().toLowerCase()).sort().join(',');
+    return ids === 'C,E' && (texts === 'certo,errado' || texts === 'errado,certo');
+  }
+  return false;
+}
+
+function formatQuestionAnswerText(question: Pick<StudyQuestion, 'format' | 'options'>, optId: string): string {
+  const norm = optId.trim().toUpperCase();
+  if (isTrueFalseQuestion(question)) {
+    const found = question.options.find((o) => o.id.trim().toUpperCase() === norm);
+    if (found?.text?.trim()) return found.text.trim();
+    return norm === 'C' ? 'Certo' : norm === 'E' ? 'Errado' : optId;
+  }
+  return `Alternativa ${optId}`;
+}
+
+function formatShortChoiceLabel(question: Pick<StudyQuestion, 'format' | 'options'>, optId: string): string {
+  const norm = optId.trim().toUpperCase();
+  if (isTrueFalseQuestion(question)) {
+    const found = question.options.find((o) => o.id.trim().toUpperCase() === norm);
+    if (found?.text?.trim()) return found.text.trim();
+    return norm === 'C' ? 'Certo' : norm === 'E' ? 'Errado' : optId;
+  }
+  return optId;
+}
 
 /* ================= construtor de prompt e parser de IA ================= */
 
@@ -200,8 +230,11 @@ export default function Questions({
   }, [allQuestionLogs, scopeSubjectId, scopeTopicId]);
 
   const [genOpen, setGenOpen] = useState(false);
+  const [sectionTab, setSectionTab] = useState<'resolver' | 'desempenho'>('resolver');
   const [viewMode, setViewMode] = useState<'caderno' | 'lista'>('caderno');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const filterMenu = useMenu();
 
   // Filtros
   const [statusFilter, setStatusFilter] = useState<'all' | 'review-due' | 'unanswered' | 'correct' | 'wrong' | 'bookmarked'>('all');
@@ -397,6 +430,82 @@ export default function Questions({
 
   const currentQuestion = filtered[activeIndex] || null;
 
+  const handleResetFiltered = async () => {
+    const ok = await ask('Zerar histórico de tentativas das questões filtradas?', {
+      text: 'As questões continuam salvas no banco, mas os registros de certo/errado serão limpos para você refazer do zero.',
+      action: 'Zerar tentativas',
+      danger: true,
+    });
+    if (ok) {
+      resetQuestionAttempts(filtered.map((x) => x.id));
+      notify('Tentativas zeradas para refazer o caderno.');
+    }
+  };
+
+  const openFilterMoreMenu = (e: React.MouseEvent) => {
+    filterMenu.open(e, [
+      {
+        label: viewMode === 'caderno' ? '✓ Modo: Caderno (uma por vez)' : 'Modo: Caderno (uma por vez)',
+        icon: <BookOpen />,
+        onClick: () => setViewMode('caderno'),
+      },
+      {
+        label: viewMode === 'lista' ? '✓ Modo: Lista (todas)' : 'Modo: Lista (todas)',
+        icon: <ListChecks />,
+        onClick: () => setViewMode('lista'),
+      },
+      'sep',
+      {
+        label: aiFilter === 'all' ? '✓ IA: Gemini + Claude' : 'IA: Gemini + Claude',
+        icon: <Sparkles />,
+        onClick: () => { setAiFilter('all'); setActiveIndex(0); },
+      },
+      {
+        label: aiFilter === 'gemini' ? '✓ IA: Geradas pelo Gemini' : 'IA: Geradas pelo Gemini',
+        icon: <Sparkles />,
+        onClick: () => { setAiFilter('gemini'); setActiveIndex(0); },
+      },
+      {
+        label: aiFilter === 'claude' ? '✓ IA: Geradas pelo Claude' : 'IA: Geradas pelo Claude',
+        icon: <Wand2 />,
+        onClick: () => { setAiFilter('claude'); setActiveIndex(0); },
+      },
+      'sep',
+      {
+        label: statusFilter === 'correct' ? '✓ Filtro: Acertos' : `Filtro: Acertos (${stats.lastCorrectCount})`,
+        icon: <CheckCircle2 />,
+        onClick: () => { setStatusFilter(statusFilter === 'correct' ? 'all' : 'correct'); setActiveIndex(0); },
+      },
+      {
+        label: statusFilter === 'wrong' ? '✓ Caderno de erros' : `Caderno de erros (${stats.lastWrongCount})`,
+        icon: <XCircle />,
+        onClick: () => { setStatusFilter(statusFilter === 'wrong' ? 'all' : 'wrong'); setActiveIndex(0); },
+      },
+      ...(stats.resolvedQuestions > 0 ? [
+        'sep' as const,
+        {
+          label: 'Refazer caderno do zero',
+          icon: <RotateCcw />,
+          danger: true,
+          onClick: () => { void handleResetFiltered(); },
+        },
+      ] : []),
+    ]);
+  };
+
+  const filteredCorrect = useMemo(
+    () => filtered.filter((x) => x.attempts?.length && x.attempts[x.attempts.length - 1].correct).length,
+    [filtered],
+  );
+  const filteredWrong = useMemo(
+    () => filtered.filter((x) => x.attempts?.length && !x.attempts[x.attempts.length - 1].correct).length,
+    [filtered],
+  );
+  const filteredUnanswered = filtered.length - filteredCorrect - filteredWrong;
+  const bookmarkedCount = useMemo(() => questions.filter((x) => x.bookmarked).length, [questions]);
+  const hasMenuActiveFilter = aiFilter !== 'all' || viewMode === 'lista' || statusFilter === 'correct';
+  const showEmptyPrimary = questions.length === 0 || sectionTab === 'desempenho';
+
   return (
     <div className={embedded ? 'q-page q-embedded' : 'page q-page'}>
       {embedded ? (
@@ -425,7 +534,7 @@ export default function Questions({
           <div className="actions">
             {stats.dueTodayCount > 0 && (
               <button
-                className={`btn sm${statusFilter === 'review-due' ? ' primary' : ''}`}
+                className={`btn sm${statusFilter === 'review-due' ? ' active-filter' : ''}`}
                 onClick={() => {
                   setStatusFilter(statusFilter === 'review-due' ? 'all' : 'review-due');
                   setActiveIndex(0);
@@ -436,7 +545,7 @@ export default function Questions({
             )}
             {stats.lastWrongCount > 0 && (
               <button
-                className={`btn sm${statusFilter === 'wrong' ? ' primary' : ''}`}
+                className={`btn sm${statusFilter === 'wrong' ? ' active-filter' : ''}`}
                 onClick={() => {
                   setStatusFilter(statusFilter === 'wrong' ? 'all' : 'wrong');
                   setActiveIndex(0);
@@ -451,148 +560,117 @@ export default function Questions({
           </div>
         </div>
       ) : (
-        <div className="page-head">
+        <div className="page-head q-b1-head">
           <div>
             <h1>Questões</h1>
-            <p>Envie qualquer lei seca, norma técnica ou PDF como fonte para o Gemini ou o Claude criarem questões interativas com explicação alternativa por alternativa.</p>
+            <p className="num">
+              {stats.total} no banco
+              {stats.totalAttempts > 0 ? ` · ${stats.hitRate}% de acerto` : ''}
+              {stats.dueTodayCount > 0 ? ` · ${stats.dueTodayCount} para refazer hoje` : ''}
+            </p>
           </div>
           <div className="actions">
-            {stats.dueTodayCount > 0 && (
+            <div className="seg" role="tablist" aria-label="Seção de questões">
               <button
-                className={`btn${statusFilter === 'review-due' ? ' primary' : ''}`}
-                onClick={() => {
-                  setStatusFilter(statusFilter === 'review-due' ? 'all' : 'review-due');
-                  setActiveIndex(0);
-                }}
-                title="Questões erradas agendadas para revisão hoje (ciclo de 1, 3, 7 e 15 dias)"
+                type="button"
+                role="tab"
+                aria-selected={sectionTab === 'resolver'}
+                aria-pressed={sectionTab === 'resolver'}
+                onClick={() => setSectionTab('resolver')}
               >
-                <RotateCcw />Para revisar hoje ({stats.dueTodayCount})
+                Resolver
               </button>
-            )}
-            {stats.lastWrongCount > 0 && (
               <button
-                className={`btn${statusFilter === 'wrong' ? ' primary' : ''}`}
-                onClick={() => {
-                  setStatusFilter(statusFilter === 'wrong' ? 'all' : 'wrong');
-                  setActiveIndex(0);
-                }}
-                title="Filtrar apenas questões que você errou na última tentativa"
+                type="button"
+                role="tab"
+                aria-selected={sectionTab === 'desempenho'}
+                aria-pressed={sectionTab === 'desempenho'}
+                onClick={() => setSectionTab('desempenho')}
               >
-                <XCircle />Caderno de erros ({stats.lastWrongCount})
+                Desempenho
               </button>
-            )}
-            <button className="btn primary" onClick={() => setGenOpen(true)}>
-              <Sparkles />Gerar questões pela fonte
+            </div>
+            <button className={`btn${showEmptyPrimary ? ' primary' : ''}`} onClick={() => setGenOpen(true)}>
+              <Sparkles />Gerar questões
             </button>
           </div>
         </div>
       )}
 
-      {/* KPIs de histórico de questões */}
-      {!isTopicScoped && (
-      <section className="kpis q-kpis" aria-label="Histórico e desempenho em questões">
-        <div className="kpi">
-          <div className="k-label">Questões no banco</div>
-          <div className="k-value num">
-            {stats.total}
-            <small>{stats.resolvedQuestions} {stats.resolvedQuestions === 1 ? 'resolvida' : 'resolvidas'}</small>
-          </div>
-          <div className="k-sub">
-            {stats.dueTodayCount > 0
-              ? `${stats.dueTodayCount} ${stats.dueTodayCount === 1 ? 'questão para revisar hoje' : 'questões para revisar hoje'}`
-              : stats.unanswered > 0
-                ? `${stats.unanswered} ${stats.unanswered === 1 ? 'inédita pendente' : 'inéditas pendentes'}`
-                : stats.total > 0
-                  ? 'Todas as questões já foram resolvidas'
-                  : 'Gere seu primeiro caderno a partir de uma fonte'}
-          </div>
-        </div>
+      {!isTopicScoped && sectionTab === 'desempenho' ? (
+        <div className="q-perf-pane">
+          <section className="kpis q-kpis" aria-label="Histórico e desempenho em questões">
+            <div className="kpi">
+              <div className="k-label">Questões no banco</div>
+              <div className="k-value num">
+                {stats.total}
+                <small>{stats.resolvedQuestions} {stats.resolvedQuestions === 1 ? 'resolvida' : 'resolvidas'}</small>
+              </div>
+              <div className="k-sub">
+                {stats.dueTodayCount > 0
+                  ? `${stats.dueTodayCount} ${stats.dueTodayCount === 1 ? 'questão para revisar hoje' : 'questões para revisar hoje'}`
+                  : stats.unanswered > 0
+                    ? `${stats.unanswered} ${stats.unanswered === 1 ? 'inédita pendente' : 'inéditas pendentes'}`
+                    : stats.total > 0
+                      ? 'Todas as questões já foram resolvidas'
+                      : 'Gere seu primeiro caderno a partir de uma fonte'}
+              </div>
+            </div>
 
-        <div className="kpi">
-          <div className="k-label">Aproveitamento geral</div>
-          <div
-            className="k-value num"
-            style={{ color: stats.totalAttempts > 0 ? questionAccuracyColor(stats.hitRate) : undefined }}
-          >
-            {stats.totalAttempts > 0 ? <>{stats.hitRate}<small style={{ color: 'inherit' }}>%</small></> : '—'}
-          </div>
-          <div className={`goal${stats.hitRate > 80 ? ' met' : ''}`}>
-            <i style={{ width: `${Math.min(100, stats.hitRate)}%`, background: stats.totalAttempts > 0 ? questionAccuracyColor(stats.hitRate) : undefined }} />
-          </div>
-          <div className="k-sub num">
-            {stats.totalAttempts > 0
-              ? `${stats.totalHits} ${stats.totalHits === 1 ? 'acerto' : 'acertos'} · ${stats.totalMisses} ${stats.totalMisses === 1 ? 'erro' : 'erros'}${stats.webLoggedTotal > 0 ? ` (${stats.webLoggedTotal} do navegador)` : ''}`
-              : 'Responda questões para registrar sua precisão'}
-          </div>
-        </div>
-
-        <div className="kpi">
-          <div className="k-label">Balanço atual do banco</div>
-          <div className="k-value num" style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
-            <span style={{ color: 'var(--go)' }}>{stats.lastCorrectCount} <small style={{ color: 'var(--text-3)' }}>acertos</small></span>
-            <span style={{ color: 'var(--red)' }}>{stats.lastWrongCount} <small style={{ color: 'var(--text-3)' }}>erros</small></span>
-          </div>
-          <div className="k-sub">
-            {stats.resolvedQuestions > 0 ? (
-              <button
-                className="link"
-                onClick={async () => {
-                  const ok = await ask('Zerar histórico de tentativas das questões filtradas?', {
-                    text: 'As questões continuam salvas no banco, mas os registros de certo/errado serão limpos para você refazer do zero.',
-                    action: 'Zerar tentativas',
-                    danger: true,
-                  });
-                  if (ok) {
-                    resetQuestionAttempts(filtered.map((x) => x.id));
-                    notify('Tentativas zeradas para refazer o caderno.');
-                  }
-                }}
+            <div className="kpi">
+              <div className="k-label">Aproveitamento geral</div>
+              <div
+                className="k-value num"
+                style={{ color: stats.totalAttempts > 0 ? questionAccuracyColor(stats.hitRate) : undefined }}
               >
-                Refazer caderno do zero
-              </button>
-            ) : (
-              'Histórico salvo por questão e por matéria'
-            )}
-          </div>
-        </div>
-      </section>
-      )}
+                {stats.totalAttempts > 0 ? <>{stats.hitRate}<small style={{ color: 'inherit' }}>%</small></> : '—'}
+              </div>
+              <div className={`goal${stats.hitRate > 80 ? ' met' : ''}`}>
+                <i style={{ width: `${Math.min(100, stats.hitRate)}%`, background: stats.totalAttempts > 0 ? questionAccuracyColor(stats.hitRate) : undefined }} />
+              </div>
+              <div className="k-sub num">
+                {stats.totalAttempts > 0
+                  ? `${stats.totalHits} ${stats.totalHits === 1 ? 'acerto' : 'acertos'} · ${stats.totalMisses} ${stats.totalMisses === 1 ? 'erro' : 'erros'}${stats.webLoggedTotal > 0 ? ` (${stats.webLoggedTotal} do navegador)` : ''}`
+                  : 'Responda questões para registrar sua precisão'}
+              </div>
+            </div>
 
-      {questions.length === 0 ? (
-        <Empty
-          icon={<HelpCircle size={20} />}
-          title={isTopicScoped ? 'Nenhuma questão neste assunto ainda' : 'Seu banco de questões está vazio'}
-          text={isTopicScoped
-            ? 'Gere questões comentadas pelo Gemini ou Claude usando um resumo, lei seca ou páginas de um PDF — elas já ficam vinculadas direto a este assunto.'
-            : 'Tem uma matéria, lei estadual ou norma de bombeiros com poucas questões nos sites? Cole o texto ou extraia páginas de um PDF do Vértice e gere questões comentadas pelo Gemini ou pelo Claude.'}
-        >
-          <button className="btn primary" onClick={() => setGenOpen(true)}>
-            <Sparkles />Gerar questões com Gemini ou Claude
-          </button>
-        </Empty>
-      ) : (
-        <div className="q-workspace">
-          {!isTopicScoped && subjectBreakdown.length > 1 && (
+            <div className="kpi">
+              <div className="k-label">Balanço atual do banco</div>
+              <div className="k-value num" style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
+                <span style={{ color: 'var(--go)' }}>{stats.lastCorrectCount} <small style={{ color: 'var(--text-3)' }}>acertos</small></span>
+                <span style={{ color: 'var(--red)' }}>{stats.lastWrongCount} <small style={{ color: 'var(--text-3)' }}>erros</small></span>
+              </div>
+              <div className="k-sub">
+                {stats.resolvedQuestions > 0 ? (
+                  <button className="link" onClick={handleResetFiltered}>
+                    Refazer caderno do zero
+                  </button>
+                ) : (
+                  'Histórico salvo por questão e por matéria'
+                )}
+              </div>
+            </div>
+          </section>
+
+          {subjectBreakdown.length > 0 && (
             <section className="q-subj-strip" aria-label="Desempenho por matéria">
-              <div className="sec-row" style={{ marginBottom: 8 }}>
+              <div className="sec-row" style={{ marginBottom: 10 }}>
                 <span className="q-subj-strip-title">Desempenho por matéria</span>
-                <span className="aside">
-                  {subjectFilter !== 'all' ? 'clique novamente para limpar (Esc)' : 'clique numa matéria para filtrar o caderno'}
-                </span>
+                <span className="aside">clique numa matéria para abrir o caderno filtrado</span>
               </div>
               <div className="q-subj-cards">
                 {subjectBreakdown.map((sb) => {
                   const rate = sb.attempts > 0 ? pct(sb.hits, sb.attempts) : null;
                   const on = subjectFilter === sb.key;
-                  const dim = subjectFilter !== 'all' && !on;
                   return (
                     <button
                       key={sb.key}
                       type="button"
-                      className={`q-subj-card${on ? ' on' : ''}${dim ? ' dim' : ''}`}
-                      aria-pressed={on}
+                      className={`q-subj-card${on ? ' on' : ''}`}
                       onClick={() => {
-                        setSubjectFilter((cur) => (cur === sb.key ? 'all' : sb.key));
+                        setSubjectFilter(sb.key);
+                        setSectionTab('resolver');
                         setActiveIndex(0);
                       }}
                     >
@@ -617,52 +695,58 @@ export default function Questions({
               </div>
             </section>
           )}
-          {/* Barra de filtros estilo plataforma de questões */}
-          <div className="q-filter-bar">
+        </div>
+      ) : questions.length === 0 ? (
+        <Empty
+          icon={<HelpCircle size={20} />}
+          title={isTopicScoped ? 'Nenhuma questão neste assunto ainda' : 'Seu banco de questões está vazio'}
+          text={isTopicScoped
+            ? 'Gere questões comentadas pelo Gemini ou Claude usando um resumo, lei seca ou páginas de um PDF — elas já ficam vinculadas direto a este assunto.'
+            : 'Tem uma matéria, lei estadual ou norma de bombeiros com poucas questões nos sites? Cole o texto ou extraia páginas de um PDF do Vértice e gere questões comentadas pelo Gemini ou pelo Claude.'}
+        >
+          <button className="btn" onClick={() => setGenOpen(true)}>
+            <Sparkles />Gerar questões com Gemini ou Claude
+          </button>
+        </Empty>
+      ) : (
+        <div className="q-workspace">
+          {/* Barra de filtros em uma única linha (B1) */}
+          <div className="q-filter-bar-b1">
             <div className="seg q-status-seg" role="group" aria-label="Status das questões">
               <button aria-pressed={statusFilter === 'all'} onClick={() => { setStatusFilter('all'); setActiveIndex(0); }}>
                 Todas<span className="count">{questions.length}</span>
               </button>
               <button aria-pressed={statusFilter === 'review-due'} onClick={() => { setStatusFilter('review-due'); setActiveIndex(0); }}>
-                Para revisar hoje<span className="count">{stats.dueTodayCount}</span>
+                Para refazer<span className="count">{stats.dueTodayCount}</span>
               </button>
               <button aria-pressed={statusFilter === 'unanswered'} onClick={() => { setStatusFilter('unanswered'); setActiveIndex(0); }}>
-                Não resolvidas<span className="count">{stats.unanswered}</span>
-              </button>
-              <button aria-pressed={statusFilter === 'correct'} onClick={() => { setStatusFilter('correct'); setActiveIndex(0); }}>
-                Acertos<span className="count">{stats.lastCorrectCount}</span>
+                Inéditas<span className="count">{stats.unanswered}</span>
               </button>
               <button aria-pressed={statusFilter === 'wrong'} onClick={() => { setStatusFilter('wrong'); setActiveIndex(0); }}>
                 Erros<span className="count">{stats.lastWrongCount}</span>
               </button>
               <button aria-pressed={statusFilter === 'bookmarked'} onClick={() => { setStatusFilter('bookmarked'); setActiveIndex(0); }}>
-                Favoritas<span className="count">{questions.filter((x) => x.bookmarked).length}</span>
+                Favoritas<span className="count">{bookmarkedCount}</span>
               </button>
             </div>
 
-            <div className="q-filter-controls">
-              <div className="q-search">
-                <Search size={14} />
-                <input
-                  className="field"
-                  placeholder="Buscar enunciado, lei ou fonte…"
-                  value={q}
-                  onChange={(e) => { setQ(e.target.value); setActiveIndex(0); }}
+            <div className="q-filter-right-b1">
+              {!isTopicScoped && (
+                <Select
+                  className="q-compact-sel"
+                  value={subjectFilter}
+                  onChange={(val) => { setSubjectFilter(val); setActiveIndex(0); }}
+                  ariaLabel="Filtrar por matéria"
+                  options={[
+                    { value: 'all', label: 'Todas as matérias' },
+                    ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+                    ...customSubjectsList.map((c) => ({ value: `custom:${c}`, label: c })),
+                  ]}
                 />
-              </div>
+              )}
 
               <Select
-                value={subjectFilter}
-                onChange={(val) => { setSubjectFilter(val); setActiveIndex(0); }}
-                ariaLabel="Filtrar por matéria"
-                options={[
-                  { value: 'all', label: 'Todas as matérias' },
-                  ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
-                  ...customSubjectsList.map((c) => ({ value: `custom:${c}`, label: c })),
-                ]}
-              />
-
-              <Select
+                className="q-compact-sel"
                 value={bancaFilter}
                 onChange={(val) => { setBancaFilter(val); setActiveIndex(0); }}
                 ariaLabel="Filtrar por banca"
@@ -672,25 +756,47 @@ export default function Questions({
                 ]}
               />
 
-              <Select
-                value={aiFilter}
-                onChange={(val) => { setAiFilter(val); setActiveIndex(0); }}
-                ariaLabel="Filtrar por IA"
-                options={[
-                  { value: 'all', label: 'Gemini + Claude' },
-                  { value: 'gemini', label: 'Geradas pelo Gemini' },
-                  { value: 'claude', label: 'Geradas pelo Claude' },
-                ]}
-              />
+              {searchOpen || q ? (
+                <div className="q-search-inline">
+                  <Search size={14} />
+                  <input
+                    className="field"
+                    autoFocus={searchOpen && !q}
+                    placeholder="Buscar enunciado…"
+                    value={q}
+                    onChange={(e) => { setQ(e.target.value); setActiveIndex(0); }}
+                    onBlur={() => { if (!q) setSearchOpen(false); }}
+                  />
+                  <button
+                    type="button"
+                    className="icon-btn sm"
+                    onClick={() => { setQ(''); setSearchOpen(false); setActiveIndex(0); }}
+                    aria-label="Limpar busca"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn icon-only-btn"
+                  onClick={() => setSearchOpen(true)}
+                  title="Buscar enunciado, lei ou fonte"
+                  aria-label="Buscar questões"
+                >
+                  <Search size={15} />
+                </button>
+              )}
 
-              <div className="seg" role="group" aria-label="Modo de visualização">
-                <button aria-pressed={viewMode === 'caderno'} onClick={() => setViewMode('caderno')} title="Uma questão por vez">
-                  Caderno
-                </button>
-                <button aria-pressed={viewMode === 'lista'} onClick={() => setViewMode('lista')} title="Lista vertical com todas">
-                  Lista
-                </button>
-              </div>
+              <button
+                type="button"
+                className={`btn icon-only-btn${hasMenuActiveFilter ? ' active-filter' : ''}`}
+                onClick={openFilterMoreMenu}
+                title="Mais filtros e opções (IA, modo Lista, Caderno de erros, refazer)"
+                aria-label="Mais filtros e opções"
+              >
+                <MoreHorizontal size={15} />
+              </button>
             </div>
           </div>
 
@@ -701,65 +807,97 @@ export default function Questions({
               text="Altere os filtros acima ou gere uma nova bateria de questões a partir da sua fonte."
             />
           ) : viewMode === 'caderno' ? (
-            <div className="q-notebook">
-              {/* Índice numérico de questões estilo TecConcursos / Qconcursos */}
-              <div className="q-nav-strip">
-                <div className="q-pills">
-                  {filtered.map((item, idx) => {
-                    const last = item.attempts?.[item.attempts.length - 1];
-                    const cls = [
-                      'q-pill num',
-                      idx === activeIndex ? 'current' : '',
-                      last ? (last.correct ? 'hit' : 'miss') : '',
-                    ].filter(Boolean).join(' ');
-                    return (
-                      <button
-                        key={item.id}
-                        className={cls}
-                        onClick={() => setActiveIndex(idx)}
-                        title={`Questão ${idx + 1}${last ? (last.correct ? ' (Acertou)' : ' (Errou)') : ' (Não resolvida)'}`}
-                      >
-                        {idx + 1}
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="q-nav-arrows">
-                  <span className="faint num" style={{ fontSize: 12.5, marginRight: 6 }}>
-                    Questão {activeIndex + 1} de {filtered.length}
-                  </span>
-                  <button
-                    className="btn"
-                    disabled={activeIndex <= 0}
-                    onClick={() => setActiveIndex((i) => Math.max(0, i - 1))}
-                  >
-                    <ArrowLeft />Anterior
-                  </button>
-                  <button
-                    className="btn"
-                    disabled={activeIndex >= filtered.length - 1}
-                    onClick={() => setActiveIndex((i) => Math.min(filtered.length - 1, i + 1))}
-                  >
-                    Próxima<ArrowRight />
-                  </button>
-                </div>
+            <div className={isTopicScoped ? 'q-notebook' : 'q-b1-layout'}>
+              <div className="q-b1-main">
+                {currentQuestion && (
+                  <QuestionRunnerCard
+                    key={currentQuestion.id}
+                    question={currentQuestion}
+                    index={activeIndex}
+                    total={filtered.length}
+                    onAnswer={(optId, elim) => answerQuestion(currentQuestion.id, optId, elim)}
+                    onUpdate={(patch) => updateQuestion(currentQuestion.id, patch)}
+                    onDelete={async () => {
+                      if (await ask('Excluir esta questão do banco?', { action: 'Excluir questão', danger: true })) {
+                        removeQuestion(currentQuestion.id);
+                      }
+                    }}
+                    onPrev={activeIndex > 0 ? () => setActiveIndex((i) => Math.max(0, i - 1)) : undefined}
+                    onNext={activeIndex < filtered.length - 1 ? () => setActiveIndex((i) => Math.min(filtered.length - 1, i + 1)) : undefined}
+                  />
+                )}
               </div>
 
-              {currentQuestion && (
-                <QuestionRunnerCard
-                  key={currentQuestion.id}
-                  question={currentQuestion}
-                  index={activeIndex}
-                  total={filtered.length}
-                  onAnswer={(optId, elim) => answerQuestion(currentQuestion.id, optId, elim)}
-                  onUpdate={(patch) => updateQuestion(currentQuestion.id, patch)}
-                  onDelete={async () => {
-                    if (await ask('Excluir esta questão do banco?', { action: 'Excluir questão', danger: true })) {
-                      removeQuestion(currentQuestion.id);
-                    }
-                  }}
-                  onNext={activeIndex < filtered.length - 1 ? () => setActiveIndex((i) => i + 1) : undefined}
-                />
+              {!isTopicScoped && (
+                <aside className="q-b1-side" aria-label="Caderno e acerto por matéria">
+                  <section className="q-side-card">
+                    <div className="q-side-card-head">
+                      <h3>Caderno</h3>
+                    </div>
+                    <div className="q-side-pills">
+                      {filtered.map((item, idx) => {
+                        const last = item.attempts?.[item.attempts.length - 1];
+                        const cls = [
+                          'q-pill num',
+                          idx === activeIndex ? 'current' : '',
+                          last ? (last.correct ? 'hit' : 'miss') : '',
+                        ].filter(Boolean).join(' ');
+                        return (
+                          <button
+                            key={item.id}
+                            className={cls}
+                            onClick={() => setActiveIndex(idx)}
+                            title={`Questão ${idx + 1}${last ? (last.correct ? ' (Acertou)' : ' (Errou)') : ' (Não resolvida)'}`}
+                          >
+                            {idx + 1}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="q-side-summary num">
+                      {filteredCorrect} {filteredCorrect === 1 ? 'acerto' : 'acertos'} · {filteredWrong} {filteredWrong === 1 ? 'erro' : 'erros'} · {filteredUnanswered} sem resposta
+                    </div>
+                  </section>
+
+                  {subjectBreakdown.length > 0 && (
+                    <section className="q-side-card">
+                      <div className="q-side-card-head">
+                        <h3>Acerto por matéria</h3>
+                      </div>
+                      <div className="q-side-subj-list">
+                        {subjectBreakdown.slice(0, 6).map((sb) => {
+                          const rate = sb.attempts > 0 ? pct(sb.hits, sb.attempts) : null;
+                          const on = subjectFilter === sb.key;
+                          return (
+                            <button
+                              key={sb.key}
+                              type="button"
+                              className={`q-side-subj-row${on ? ' on' : ''}`}
+                              onClick={() => {
+                                setSubjectFilter((cur) => (cur === sb.key ? 'all' : sb.key));
+                                setActiveIndex(0);
+                              }}
+                              title={`Filtrar por ${sb.name}`}
+                            >
+                              <i className="dot" style={sb.ink ? inkVar(sb.ink) : undefined} />
+                              <span className="n">{sb.name}</span>
+                              <b className="num" style={{ color: rate !== null ? questionAccuracyColor(rate) : 'var(--text-3)' }}>
+                                {rate !== null ? `${rate}%` : '—'}
+                              </b>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        className="q-side-link"
+                        onClick={() => setSectionTab('desempenho')}
+                      >
+                        Ver desempenho completo
+                      </button>
+                    </section>
+                  )}
+                </aside>
               )}
             </div>
           ) : (
@@ -783,6 +921,7 @@ export default function Questions({
           )}
         </div>
       )}
+      {filterMenu.node}
 
       {genOpen && (
         <GenerateQuestionsModal
@@ -811,6 +950,7 @@ function QuestionRunnerCard({
   onAnswer,
   onUpdate,
   onDelete,
+  onPrev,
   onNext,
 }: {
   question: StudyQuestion;
@@ -819,6 +959,7 @@ function QuestionRunnerCard({
   onAnswer: (selectedOptionId: string, eliminatedIds?: string[]) => boolean;
   onUpdate: (patch: Partial<StudyQuestion>) => void;
   onDelete: () => void;
+  onPrev?: () => void;
   onNext?: () => void;
 }) {
   const subjects = useStore((s) => s.data.subjects);
@@ -827,6 +968,7 @@ function QuestionRunnerCard({
   const banca = getBanca(question.banca);
   const today = dayKey();
   const reviewState = getQuestionReviewState(question, today);
+  const moreMenu = useMenu();
 
   const attempts = question.attempts || [];
   const lastAttempt = attempts[attempts.length - 1] || null;
@@ -873,114 +1015,122 @@ function QuestionRunnerCard({
 
   const hitsCount = attempts.filter((a) => a.correct).length;
   const missesCount = attempts.length - hitsCount;
-  const code = `Q${question.id.slice(-4).toUpperCase()}`;
   const aiLabel = question.aiSource === 'gemini' ? 'Gemini' : question.aiSource === 'claude' ? 'Claude' : 'Fonte local';
   const diffLabel = DIFFICULTIES.find((d) => d.id === question.difficulty)?.label || 'Média';
+  const answerLabel = formatQuestionAnswerText(question, question.correctOptionId);
+
+  const openMoreMenu = (e: React.MouseEvent) => {
+    moreMenu.open(e, [
+      ...(question.sourceExcerpt ? [{
+        label: showSource ? 'Ocultar trecho da fonte' : 'Ver trecho da fonte',
+        icon: <FileText />,
+        onClick: () => setShowSource((v) => !v),
+      }] : []),
+      {
+        label: showNote ? 'Ocultar anotação pessoal' : 'Anotação pessoal / bizu',
+        icon: <StickyNote />,
+        onClick: () => setShowNote((v) => !v),
+      },
+      {
+        label: showExplanations ? 'Ocultar comentários' : 'Ver gabarito e comentários',
+        icon: <Eye />,
+        onClick: () => setShowExplanations((v) => !v),
+      },
+      'sep',
+      ...(attempts.length > 0 ? [{
+        label: `Histórico: ${hitsCount}C / ${missesCount}E · ${shortDate(dayKey(lastAttempt!.answeredAt))}`,
+        icon: lastAttempt?.correct ? <CheckCircle2 /> : <XCircle />,
+        disabled: true,
+        onClick: () => {},
+      }] : []),
+      {
+        label: `Fonte: ${aiLabel}${question.sourceTitle ? ` · ${question.sourceTitle}` : ''}`,
+        icon: <BookOpen />,
+        disabled: true,
+        onClick: () => {},
+      },
+      'sep',
+      {
+        label: 'Excluir questão',
+        icon: <Trash2 />,
+        danger: true,
+        onClick: onDelete,
+      },
+    ]);
+  };
+
+  const openAsFlashcard = () => {
+    const correctOpt = question.options.find((o) => o.id === question.correctOptionId);
+    const backParts = [
+      correctOpt ? `<b>Gabarito:</b> ${isTrueFalseQuestion(question) ? correctOpt.text : `(${correctOpt.id}) ${correctOpt.text}`}` : '',
+      question.generalExplanation ? markdownToFlashcardHtml(question.generalExplanation) : '',
+      correctOpt?.explanation ? markdownToFlashcardHtml(correctOpt.explanation) : '',
+    ].filter(Boolean);
+    openFlashcardModal({
+      front: markdownToFlashcardHtml(question.stem),
+      back: backParts.join('<br><br>'),
+      extra: question.userNote ? markdownToFlashcardHtml(question.userNote) : undefined,
+      aiSourceText: `${question.stem}\n\nGabarito: ${correctOpt?.text || question.correctOptionId}\n${question.generalExplanation || ''}`,
+      subjectId: question.subjectId,
+      topicId: question.topicId,
+      source: { kind: 'question', id: question.id, title: question.sourceTitle || 'Questão' },
+    });
+  };
 
   return (
-    <article className="q-card" aria-label={`Questão ${index + 1}`}>
-      {/* Cabeçalho estilo site de questões */}
+    <article className="q-card q-card-b1" aria-label={`Questão ${index + 1}`}>
       <header className="q-card-head">
-        <div className="q-meta-left">
-          <span className="q-code num">#{index + 1} · {code}</span>
-          <span className="q-badge banca">{banca.shortName}</span>
+        <div className="q-meta-left q-meta-clean">
+          <span className="q-code num">Questão {index + 1} de {total}</span>
+          <span className="q-meta-txt">{banca.shortName}</span>
           {subject ? (
-            <span className="q-subj-tag" style={inkVar(subject.ink)}>
-              <Mark ink={subject.ink} progress={1}>{subject.name}</Mark>
-              {topic && <span className="q-topic-name"> · {topic.title}</span>}
+            <span className="q-meta-subj">
+              <i className="dot" style={inkVar(subject.ink)} />
+              <span>{subject.name}</span>
+              {topic && <span className="q-topic-name">· {topic.title}</span>}
             </span>
           ) : question.customSubject ? (
-            <span className="q-badge">{question.customSubject}</span>
+            <span className="q-meta-txt">{question.customSubject}</span>
           ) : null}
-          <span className={`q-badge ai-${question.aiSource}`}>{aiLabel}</span>
-          <span className="q-badge">{diffLabel}</span>
-          {reviewState.isDueToday ? (
+          <span className="q-meta-txt">{diffLabel}</span>
+          {reviewState.isDueToday && (
             <span
-              className="q-badge num"
-              style={{ color: 'var(--amber)', borderColor: 'color-mix(in srgb, var(--amber) 45%, transparent)' }}
+              className="q-meta-due num"
               title="Agendada para revisar hoje (ciclo 1, 3, 7 e 15 dias)"
             >
-              Revisar hoje · {reviewState.intervalDays}d
-            </span>
-          ) : reviewState.stage !== null && reviewState.daysUntilDue !== null ? (
-            <span
-              className="q-badge num"
-              title={`Próxima revisão em ${reviewState.dueDay} (etapa de ${reviewState.intervalDays} dias)`}
-            >
-              Revisão em {reviewState.daysUntilDue} {reviewState.daysUntilDue === 1 ? 'dia' : 'dias'} ({reviewState.intervalDays}d)
-            </span>
-          ) : null}
-          {question.sourceTitle && (
-            <span className="q-source-ref" title={question.sourceTitle}>
-              <BookOpen size={12} />{question.sourceTitle}
+              Revisar hoje
             </span>
           )}
         </div>
 
         <div className="q-meta-right">
-          {attempts.length > 0 && (
-            <span className={`q-history-pill num ${lastAttempt?.correct ? 'hit' : 'miss'}`}>
-              {lastAttempt?.correct ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
-              {hitsCount}C / {missesCount}E · {shortDate(dayKey(lastAttempt!.answeredAt))}
-            </span>
-          )}
-          {question.sourceExcerpt && (
-            <button
-              className={`icon-btn sm${showSource ? ' active-tool' : ''}`}
-              onClick={() => setShowSource((v) => !v)}
-              title="Ver trecho da fonte-base"
-              aria-label="Ver trecho da fonte-base"
-            >
-              <FileText />
-            </button>
-          )}
           <button
-            className={`icon-btn sm${showNote || question.userNote ? ' active-tool' : ''}`}
-            onClick={() => setShowNote((v) => !v)}
-            title="Anotação pessoal / bizu nesta questão"
-            aria-label="Anotação pessoal"
+            className={`icon-btn sm${question.bookmarked ? ' bookmarked' : ''}`}
+            onClick={() => onUpdate({ bookmarked: !question.bookmarked })}
+            title={question.bookmarked ? 'Remover dos favoritos' : 'Favoritar questão'}
+            aria-label={question.bookmarked ? 'Remover dos favoritos' : 'Favoritar questão'}
           >
-            <StickyNote />
+            <Bookmark />
           </button>
           <button
             className="icon-btn sm"
-            onClick={() => {
-              const correctOpt = question.options.find((o) => o.id === question.correctOptionId);
-              const backParts = [
-                correctOpt ? `<b>Gabarito (${correctOpt.id}):</b> ${correctOpt.text}` : '',
-                question.generalExplanation ? markdownToFlashcardHtml(question.generalExplanation) : '',
-                correctOpt?.explanation ? markdownToFlashcardHtml(correctOpt.explanation) : '',
-              ].filter(Boolean);
-              openFlashcardModal({
-                front: markdownToFlashcardHtml(question.stem),
-                back: backParts.join('<br><br>'),
-                extra: question.userNote ? markdownToFlashcardHtml(question.userNote) : undefined,
-                aiSourceText: `${question.stem}\n\nGabarito: ${correctOpt?.text || question.correctOptionId}\n${question.generalExplanation || ''}`,
-                subjectId: question.subjectId,
-                topicId: question.topicId,
-                source: { kind: 'question', id: question.id, title: question.sourceTitle || 'Questão' },
-              });
-            }}
+            onClick={openAsFlashcard}
             title="Transformar questão em flashcard"
             aria-label="Transformar questão em flashcard"
           >
             <Layers />
           </button>
           <button
-            className={`icon-btn sm${question.bookmarked ? ' bookmarked' : ''}`}
-            onClick={() => onUpdate({ bookmarked: !question.bookmarked })}
-            title={question.bookmarked ? 'Remover de revisão' : 'Guardar para revisão'}
-            aria-label="Marcar para revisão"
+            className="icon-btn sm"
+            onClick={openMoreMenu}
+            title="Mais opções da questão"
+            aria-label="Mais opções da questão"
           >
-            <Bookmark />
-          </button>
-          <button className="icon-btn sm" onClick={onDelete} title="Excluir questão" aria-label="Excluir questão">
-            <Trash2 />
+            <MoreHorizontal />
           </button>
         </div>
       </header>
 
-      {/* Gaveta com o trecho exato da fonte enviado à IA */}
       <Collapse open={Boolean(showSource && question.sourceExcerpt)}>
         <div className="q-source-drawer">
           <b>Trecho da fonte-base ({question.sourceTitle || 'Fonte'}):</b>
@@ -1052,35 +1202,64 @@ function QuestionRunnerCard({
         })}
       </div>
 
-      {/* Barra de ação da questão */}
-      <div className="q-card-actions">
-        {!submittedResult ? (
-          <button
-            className="btn primary"
-            disabled={!selectedId}
-            onClick={handleConfirmAnswer}
-          >
-            <Check />Responder
-          </button>
-        ) : (
-          <button className="btn" onClick={handleRetryHere} title="Limpar marcação na tela para responder de novo (o histórico continua salvo)">
-            <RotateCcw />Tentar novamente
-          </button>
-        )}
+      {/* Gabarito comentado (B1: no topo do banner, antes dos botões Anterior/Próxima) */}
+      <Collapse open={showExplanations}>
+        <div className="q-explanations">
+          {submittedResult ? (
+            <div className={`q-result-banner ${submittedResult.correct ? 'hit' : 'miss'}`}>
+              {submittedResult.correct ? (
+                <div className="q-result-content">
+                  <b>Você acertou. Gabarito: {answerLabel}.</b>
+                  {question.generalExplanation && <p>{question.generalExplanation}</p>}
+                </div>
+              ) : (
+                <div className="q-result-content">
+                  <b>Você errou. Você marcou {formatShortChoiceLabel(question, submittedResult.chosenId)} · Gabarito: {answerLabel}.</b>
+                  {question.generalExplanation && <p>{question.generalExplanation}</p>}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="q-result-banner neutral">
+              <div className="q-result-content">
+                <b>Gabarito: {answerLabel}.</b>
+                {question.generalExplanation && <p>{question.generalExplanation}</p>}
+              </div>
+            </div>
+          )}
 
-        <button
-          className="btn ghost"
-          onClick={() => setShowExplanations((v) => !v)}
-        >
-          <Eye />{showExplanations ? 'Ocultar comentários' : 'Ver gabarito e explicação de cada alternativa'}
-        </button>
-
-        {submittedResult && onNext && (
-          <button className="btn primary" style={{ marginLeft: 'auto' }} onClick={onNext}>
-            Próxima questão ({index + 2}/{total})<ArrowRight />
-          </button>
-        )}
-      </div>
+          {question.options.length > 0 && question.options.some((o) => Boolean(o.explanation?.trim())) && (
+            <details className="q-per-option-details">
+              <summary>Análise de cada alternativa</summary>
+              <div className="q-per-option-list">
+                {question.options.map((opt) => {
+                  const isCorrect = opt.id.trim().toUpperCase() === question.correctOptionId.trim().toUpperCase();
+                  const isUserChoice = submittedResult?.chosenId === opt.id;
+                  return (
+                    <div key={opt.id} className={`q-opt-exp ${isCorrect ? 'is-correct' : 'is-wrong'}`}>
+                      <div className="q-opt-exp-head">
+                        <span className="q-opt-letter num">{opt.id}</span>
+                        <span className={`q-opt-verdict ${isCorrect ? 'go' : 'err'}`}>
+                          {isCorrect ? 'Correta' : 'Incorreta'}
+                        </span>
+                        {isUserChoice && (
+                          <span className="q-opt-yours">Sua escolha</span>
+                        )}
+                        <span className="q-opt-summary">{opt.text}</span>
+                      </div>
+                      <p className="q-opt-exp-body">
+                        {opt.explanation || (isCorrect
+                          ? 'Em conformidade com o texto-base fornecido.'
+                          : 'Em desacordo com o texto-base fornecido.')}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </details>
+          )}
+        </div>
+      </Collapse>
 
       {/* Campo de anotação pessoal do aluno na questão */}
       <Collapse open={showNote}>
@@ -1097,74 +1276,45 @@ function QuestionRunnerCard({
         </div>
       </Collapse>
 
-      {/* Gabarito comentado e explicação detalhada de CADA alternativa */}
-      <Collapse open={showExplanations}>
-        <div className="q-explanations">
-          {submittedResult ? (
-            <div className={`q-result-banner ${submittedResult.correct ? 'hit' : 'miss'}`}>
-              {submittedResult.correct ? (
-                <>
-                  <CheckCircle2 size={18} />
-                  <div>
-                    <b>Você acertou! Gabarito: Alternativa {question.correctOptionId}</b>
-                    <span>Resposta registrada no seu histórico de acertos.</span>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <AlertCircle size={18} />
-                  <div>
-                    <b>Você errou. Você marcou {submittedResult.chosenId} · Gabarito oficial: {question.correctOptionId}</b>
-                    <span>Confira abaixo a explicação detalhada de cada alternativa segundo a sua fonte.</span>
-                  </div>
-                </>
-              )}
-            </div>
+      {/* Barra de ação da questão (B1) */}
+      <div className="q-card-actions q-card-actions-b1">
+        <div className="q-card-actions-left">
+          {onPrev && (
+            <button className="btn" onClick={onPrev}>
+              <ArrowLeft />Anterior
+            </button>
+          )}
+          {!submittedResult ? (
+            <button
+              className="btn ghost"
+              onClick={() => setShowExplanations((v) => !v)}
+            >
+              <Eye />{showExplanations ? 'Ocultar gabarito' : 'Ver gabarito'}
+            </button>
           ) : (
-            <div className="q-result-banner neutral">
-              <CheckCircle2 size={18} />
-              <div>
-                <b>Gabarito oficial: Alternativa {question.correctOptionId}</b>
-                <span>Explicação detalhada fundamentada na fonte.</span>
-              </div>
-            </div>
+            <button className="btn" onClick={handleRetryHere} title="Limpar marcação na tela para responder de novo (o histórico continua salvo)">
+              <RotateCcw />Tentar de novo
+            </button>
           )}
-
-          {question.generalExplanation && (
-            <div className="q-general-exp">
-              <h4>Fundamentação geral na fonte</h4>
-              <p>{question.generalExplanation}</p>
-            </div>
-          )}
-
-          <div className="q-per-option-list">
-            <h4>Análise de cada alternativa</h4>
-            {question.options.map((opt) => {
-              const isCorrect = opt.id.trim().toUpperCase() === question.correctOptionId.trim().toUpperCase();
-              const isUserChoice = submittedResult?.chosenId === opt.id;
-              return (
-                <div key={opt.id} className={`q-opt-exp ${isCorrect ? 'is-correct' : 'is-wrong'}`}>
-                  <div className="q-opt-exp-head">
-                    <span className="q-opt-letter num">{opt.id}</span>
-                    <span className={`q-opt-verdict ${isCorrect ? 'go' : 'err'}`}>
-                      {isCorrect ? 'Alternativa correta' : 'Incorreta'}
-                    </span>
-                    {isUserChoice && (
-                      <span className="q-opt-yours">Sua escolha</span>
-                    )}
-                    <span className="q-opt-summary">{opt.text}</span>
-                  </div>
-                  <p className="q-opt-exp-body">
-                    {opt.explanation || (isCorrect
-                      ? 'Alternativa em conformidade com o texto-base fornecido.'
-                      : 'Alternativa em desacordo com o texto-base fornecido.')}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
         </div>
-      </Collapse>
+
+        <div className="q-card-actions-right">
+          {!submittedResult ? (
+            <button
+              className="btn primary"
+              disabled={!selectedId}
+              onClick={handleConfirmAnswer}
+            >
+              <Check />Responder
+            </button>
+          ) : onNext ? (
+            <button className="btn primary" onClick={onNext}>
+              <ArrowRight />Próxima questão
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {moreMenu.node}
     </article>
   );
 }

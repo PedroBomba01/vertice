@@ -155,8 +155,8 @@ interface State {
   setSidebarAutoMode(mode: SidebarAutoMode | null): void;
   flashcardReviewActive: boolean;
   setFlashcardReviewActive(active: boolean): void;
-  settingsTab: 'geral' | 'flashcards' | 'atalhos';
-  setSettingsTab(t: 'geral' | 'flashcards' | 'atalhos'): void;
+  settingsTab: 'geral' | 'flashcards' | 'atalhos' | 'dados' | 'atualizacoes';
+  setSettingsTab(t: 'geral' | 'flashcards' | 'atalhos' | 'dados' | 'atualizacoes'): void;
   materialsTab: 'arquivos' | 'resumos' | 'lixeira';
   setMaterialsTab(t: 'arquivos' | 'resumos' | 'lixeira'): void;
   notify(text: string): void;
@@ -687,12 +687,19 @@ export const useStore = create<State>((set, get) => {
       else set({ view });
     },
     openShortcuts() { set({ view: 'ajustes', settingsTab: 'atalhos' }); },
-    openSummaries() { set({ view: 'edital', courseTab: 'biblioteca', libraryTab: 'resumos', materialsTab: 'resumos', summaryOpen: null, returnTopic: null }); },
+    openSummaries() { set({ view: 'biblioteca', libraryTab: 'resumos', materialsTab: 'resumos', summaryOpen: null, returnTopic: null }); },
     openLibrary(tab = 'arquivos') {
+      if (tab === 'questoes') {
+        set({ view: 'questoes', libraryTab: 'arquivos', pdfOpen: null, summaryOpen: null, returnTopic: null });
+        return;
+      }
+      if (tab === 'flashcards') {
+        set({ view: 'flashcards', pdfOpen: null, summaryOpen: null, returnTopic: null });
+        return;
+      }
       const matTab = tab === 'resumos' ? 'resumos' : tab === 'lixeira' ? 'lixeira' : 'arquivos';
       set({
-        view: 'edital',
-        courseTab: 'biblioteca',
+        view: 'biblioteca',
         libraryTab: tab,
         materialsTab: matTab,
         pdfOpen: null,
@@ -700,8 +707,22 @@ export const useStore = create<State>((set, get) => {
         returnTopic: null,
       });
     },
-    setCourseTab(courseTab) { set({ courseTab }); },
+    setCourseTab(courseTab) {
+      if (courseTab === 'biblioteca') {
+        set({ view: 'biblioteca', courseTab: 'materias' });
+        return;
+      }
+      set({ courseTab: 'materias' });
+    },
     setLibraryTab(libraryTab) {
+      if (libraryTab === 'questoes') {
+        set({ view: 'questoes', libraryTab: 'arquivos' });
+        return;
+      }
+      if (libraryTab === 'flashcards') {
+        set({ view: 'flashcards' });
+        return;
+      }
       const matTab = libraryTab === 'resumos' ? 'resumos' : libraryTab === 'lixeira' ? 'lixeira' : 'arquivos';
       set({ libraryTab, materialsTab: matTab });
     },
@@ -743,7 +764,7 @@ export const useStore = create<State>((set, get) => {
           summaryOpen: null,
         });
       } else {
-        set({ view: 'edital', courseTab: 'biblioteca', pdfOpen: null, summaryOpen: null });
+        set({ view: 'biblioteca', pdfOpen: null, summaryOpen: null });
       }
     },
     recordLastStudied(item) {
@@ -1499,18 +1520,14 @@ export const useStore = create<State>((set, get) => {
         }
       }
       set({
-        view: 'edital',
-        courseTab: 'biblioteca',
-        libraryTab: 'questoes',
+        view: 'questoes',
         questionJump: { id, seq: questionJumpSeq },
       });
     },
     openDueQuestions() {
       questionJumpSeq += 1;
       set({
-        view: 'edital',
-        courseTab: 'biblioteca',
-        libraryTab: 'questoes',
+        view: 'questoes',
         topicId: null,
         questionsFilterIntent: { status: 'review-due', seq: questionJumpSeq },
       });
@@ -1664,8 +1681,7 @@ export const useStore = create<State>((set, get) => {
       set({
         summaryOpen: null,
         summaryDraft: draft ?? {},
-        view: 'edital',
-        courseTab: 'biblioteca',
+        view: 'biblioteca',
         libraryTab: 'resumos',
         materialsTab: 'resumos',
       });

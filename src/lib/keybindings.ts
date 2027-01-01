@@ -182,7 +182,7 @@ export const KEYBINDING_DEFS: KeybindingDef[] = [
   },
   {
     id: 'nav:lib-questoes',
-    label: 'Ir para Biblioteca · Questões',
+    label: 'Ir para Questões',
     category: 'global',
     scope: 'global',
     defaultKeys: null,

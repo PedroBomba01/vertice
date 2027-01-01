@@ -7,11 +7,8 @@ import {
   FileText,
   FolderOpen,
   GripVertical,
-  Highlighter,
   IndentDecrease,
   IndentIncrease,
-  Layers,
-  Library,
   ListChecks,
   MoreHorizontal,
   NotebookText,
@@ -23,38 +20,25 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useStore, type LibraryTab } from '../lib/store';
+import { useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import type { Ink, Subject, Topic } from '../lib/types';
-import { INKS, fmtMinutes, inkHex, parseEdital, pct, subjectPctColor, subjectStats } from '../lib/util';
+import { INKS, fmtMinutes, inkHex, parseEdital, pct, subjectStats } from '../lib/util';
 import { Check, Empty, Mark, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { ask } from '../lib/confirm';
 import { aggregateQuestionStats, questionAccuracyColor } from '../lib/questionReview';
+
 const TopicClassroom = lazy(() => import('./TopicClassroom'));
-const PdfLibrary = lazy(() => import('./Pdfs').then((m) => ({ default: m.PdfLibrary })));
-const TrashView = lazy(() => import('./Pdfs').then((m) => ({ default: m.TrashView })));
-const Summaries = lazy(() => import('./Summaries'));
-const Questions = lazy(() => import('./Questions'));
-const Highlights = lazy(() => import('./Highlights'));
-const Flashcards = lazy(() => import('./Flashcards'));
 
 export default function Edital() {
   const subjects = useStore((s) => s.data.subjects);
   const sessions = useStore((s) => s.data.sessions);
   const pdfs = useStore((s) => s.data.pdfs) || [];
-  const summaries = useStore((s) => s.data.summaries) || [];
-  const questions = useStore((s) => s.data.questions) || [];
-  const flashcards = useStore((s) => s.data.flashcards) || [];
-  const trash = useStore((s) => s.data.trash) || [];
   const editalPdfId = useStore((s) => s.data.editalPdfId);
   const selectedId = useStore((s) => s.subjectId);
   const topicId = useStore((s) => s.topicId);
-  const courseTab = useStore((s) => s.courseTab);
-  const libraryTab = useStore((s) => s.libraryTab);
   const {
     selectSubject,
-    setCourseTab,
-    setLibraryTab,
     addPdfs,
     openPdf,
     setEditalPdf,
@@ -62,7 +46,7 @@ export default function Edital() {
   } = useStore.getState();
 
   const [modal, setModal] = useState<null | 'new' | 'import' | { edit: Subject }>(null);
-  const docMenu = useMenu();
+  const importMenu = useMenu();
 
   const subject = subjects.find((s) => s.id === selectedId) ?? subjects[0];
   const activeTopic = subject && topicId ? subject.topics.find((t) => t.id === topicId) ?? null : null;
@@ -78,32 +62,18 @@ export default function Edital() {
     }
   };
 
-  const openEditalDocMenu = (e: React.MouseEvent) => {
-    if (!editalPdf) return;
-    docMenu.open(e, [
-      { label: 'Abrir edital no leitor', icon: <FileText />, onClick: () => openPdf(editalPdf.id) },
-      ...(bridge.native ? [{ label: 'Mostrar na pasta', icon: <FolderOpen />, onClick: () => bridge.pdfReveal(editalPdf.path) }] : []),
-      { label: 'Trocar PDF do edital', icon: <Paperclip />, onClick: pickEditalPdf },
-      'sep',
-      { label: 'Desanexar edital', icon: <Trash2 />, danger: true, onClick: () => { setEditalPdf(undefined); notify('Edital desanexado.'); } },
+  const openImportMenu = (e: React.MouseEvent) => {
+    importMenu.open(e, [
+      { label: 'Colar texto do edital', icon: <Upload />, onClick: () => setModal('import') },
+      { label: editalPdf ? 'Trocar PDF do edital' : 'Anexar PDF do edital', icon: <Paperclip />, onClick: pickEditalPdf },
+      ...(editalPdf ? [
+        'sep' as const,
+        { label: `Abrir PDF: ${editalPdf.name}`, icon: <FileText />, onClick: () => openPdf(editalPdf.id) },
+        ...(bridge.native ? [{ label: 'Mostrar na pasta', icon: <FolderOpen />, onClick: () => bridge.pdfReveal(editalPdf.path) }] : []),
+        { label: 'Desanexar edital', icon: <Trash2 />, danger: true, onClick: () => { setEditalPdf(undefined); notify('Edital desanexado.'); } },
+      ] : []),
     ]);
   };
-
-  const editalDocControl = editalPdf ? (
-    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-      <button className="btn" onClick={() => openPdf(editalPdf.id)} onContextMenu={openEditalDocMenu} title={`Abrir ${editalPdf.name}`}>
-        <FileText />
-        <span style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{editalPdf.name}</span>
-      </button>
-      <button className="icon-btn" onClick={openEditalDocMenu} aria-label="Opções do edital anexado" title="Opções do edital anexado">
-        <MoreHorizontal />
-      </button>
-    </div>
-  ) : (
-    <button className="btn" onClick={pickEditalPdf} title="Anexar o PDF do edital para abrir rapidamente aqui">
-      <Paperclip />Anexar edital
-    </button>
-  );
 
   const totals = useMemo(() => {
     let wDone = 0;
@@ -120,108 +90,41 @@ export default function Edital() {
     return { weighted: wAll ? wDone / wAll : 0, done, all };
   }, [subjects]);
 
-  const highlightCount = useMemo(() => {
-    const pdfNotes = pdfs.reduce((a, p) => a + (p.notes || 0), 0);
-    const sumHl = summaries.reduce((a, s) => a + (s.highlights?.length || 0), 0);
-    return pdfNotes + sumHl;
-  }, [pdfs, summaries]);
-
-  const libTabs: { id: LibraryTab; label: string; icon: typeof FileText; count?: number }[] = [
-    { id: 'arquivos', label: 'Arquivos PDF', icon: FileText, count: pdfs.length },
-    { id: 'resumos', label: 'Resumos', icon: NotebookText, count: summaries.length },
-    { id: 'questoes', label: 'Questões', icon: ListChecks, count: questions.length },
-    { id: 'flashcards', label: 'Flashcards', icon: Layers, count: flashcards.length },
-    { id: 'marcacoes', label: 'Marcações', icon: Highlighter, count: highlightCount },
-    { id: 'lixeira', label: 'Lixeira', icon: Trash2, count: trash.length },
-  ];
-
-  const subtitle = courseTab === 'biblioteca'
-    ? 'Todos os seus PDFs, resumos, questões e marcações reunidos em um só lugar.'
-    : subjects.length === 0
-      ? 'Organize suas matérias, PDFs, resumos, flashcards e questões por assunto.'
-      : [
-          `${subjects.length} ${subjects.length === 1 ? 'matéria' : 'matérias'}`,
-          `${totals.all} ${totals.all === 1 ? 'assunto' : 'assuntos'}`,
-        ].filter(Boolean).join(' · ');
+  const totalPct = pct(totals.done, totals.all);
+  const subtitle = subjects.length === 0
+    ? 'Organize suas matérias, PDFs, resumos, flashcards e questões por assunto.'
+    : [
+        `${subjects.length} ${subjects.length === 1 ? 'matéria' : 'matérias'}`,
+        `${totals.all} ${totals.all === 1 ? 'assunto' : 'assuntos'}`,
+        `${totalPct}% do edital`,
+      ].join(' · ');
 
   return (
-    <div className="page">
+    <div className="page edital-page">
       <div className="page-head">
         <div>
           <h1>Matérias</h1>
           <p>{subtitle}</p>
         </div>
         <div className="actions">
-          <div className="seg course-tabs" role="tablist" aria-label="Modo de visualização">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={courseTab === 'materias'}
-              aria-pressed={courseTab === 'materias'}
-              onClick={() => setCourseTab('materias')}
-            >
-              <BookOpenCheck size={14} />Matérias
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={courseTab === 'biblioteca'}
-              aria-pressed={courseTab === 'biblioteca'}
-              onClick={() => setCourseTab('biblioteca')}
-            >
-              <Library size={14} />Biblioteca geral
-            </button>
-          </div>
-          {courseTab === 'materias' && (
-            <>
-              {editalDocControl}
-              <button className="btn" onClick={() => setModal('import')}><Upload />Colar edital</button>
-              <button className="btn primary" onClick={() => setModal('new')}><Plus />Nova matéria</button>
-            </>
-          )}
+          <button type="button" className="btn" onClick={openImportMenu} title="Colar texto ou anexar PDF do edital">
+            <Upload />Importar edital
+          </button>
+          <button type="button" className="btn primary" onClick={() => setModal('new')}>
+            <Plus />Nova matéria
+          </button>
         </div>
       </div>
 
-      {courseTab === 'biblioteca' ? (
-        <div className="library-shell">
-          <div className="lib-tabs" role="tablist" aria-label="Biblioteca geral">
-            {libTabs.map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={libraryTab === t.id}
-                  className={`mat-tab${libraryTab === t.id ? ' on' : ''}`}
-                  onClick={() => setLibraryTab(t.id)}
-                >
-                  <Icon size={15} />
-                  <span>{t.label}</span>
-                  {!!t.count && t.count > 0 && <span className="count num">{t.count}</span>}
-                </button>
-              );
-            })}
-          </div>
-          <Suspense fallback={null}>
-            {libraryTab === 'arquivos' && <PdfLibrary embedded />}
-            {libraryTab === 'resumos' && <Summaries embedded />}
-            {libraryTab === 'questoes' && <Questions embedded />}
-            {libraryTab === 'flashcards' && <Flashcards embedded />}
-            {libraryTab === 'marcacoes' && <Highlights embedded />}
-            {libraryTab === 'lixeira' && <TrashView embedded />}
-          </Suspense>
-        </div>
-      ) : !subjects.length ? (
+      {!subjects.length ? (
         <Empty
           icon={<BookOpenCheck size={20} />}
           title="Monte suas matérias"
-          text="Crie as matérias uma a uma ou cole o conteúdo programático inteiro. Dentro de cada assunto você guarda PDFs, resumos, flashcards e questões."
+          text="Crie as matérias uma a uma ou importe o conteúdo programático inteiro. Dentro de cada assunto você guarda PDFs, resumos, flashcards e questões."
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn primary" onClick={() => setModal('import')}><Upload />Colar edital</button>
-            <button className="btn" onClick={() => setModal('new')}><Plus />Nova matéria</button>
-            {!editalPdf && <button className="btn" onClick={pickEditalPdf}><Paperclip />Anexar edital</button>}
+            <button type="button" className="btn" onClick={openImportMenu}><Upload />Importar edital</button>
+            <button type="button" className="btn" onClick={() => setModal('new')}><Plus />Nova matéria</button>
           </div>
         </Empty>
       ) : (
@@ -233,31 +136,35 @@ export default function Edital() {
               return (
                 <button
                   key={s.id}
+                  type="button"
                   className="item"
+                  style={inkVar(s.ink)}
                   aria-current={s.id === subject?.id ? 'page' : undefined}
                   onClick={() => selectSubject(s.id)}
                 >
-                  <span className="name"><Mark ink={s.ink} progress={st.progress}>{s.name}</Mark></span>
-                  <span className="pc num" style={{ color: subjectPctColor(p) }}>{p}%</span>
+                  <span className="subj-item-top">
+                    <i className="dot" style={inkVar(s.ink)} />
+                    <span className="name">{s.name}</span>
+                    <span className="pc num">{p}%</span>
+                  </span>
+                  <span className="subj-item-bar">
+                    <i style={{ width: `${p}%`, background: 'var(--ink)' }} />
+                  </span>
                   <span className="sub num">
-                    {st.done} de {st.total} {st.total === 1 ? 'assunto' : 'assuntos'}
-                    {s.weight !== 1 ? `, peso ${s.weight}` : ''}
+                    {st.done} de {st.total}
+                    {s.weight !== 1 ? ` · peso ${s.weight}` : ''}
                   </span>
                 </button>
               );
             })}
             <div className="total">
               <div>
-                <span>Concluído</span>
-                <b className="num" style={{ color: subjectPctColor(pct(totals.done, totals.all)) }}>
-                  {pct(totals.done, totals.all)}%
-                </b>
+                <span>Edital concluído</span>
+                <b className="num">{totalPct}%</b>
               </div>
               <div>
                 <span>Ponderado pelos pesos</span>
-                <b className="num" style={{ color: subjectPctColor(Math.round(totals.weighted * 100)) }}>
-                  {Math.round(totals.weighted * 100)}%
-                </b>
+                <b className="num">{Math.round(totals.weighted * 100)}%</b>
               </div>
             </div>
           </nav>
@@ -280,7 +187,7 @@ export default function Edital() {
       {modal === 'new' && <SubjectModal onClose={() => setModal(null)} />}
       {modal === 'import' && <ImportModal onClose={() => setModal(null)} defaultSubject={subject?.id} />}
       {modal && typeof modal === 'object' && <SubjectModal subject={modal.edit} onClose={() => setModal(null)} />}
-      {docMenu.node}
+      {importMenu.node}
     </div>
   );
 }
@@ -290,6 +197,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
   const summaries = useStore((s) => s.data.summaries) || [];
   const questions = useStore((s) => s.data.questions) || [];
   const questionLogs = useStore((s) => s.data.questionLogs) || [];
+  const flashcards = useStore((s) => s.data.flashcards) || [];
   const {
     updateSubject,
     addTopics,
@@ -318,13 +226,13 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     [pdfs, subject.id],
   );
 
-  // Contagens consolidadas por assunto para deixar a lista limpa
+  // Contagens consolidadas por assunto para a coluna Materiais
   const countsByTopic = useMemo(() => {
-    const map = new Map<string, { pdfs: number; summaries: number; questions: number }>();
+    const map = new Map<string, { pdfs: number; summaries: number; questions: number; flashcards: number }>();
     const get = (id: string) => {
       let c = map.get(id);
       if (!c) {
-        c = { pdfs: 0, summaries: 0, questions: 0 };
+        c = { pdfs: 0, summaries: 0, questions: 0, flashcards: 0 };
         map.set(id, c);
       }
       return c;
@@ -347,8 +255,13 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         get(qu.topicId).questions++;
       }
     }
+    for (const fc of flashcards) {
+      if (fc.subjectId === subject.id && fc.topicId) {
+        get(fc.topicId).flashcards++;
+      }
+    }
     return map;
-  }, [subject.id, pdfs, summaries, questions]);
+  }, [subject.id, pdfs, summaries, questions, flashcards]);
 
   const questionAccuracyByTopic = useMemo(() => {
     const agg = aggregateQuestionStats(questions, questionLogs);
@@ -432,24 +345,30 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
     },
   ]);
 
+  const subjMetaText = [
+    `${st.done} de ${st.total} ${st.total === 1 ? 'assunto' : 'assuntos'}`,
+    minutes ? `${fmtMinutes(minutes)} de foco` : 'sem foco registrado',
+    `peso ${subject.weight}`,
+  ].join(' · ');
+
   return (
-    <section style={inkVar(subject.ink)} aria-label={subject.name}>
+    <section className="subj-panel" style={inkVar(subject.ink)} aria-label={subject.name}>
       <div className="subj-head">
         <div className="title-row">
-          <h1>
-            <input
-              className="inline-edit"
-              value={subject.name}
-              onChange={(e) => updateSubject(subject.id, { name: e.target.value })}
-              aria-label="Nome da matéria"
-            />
-          </h1>
-          <button className="icon-btn" onClick={subjectMenu} aria-label="Opções da matéria"><MoreHorizontal /></button>
-        </div>
-        <div className="subj-stats">
-          <div><b className="num">{st.done}/{st.total}</b><span>assuntos concluídos</span></div>
-          <div><b className="num">{minutes ? fmtMinutes(minutes) : '–'}</b><span>de foco</span></div>
-          <div><b className="num">{subject.weight}</b><span>peso</span></div>
+          <div className="subj-title-inline">
+            <h2>
+              <input
+                className="inline-edit"
+                value={subject.name}
+                onChange={(e) => updateSubject(subject.id, { name: e.target.value })}
+                aria-label="Nome da matéria"
+              />
+            </h2>
+            <span className="subj-meta-inline num">{subjMetaText}</span>
+          </div>
+          <button type="button" className="btn icon-only-btn" onClick={subjectMenu} aria-label="Opções da matéria" title="Opções da matéria">
+            <MoreHorizontal size={15} />
+          </button>
         </div>
         {subjectPdfs.length > 0 && (
           <div className="edital-pdfs" aria-label="PDFs gerais da matéria">
@@ -458,6 +377,7 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
               return (
                 <button
                   key={p.id}
+                  type="button"
                   className="edital-pdf-btn"
                   onClick={() => openPdf(p.id)}
                   title={`Abrir PDF: ${p.name}${exCount ? ` (${exCount} ${exCount === 1 ? 'trecho vinculado' : 'trechos vinculados'})` : ''}`}
@@ -489,16 +409,19 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
         <div className="topics-head" role="row">
           <span />
           <span>Assunto</span>
+          <span>Questões</span>
+          <span>Materiais</span>
           <span />
         </div>
         {visible.map(({ t, i }) => {
           const c = countsByTopic.get(t.id);
-          const metaParts: string[] = [];
-          if (c?.pdfs) metaParts.push(`${c.pdfs} ${c.pdfs === 1 ? 'PDF' : 'PDFs'}`);
-          if (c?.summaries) metaParts.push(`${c.summaries} ${c.summaries === 1 ? 'resumo' : 'resumos'}`);
-          if (c?.questions) metaParts.push(`${c.questions} ${c.questions === 1 ? 'questão' : 'questões'}`);
-          if (t.tecUrl) metaParts.push('Tec');
-          if (t.notes?.trim()) metaParts.push('Notas');
+          const acc = questionAccuracyByTopic[`${subject.id}::${t.id}`];
+          const matParts: string[] = [];
+          if (c?.pdfs) matParts.push(`${c.pdfs} ${c.pdfs === 1 ? 'PDF' : 'PDFs'}`);
+          if (c?.summaries) matParts.push(`${c.summaries} ${c.summaries === 1 ? 'resumo' : 'resumos'}`);
+          if (c?.flashcards) matParts.push(`${c.flashcards} ${c.flashcards === 1 ? 'card' : 'cards'}`);
+          if (c?.questions) matParts.push(`${c.questions} ${c.questions === 1 ? 'questão' : 'questões'}`);
+          if (t.tecUrl) matParts.push('Tec');
 
           const cls = [
             'topic topic-card-row',
@@ -521,7 +444,9 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
               onContextMenu={(e) => topicMenu(e, t)}
             >
               <GripVertical size={14} className="grip" />
-              <Check on={t.done} onChange={(v) => updateTopic(subject.id, t.id, { done: v })} ink={subject.ink} label={t.title} />
+              <div className="topic-check-cell">
+                <Check on={t.done} onChange={(v) => updateTopic(subject.id, t.id, { done: v })} ink={subject.ink} label={t.title} />
+              </div>
               <div
                 className="ttl topic-open-area"
                 onClick={() => editing !== t.id && openTopic(subject.id, t.id)}
@@ -547,31 +472,60 @@ function SubjectPanel({ subject, minutes, onEdit }: { subject: Subject; minutes:
                     }}
                   />
                 ) : (
-                  <>
-                    <div className="topic-main-line">
-                      <Mark ink={subject.ink} soft progress={t.done ? 1 : 0}>{t.title}</Mark>
-                      {(() => {
-                        const acc = questionAccuracyByTopic[`${subject.id}::${t.id}`];
-                        if (!acc || acc.pct === null) return null;
-                        return (
-                          <span
-                            className="topic-acc num"
-                            style={{ color: questionAccuracyColor(acc.pct) }}
-                            title={`${acc.correct} ${acc.correct === 1 ? 'acerto' : 'acertos'} em ${acc.total} ${acc.total === 1 ? 'questão' : 'questões'}`}
-                          >
-                            {acc.pct}%
-                          </span>
-                        );
-                      })()}
-                      <ChevronRight size={14} className="topic-chev" />
-                    </div>
-                    {metaParts.length > 0 && (
-                      <div className="topic-counts num">{metaParts.join(' · ')}</div>
+                  <span className="topic-title-text">
+                    {t.done ? (
+                      <Mark ink={subject.ink} soft progress={1}>{t.title}</Mark>
+                    ) : (
+                      <span className="topic-plain">{t.title}</span>
                     )}
-                  </>
+                  </span>
                 )}
               </div>
-              <button className="icon-btn sm" onClick={(e) => topicMenu(e, t)} aria-label="Opções do assunto"><MoreHorizontal /></button>
+              <div
+                className="topic-col-q num"
+                onClick={() => editing !== t.id && openTopic(subject.id, t.id, { tab: 'questoes' })}
+              >
+                {acc && acc.pct !== null ? (
+                  <span
+                    className="topic-acc-txt"
+                    style={{ color: questionAccuracyColor(acc.pct) }}
+                    title={`${acc.correct} ${acc.correct === 1 ? 'acerto' : 'acertos'} em ${acc.total} ${acc.total === 1 ? 'questão' : 'questões'}`}
+                  >
+                    {acc.pct}% de acerto
+                  </span>
+                ) : (
+                  <span className="faint">sem questões</span>
+                )}
+              </div>
+              <div
+                className="topic-col-mat num"
+                onClick={() => editing !== t.id && openTopic(subject.id, t.id)}
+              >
+                {matParts.length > 0 ? (
+                  <span>{matParts.join(' · ')}</span>
+                ) : (
+                  <span className="faint">sem material</span>
+                )}
+              </div>
+              <div className="topic-end-cell">
+                <button
+                  type="button"
+                  className="icon-btn sm topic-more-btn"
+                  onClick={(e) => { e.stopPropagation(); topicMenu(e, t); }}
+                  aria-label="Opções do assunto"
+                  title="Opções do assunto"
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn sm topic-chev-btn"
+                  onClick={() => openTopic(subject.id, t.id)}
+                  aria-label={`Abrir ${t.title}`}
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
             </div>
           );
         })}
@@ -695,7 +649,7 @@ function ImportModal({ onClose, defaultSubject }: { onClose: () => void; default
       onClose={onClose}
       footer={(close) => (
         <>
-          <span className="left faint" style={{ fontSize: 12.5 }}>
+          <span className="left faint" style={{ fontSize: 12 }}>
             {count ? `${count} ${count === 1 ? 'assunto' : 'assuntos'}${hasHeaders ? ` em ${blocks.filter((b) => b.subject).length} ${blocks.filter((b) => b.subject).length === 1 ? 'matéria' : 'matérias'}` : ''}` : ''}
           </span>
           <button className="btn ghost" onClick={close}>Cancelar</button>

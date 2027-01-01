@@ -1,17 +1,17 @@
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, Bookmark, Check, ChevronDown, ChevronUp, CircleHelp, Columns2, Copy, Crop, Eraser, FileText, FolderOpen, Globe, Highlighter, Layers, Library as LibraryIcon, Link2, Minus, Moon, MousePointer2, MoreHorizontal,
-  NotebookText, PenLine, PenTool, Pencil, Plus, Redo2, RotateCcw, Save, ScanSearch, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
+  NotebookText, Pause, PenLine, PenTool, Pencil, Play, Plus, Redo2, RotateCcw, Save, ScanSearch, Search, Sparkles, Trash2, Type, Undo2, X, Brush,
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, PageViewport } from 'pdfjs-dist';
-import { useStore } from '../lib/store';
+import { timerTotalElapsed, useStore } from '../lib/store';
 import { bridge } from '../lib/bridge';
 import { HL_COLORS, PEN_COLORS, bakeNotes, loadPdf, pdfjs, smoothPath, type Note } from '../lib/pdf';
 import { useWeb } from '../lib/web';
 import { openAiWidget, startSnipToAi } from '../lib/aiWidget';
 import { openFlashcardModal } from '../lib/flashcardDraft';
 import { startScreenSnip } from '../lib/snip';
-import { googleSearchUrl, inkHex, uid } from '../lib/util';
+import { fmtStopwatch, googleSearchUrl, inkHex, uid } from '../lib/util';
 import type { PdfDoc, PdfExcerpt, TrashItem } from '../lib/types';
 import { Empty, Modal, Select, inkVar, useMenu } from '../components/ui';
 import { usePresence } from '../lib/motion';
@@ -29,6 +29,35 @@ const Summaries = lazy(() => import('./Summaries'));
 
 type Tool = 'select' | 'hl' | 'pen' | 'marker' | 'text' | 'eraser';
 const GAP = 18;
+
+function PdfToolbarTimer() {
+  const timer = useStore((s) => s.timer);
+  const now = useStore((s) => s.now);
+  const { start, pause, go } = useStore.getState();
+  const elapsed = timerTotalElapsed(timer, now);
+  return (
+    <div className={`pdf-bar-timer${timer.running ? ' running' : ''}`} role="group" aria-label="Cronômetro">
+      <button
+        type="button"
+        className="pdf-bar-timer-time num"
+        onClick={() => go('foco')}
+        title="Abrir tela Foco"
+      >
+        <i className="pdf-bar-timer-dot" aria-hidden="true" />
+        <span>{fmtStopwatch(elapsed)}</span>
+      </button>
+      <button
+        type="button"
+        className="pdf-bar-timer-play"
+        onClick={() => (timer.running ? pause() : start())}
+        aria-label={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
+        title={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
+      >
+        {timer.running ? <Pause size={12} /> : <Play size={12} />}
+      </button>
+    </div>
+  );
+}
 
 function PdfTabBar() {
   const openId = useStore((s) => s.pdfOpen);
@@ -102,7 +131,7 @@ function PdfTabBar() {
         aria-selected={openId === null}
         className={`web-tab pdf-lib-tab${openId === null ? ' on' : ''}`}
         onClick={() => openLibrary('arquivos')}
-        title="Biblioteca geral de PDFs"
+        title="Biblioteca de PDFs"
       >
         <LibraryIcon size={14} />
         <span className="tl">Biblioteca</span>
@@ -670,7 +699,7 @@ export function PdfLibrary({ tabsNode, embedded = false }: { tabsNode?: ReactNod
       )}
       {pdfs.length === 0 ? (
           <Empty icon={<FileText size={20} />} title="Nenhum PDF por aqui" text="Abra apostilas, leis secas e resumos. O Vértice lembra onde você parou em cada um.">
-            <button className="btn primary" onClick={pick}><Plus />Abrir PDF</button>
+            <button className="btn" onClick={pick}><Plus />Abrir PDF</button>
           </Empty>
         ) : (
           <div className="pdf-list">
@@ -1753,6 +1782,7 @@ export function PdfReader({
             <button className="tool" onClick={() => zoomBy(1.15)} title={tipWithKb('Aumentar zoom', 'pdf:zoom-in')} aria-label="Aumentar zoom"><Plus /></button>
           </span>
           <PageInput page={page} total={sizes.length} onGo={(n) => goTo(n)} />
+          {!isSplit && !inBrowser && <PdfToolbarTimer />}
           <button className="btn" disabled={saving || !pdf} onClick={(e) => menu.open(e, [
             { label: 'Gravar no PDF original', icon: <Save />, onClick: () => save('overwrite') },
             { label: 'Salvar cópia anotada', icon: <FileText />, onClick: () => save('copy') },

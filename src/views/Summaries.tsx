@@ -25,6 +25,7 @@ import {
   ListChecks,
   Maximize2,
   Minus,
+  MoreHorizontal,
   MousePointer2,
   NotebookText,
   Pencil,
@@ -376,7 +377,7 @@ export default function Summaries({ tabsNode, embedded = false }: { tabsNode?: R
         danger: true,
         onClick: async () => {
           const confirmed = await ask(`Mover “${item.title}” para a lixeira?`, {
-            text: 'O resumo e as imagens vinculadas ficarão guardados na aba Lixeira em Biblioteca geral caso queira recuperá-lo depois.',
+            text: 'O resumo e as imagens vinculadas ficarão guardados na aba Lixeira da Biblioteca caso queira recuperá-lo depois.',
             action: 'Mover para a lixeira',
             danger: true,
           });
@@ -479,7 +480,7 @@ export default function Summaries({ tabsNode, embedded = false }: { tabsNode?: R
           text="Cole resumos feitos pelo Claude, ChatGPT, Gemini ou escritos por você, ligados às matérias e tópicos do edital para revisar rápido depois das questões."
         >
           <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button className="btn primary" onClick={() => setCreateModal({})}>
+            <button className="btn" onClick={() => setCreateModal({})}>
               <Plus />Colar resumo
             </button>
             <button className="btn" onClick={openImportMenu} disabled={importingBatch}>
@@ -849,6 +850,7 @@ export function SummaryReader({
   const lastHandledJumpSeq = useRef<number>(0);
   const tecMenu = useMenu();
   const ctxMenu = useMenu();
+  const readerMenu = useMenu();
 
   const highlights = summary.highlights || [];
   const scrollKey = inBrowser ? `web:${summary.id}` : summary.id;
@@ -1175,7 +1177,7 @@ export function SummaryReader({
     if (summary.subjectId && summary.topicIds[0]) {
       st.openTopic(summary.subjectId, summary.topicIds[0], { tab: 'questoes' });
     } else {
-      st.openLibrary('questoes');
+      st.go('questoes');
     }
     notify('Nenhum tópico deste resumo tem caderno do TecConcursos vinculado.');
   };
@@ -1585,7 +1587,7 @@ export function SummaryReader({
       </div>
 
       <button
-        className={`btn sm${showHlDrawer ? ' primary' : ''}`}
+        className={`btn sm${showHlDrawer ? ' active-filter' : ''}`}
         onClick={() => setShowHlDrawer((v) => !v)}
         title={tipWithKb('Ver marcações deste resumo', 'sum:toggle-highlights')}
       >
@@ -1861,14 +1863,46 @@ export function SummaryReader({
     );
   }
 
+  const openReaderMoreMenu = (e: React.MouseEvent) => {
+    readerMenu.open(e, [
+      {
+        label: 'Abrir ao lado do navegador',
+        icon: <Columns2 />,
+        onClick: () => { openWebSummary(summary.id); go('web'); },
+      },
+      {
+        label: 'Detalhes / Markdown',
+        icon: <Pencil />,
+        onClick: () => setEditing(true),
+      },
+      {
+        label: 'Criar tarefa de revisão',
+        icon: <CheckSquare />,
+        onClick: handleCreateReviewTask,
+      },
+      {
+        label: 'Exportar .md',
+        icon: <Download />,
+        onClick: handleExport,
+      },
+      'sep',
+      {
+        label: 'Excluir resumo',
+        icon: <Trash2 />,
+        danger: true,
+        onClick: handleDelete,
+      },
+    ]);
+  };
+
   return (
     <div className="sum-reader-shell">
-      <div className="sum-reader-bar">
+      <div className="sum-reader-bar sum-reader-bar-b2">
         <div className="sum-reader-bar-left">
           {onBack && (
-            <button className="btn ghost" onClick={onBack} title={backLabel}>
+            <button className="btn sum-back-btn" onClick={onBack} title={backLabel}>
               <ArrowLeft />
-              <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{backLabel}</span>
+              <span>{backLabel}</span>
             </button>
           )}
           {toolsBar}
@@ -1877,42 +1911,27 @@ export function SummaryReader({
         <div className="sum-reader-actions">
           <button
             className="btn"
-            onClick={() => { openWebSummary(summary.id); go('web'); }}
-            title="Abrir este resumo ao lado do navegador"
-          >
-            <Columns2 />Abrir ao lado
-          </button>
-
-          <button
-            className="btn"
             onClick={toggleStatus}
             title={tipWithKb(summary.status === 'conferido' ? 'Voltar para a conferir' : 'Marcar como conferido', 'sum:toggle-status')}
           >
             {summary.status === 'conferido' ? (
-              <><RotateCcw />Voltar para a conferir</>
+              <><RotateCcw />A conferir</>
             ) : (
               <><CheckCircle2 />Marcar como conferido</>
             )}
-          </button>
-
-          <button className="btn" onClick={() => setEditing(true)} title={tipWithKb('Editar detalhes, matéria, tópicos ou Markdown puro', 'sum:toggle-edit')}>
-            <Pencil />Detalhes / Markdown
           </button>
 
           <button className="btn primary" onClick={handleSolveQuestions}>
             <ListChecks />Resolver questões
           </button>
 
-          <button className="btn" onClick={handleCreateReviewTask}>
-            <CheckSquare />Criar tarefa de revisão
-          </button>
-
-          <button className="btn" onClick={handleExport}>
-            <Download />Exportar .md
-          </button>
-
-          <button className="icon-btn" onClick={handleDelete} aria-label="Excluir resumo" title="Excluir resumo">
-            <Trash2 />
+          <button
+            className="btn icon-only-btn"
+            onClick={openReaderMoreMenu}
+            aria-label="Mais ações do resumo"
+            title="Mais ações (abrir ao lado, Detalhes/Markdown, tarefa, exportar, excluir)"
+          >
+            <MoreHorizontal />
           </button>
         </div>
       </div>
@@ -1920,6 +1939,7 @@ export function SummaryReader({
       {contentBody}
       {tecMenu.node}
       {ctxMenu.node}
+      {readerMenu.node}
     </div>
   );
 }

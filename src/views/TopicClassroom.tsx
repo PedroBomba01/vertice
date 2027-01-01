@@ -283,7 +283,7 @@ export default function TopicClassroom({
         </div>
 
         {/* Sub-abas do Assunto */}
-        <nav className="class-tabs" role="tablist" aria-label="Conteúdo do assunto">
+        <nav className="underline-tabs class-tabs" role="tablist" aria-label="Conteúdo do assunto">
           <button role="tab" aria-selected={topicTab === 'pdfs'} onClick={() => setTopicTab('pdfs')}>
             <FileText size={14} />
             <span>PDFs</span>
@@ -318,14 +318,14 @@ export default function TopicClassroom({
           <div className="class-bar">
             <span className="class-sec-label">Materiais em PDF vinculados a este assunto</span>
             <div className="class-add-row">
-              <button type="button" className="btn sm primary" onClick={handlePickPdfForTopic}>
-                <Upload size={13} />Adicionar PDF do PC
-              </button>
               {pdfs.length > 0 && (
                 <button type="button" className="btn sm" onClick={() => setExcerptModal(true)}>
                   <Bookmark size={13} />Vincular trecho de PDF
                 </button>
               )}
+              <button type="button" className="btn sm" onClick={handlePickPdfForTopic}>
+                <Upload size={13} />Adicionar PDF
+              </button>
             </div>
           </div>
 
@@ -333,15 +333,8 @@ export default function TopicClassroom({
             <Empty
               icon={<FileText size={20} />}
               title="Nenhum PDF neste assunto ainda"
-              text="Adicione um PDF exclusivo deste assunto ou marque o intervalo de páginas (trecho) dentro de uma apostila maior."
-            >
-              <div className="class-add-row" style={{ justifyContent: 'center' }}>
-                <button type="button" className="btn primary" onClick={handlePickPdfForTopic}><Upload size={14} />Adicionar PDF</button>
-                {pdfs.length > 0 && (
-                  <button type="button" className="btn" onClick={() => setExcerptModal(true)}><Bookmark size={14} />Vincular trecho</button>
-                )}
-              </div>
-            </Empty>
+              text="Use “Adicionar PDF” acima para incluir um PDF exclusivo deste assunto ou vincule o intervalo de páginas de uma apostila maior."
+            />
           ) : (
             <div className="class-cards">
               {topicExcerpts.map(({ pdf, excerpt }) => (
@@ -437,9 +430,14 @@ export default function TopicClassroom({
           <div className="class-bar">
             <span className="class-sec-label">Resumos em Markdown deste assunto</span>
             <div className="class-add-row">
+              {summaries.some((s) => !s.topicIds.includes(topic.id)) && (
+                <button type="button" className="btn sm" onClick={() => setLinkSumModal(true)}>
+                  <Link2 size={13} />Vincular existente
+                </button>
+              )}
               <button
                 type="button"
-                className="btn sm primary"
+                className="btn sm"
                 onClick={() => {
                   setReturnTopic({ subjectId: subject.id, topicId: topic.id });
                   startNewSummary({ subjectId: subject.id, topicIds: [topic.id] });
@@ -447,11 +445,6 @@ export default function TopicClassroom({
               >
                 <Plus size={13} />Novo resumo
               </button>
-              {summaries.some((s) => !s.topicIds.includes(topic.id)) && (
-                <button type="button" className="btn sm" onClick={() => setLinkSumModal(true)}>
-                  <Link2 size={13} />Vincular existente
-                </button>
-              )}
             </div>
           </div>
 
@@ -459,26 +452,8 @@ export default function TopicClassroom({
             <Empty
               icon={<NotebookText size={20} />}
               title="Nenhum resumo vinculado a este assunto"
-              text="Crie um resumo em Markdown com questões ocultas e marca-texto, ou vincule um resumo que já está na sua Biblioteca."
-            >
-              <div className="class-add-row" style={{ justifyContent: 'center' }}>
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => {
-                    setReturnTopic({ subjectId: subject.id, topicId: topic.id });
-                    startNewSummary({ subjectId: subject.id, topicIds: [topic.id] });
-                  }}
-                >
-                  <Plus size={14} />Criar resumo
-                </button>
-                {summaries.some((s) => !s.topicIds.includes(topic.id)) && (
-                  <button type="button" className="btn" onClick={() => setLinkSumModal(true)}>
-                    <Link2 size={14} />Vincular resumo existente
-                  </button>
-                )}
-              </div>
-            </Empty>
+              text="Use “Novo resumo” acima para criar um resumo em Markdown ou vincule um resumo que já está na sua Biblioteca."
+            />
           ) : (
             <div className="class-cards">
               {topicSummaries.map((sum) => (
@@ -527,7 +502,7 @@ export default function TopicClassroom({
             <div className="class-add-row">
               {topic.tecUrl && (
                 <>
-                  <button type="button" className="btn sm primary" onClick={() => openTec(false)}>
+                  <button type="button" className="btn sm" onClick={() => openTec(false)}>
                     <Globe size={13} />Abrir no Navegador
                   </button>
                   <button type="button" className="icon-btn sm" onClick={() => openTec(true)} title="Abrir no navegador externo" aria-label="Abrir no navegador externo">

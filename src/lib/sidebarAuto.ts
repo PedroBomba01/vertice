@@ -160,8 +160,8 @@ export function detectSidebarAutoMode(input: SidebarAutoInput): SidebarAutoMode 
   }
 
   if (
-    input.view === 'edital' &&
-    input.courseTab === 'biblioteca' &&
+    (input.view === 'edital' || input.view === 'biblioteca') &&
+    (input.view === 'biblioteca' || input.courseTab === 'biblioteca') &&
     input.libraryTab === 'questoes' &&
     input.questions.length > 0
   ) {

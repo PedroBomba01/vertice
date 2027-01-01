@@ -2435,4 +2435,50 @@
   border-color: rgba(15, 23, 42, 0.15);
 }
 
-
+/* ============================================================
+   B2 — Barra do leitor de resumo em uma linha
+   ============================================================ */
+.sum-reader-bar.sum-reader-bar-b2 {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding-bottom: 12px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sum-reader-bar.sum-reader-bar-b2::-webkit-scrollbar {
+  display: none;
+}
+.sum-reader-bar.sum-reader-bar-b2 .sum-reader-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.sum-reader-bar.sum-reader-bar-b2 .sum-back-btn {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+.sum-reader-bar.sum-reader-bar-b2 .sum-reader-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.sum-reader-bar.sum-reader-bar-b2 .sum-reader-actions .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@media (max-width: 1120px) {
+  .sum-reader-bar.sum-reader-bar-b2 .sum-back-btn {
+    max-width: 120px;
+  }
+  .sum-reader-bar.sum-reader-bar-b2 .sum-reader-actions .btn {
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+}

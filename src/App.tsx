@@ -1,5 +1,5 @@
 import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { BookOpenCheck, CheckSquare, Layers, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
+import { BookOpenCheck, CheckSquare, Layers, Library as LibraryIcon, ListChecks, Moon, Music, PanelLeftClose, PanelLeftOpen, Pause, PenTool, Play, Search, Settings2, SkipBack, SkipForward, Sun, Home, Globe, Newspaper, Volume1, Volume2, VolumeX } from 'lucide-react';
 import { useNews, unseenCount } from './lib/news';
 import { useWeb } from './lib/web';
 import { ANKI_SUBJECT_ID, timerTotalElapsed, useStore } from './lib/store';
@@ -15,6 +15,7 @@ import { bridge } from './lib/bridge';
 import { getVisibleStations } from './lib/audio';
 import { fmtMinutes, fmtStopwatch, inkHex } from './lib/util';
 import { buildReviewQueue } from './lib/fsrs';
+import { countDueQuestions } from './lib/questionReview';
 import {
   resolveEssaySubjectId,
   resolvePdfStudyContext,
@@ -51,6 +52,7 @@ import Tasks from './views/Tasks';
 const Pdfs = lazy(() => import('./views/Pdfs'));
 const Highlights = lazy(() => import('./views/Highlights'));
 const Questions = lazy(() => import('./views/Questions'));
+const Library = lazy(() => import('./views/Library'));
 const Essays = lazy(() => import('./views/Essays'));
 const News = lazy(() => import('./views/News'));
 const Flashcards = lazy(() => import('./views/Flashcards'));
@@ -60,16 +62,17 @@ const Focus = lazy(() => import('./views/Focus'));
 const SettingsView = lazy(() => import('./views/Settings'));
 const Welcome = lazy(() => import('./views/Welcome'));
 
-const NAV_TOP: { id: View; label: string; icon: any; kbId: string }[] = [
+const NAV_STUDY: { id: View; label: string; icon: any; kbId: string }[] = [
   { id: 'inicio', label: 'Início', icon: Home, kbId: 'nav:inicio' },
   { id: 'edital', label: 'Matérias', icon: BookOpenCheck, kbId: 'nav:edital' },
   { id: 'flashcards', label: 'Flashcards', icon: Layers, kbId: 'nav:flashcards' },
-  { id: 'redacoes', label: 'Redações', icon: PenTool, kbId: 'nav:redacoes' },
-  { id: 'web', label: 'Navegador', icon: Globe, kbId: 'nav:web' },
+  { id: 'questoes', label: 'Questões', icon: ListChecks, kbId: 'nav:lib-questoes' },
+  { id: 'biblioteca', label: 'Biblioteca', icon: LibraryIcon, kbId: 'nav:lib-pdfs' },
 ];
 
-const NAV_BOTTOM: { id: View; label: string; icon: any; kbId: string }[] = [
-  { id: 'tarefas', label: 'Tarefas', icon: CheckSquare, kbId: 'nav:tarefas' },
+const NAV_TOOLS: { id: View; label: string; icon: any; kbId: string }[] = [
+  { id: 'redacoes', label: 'Redações', icon: PenTool, kbId: 'nav:redacoes' },
+  { id: 'web', label: 'Navegador', icon: Globe, kbId: 'nav:web' },
   { id: 'noticias', label: 'Notícias', icon: Newspaper, kbId: 'nav:noticias' },
 ];
 
@@ -717,6 +720,7 @@ export default function App() {
               {view === 'inicio' && <Dashboard />}
               {view === 'edital' && <Edital />}
               {view === 'flashcards' && <Flashcards />}
+              {view === 'biblioteca' && <Library />}
               {view === 'marcacoes' && <Highlights />}
               {view === 'questoes' && <Questions />}
               {view === 'redacoes' && <Essays />}
@@ -730,6 +734,7 @@ export default function App() {
           <Browser visible={view === 'web'} />
         </Suspense>
       </div>
+      <Tasks />
       <button
         type="button"
         className={`side-reopen${effectiveSidebarCollapsed ? ' show' : ''}`}
@@ -740,8 +745,7 @@ export default function App() {
       >
         <PanelLeftOpen size={15} />
       </button>
-      <CollapsedTimer visible={effectiveSidebarCollapsed && timer.running && view !== 'foco'} />
-      <Tasks />
+      <CollapsedTimer visible={effectiveSidebarCollapsed && timer.running && view !== 'foco' && view !== 'pdf'} />
       <CommandPalette />
       {manualSessionOpen && <SessionModal onClose={() => useStore.getState().setManualSessionOpen(false)} />}
       {dataRecovery?.status === 'recovered' && !recoveryModalDismissed && (
@@ -841,17 +845,22 @@ function Sidebar() {
   const playlists = useStore((s) => s.data.playlists) || [];
   const flashcards = useStore((s) => s.data.flashcards) || [];
   const flashcardLogs = useStore((s) => s.data.flashcardLogs) || [];
+  const questions = useStore((s) => s.data.questions) || [];
   const { start, pause, playStation, toggleStationPlay, setRadioVolume, playTrack, toggleTrackPlay, nextTrack, prevTrack, setTimerSubject, updateSettings } = useStore.getState();
   const lastVolRef = useRef(0.6);
 
   const minuteTick = Math.floor(now / 60000);
+  const nowMs = minuteTick * 60000 + 59999;
   const dueFlashcardsCount = useMemo(
-    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards, minuteTick * 60000 + 59999).totalDue,
-    [flashcards, flashcardLogs, settings.flashcards, minuteTick],
+    () => buildReviewQueue(flashcards, flashcardLogs, settings.flashcards, nowMs).totalDue,
+    [flashcards, flashcardLogs, settings.flashcards, nowMs],
+  );
+  const dueQuestionsCount = useMemo(
+    () => countDueQuestions(questions, nowMs),
+    [questions, nowMs],
   );
 
   const elapsed = timerTotalElapsed(timer, now);
-  const hasElapsed = elapsed > 0 || timer.startedAt !== null;
   const visibleStations = useMemo(
     () => getVisibleStations(custom, hiddenStations),
     [custom, hiddenStations],
@@ -967,9 +976,10 @@ function Sidebar() {
         {searchKey && <kbd>{searchKey}</kbd>}
       </button>
       <nav className="nav" aria-label="Seções">
-        {NAV_TOP.map((n) => {
-          const isCurrent = n.id === 'edital'
-            ? view === 'edital' || view === 'pdf' || view === 'marcacoes' || view === 'questoes'
+        <div className="nav-group-label">Estudar</div>
+        {NAV_STUDY.map((n) => {
+          const isCurrent = n.id === 'biblioteca'
+            ? view === 'biblioteca' || view === 'pdf' || view === 'marcacoes'
             : view === n.id;
           const k = getBindingLabel(n.kbId, kb);
           return (
@@ -981,11 +991,12 @@ function Sidebar() {
                   const st = useStore.getState();
                   if (st.view === 'edital' && st.topicId) {
                     st.closeTopic();
-                  } else if (st.view === 'edital' && st.courseTab === 'biblioteca') {
-                    st.setCourseTab('materias');
                   } else {
                     st.go('edital');
                   }
+                } else if (n.id === 'biblioteca') {
+                  const st = useStore.getState();
+                  st.openLibrary(st.libraryTab === 'questoes' || st.libraryTab === 'flashcards' ? 'arquivos' : st.libraryTab);
                 } else {
                   go(n.id);
                 }
@@ -994,34 +1005,54 @@ function Sidebar() {
             >
               <n.icon />{n.label}
               {n.id === 'flashcards' && dueFlashcardsCount > 0 && <kbd className="num">{dueFlashcardsCount}</kbd>}
-              {n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}
+              {n.id === 'questoes' && dueQuestionsCount > 0 && <kbd className="num">{dueQuestionsCount}</kbd>}
             </button>
           );
         })}
-        <div className="nav-sep" />
-        {NAV_BOTTOM.map((n) => {
-          const isCurrent = n.id === 'tarefas' ? tasksOpen : view === n.id;
+
+        <div className="nav-group-label nav-group-gap">Ferramentas</div>
+        {NAV_TOOLS.map((n) => {
+          const isCurrent = view === n.id;
           const k = getBindingLabel(n.kbId, kb);
           return (
-            <button key={n.id} aria-current={isCurrent ? 'page' : undefined} onClick={() => go(n.id)} title={k ? `${n.label} (${k})` : n.label}>
+            <button
+              key={n.id}
+              aria-current={isCurrent ? 'page' : undefined}
+              onClick={() => go(n.id)}
+              title={k ? `${n.label} (${k})` : n.label}
+            >
               <n.icon />{n.label}
-              {n.id === 'tarefas' && openTasksCount > 0 && <kbd className="num">{openTasksCount}</kbd>}
+              {n.id === 'web' && tabCount > 0 && <kbd className="num">{tabCount}</kbd>}
               {n.id === 'noticias' && newsCount > 0 && <kbd className="num news-badge">{newsCount}</kbd>}
             </button>
           );
         })}
-        <button aria-current={view === 'ajustes' ? 'page' : undefined} onClick={() => go('ajustes')} title={settingsKey ? `Ajustes (${settingsKey})` : 'Ajustes'}>
-          <Settings2 />Ajustes
-        </button>
       </nav>
 
       <div className="side-foot">
         <UpdateCard />
         {!bridge.native && (
-          <p className="faint" style={{ fontSize: 11.5, lineHeight: 1.5, margin: '0 10px 4px' }}>
-            Prévia no navegador. Rádios, notícias e sites dentro do app funcionam no app instalado.
+          <p className="faint" style={{ fontSize: 12, lineHeight: 1.45, margin: '0 8px 2px' }}>
+            Prévia no navegador. Rádios, notícias e sites funcionam no app instalado.
           </p>
         )}
+        <div className="nav side-util-nav" role="navigation" aria-label="Utilidades">
+          <button
+            aria-current={tasksOpen ? 'page' : undefined}
+            onClick={() => go('tarefas')}
+            title={getBindingLabel('nav:tarefas', kb) ? `Tarefas (${getBindingLabel('nav:tarefas', kb)})` : 'Tarefas'}
+          >
+            <CheckSquare />Tarefas
+            {openTasksCount > 0 && <kbd className="num">{openTasksCount}</kbd>}
+          </button>
+          <button
+            aria-current={view === 'ajustes' ? 'page' : undefined}
+            onClick={() => go('ajustes')}
+            title={settingsKey ? `Ajustes (${settingsKey})` : 'Ajustes'}
+          >
+            <Settings2 />Ajustes
+          </button>
+        </div>
         {cardStation ? (
           <div className="now-playing pl-now">
             <div className="radio-now-row">
@@ -1065,39 +1096,45 @@ function Sidebar() {
             </div>
             {volumeBar}
           </div>
-        ) : (
-          <button
-            type="button"
-            className="side-audio-empty"
-            onClick={() => go('foco')}
-            title="Abrir rádios, playlists e sons ambiente"
-          >
-            <Music size={14} />
-            <span>Rádios e playlists</span>
-          </button>
-        )}
-        <div className={`mini${timer.running ? ' live' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Cronômetro automático">
-          <button style={{ display: 'contents', textAlign: 'left' }} onClick={() => go('foco')} title="Abrir cronômetro, histórico e sons">
-            <span className="t num">{fmtStopwatch(elapsed)}</span>
-            <span className="l">{timer.running ? 'Contando' : hasElapsed ? 'Pausado' : 'Cronômetro'}</span>
-          </button>
-          <span className="ctl" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-            <button className="icon-btn" onClick={() => (timer.running ? pause() : start())} aria-label={timer.running ? 'Pausar' : 'Iniciar'} title={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}>
-              {timer.running ? <Pause /> : <Play />}
+        ) : null}
+        <div className={`mini mini-unified${timer.running ? ' live' : ''}${view === 'foco' ? ' current' : ''}`} role="group" aria-label="Cronômetro automático">
+          <div className="mini-left">
+            <button type="button" className="mini-clock-btn" onClick={() => go('foco')} title="Abrir tela Foco e cronômetro">
+              <span className="t num">{fmtStopwatch(elapsed)}</span>
             </button>
-          </span>
-          <Select
-            className="mini-subj"
-            value={timer.subjectId || ''}
-            onChange={(val) => setTimerSubject(val || undefined)}
-            ariaLabel="Matéria estudada"
-            title="Reconhecida automaticamente ao estudar (clique para ajustar manualmente)"
-            options={[
-              { value: '', label: 'Sem matéria' },
-              ...(timer.subjectId === ANKI_SUBJECT_ID ? [{ value: ANKI_SUBJECT_ID, label: 'Anki', dotColor: 'var(--water)' }] : []),
-              ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
-            ]}
-          />
+            <Select
+              className="mini-subj-inline"
+              value={timer.subjectId || ''}
+              onChange={(val) => setTimerSubject(val || undefined)}
+              ariaLabel="Matéria estudada"
+              title="Reconhecida automaticamente ao estudar (clique para escolher)"
+              options={[
+                { value: '', label: 'Sem matéria' },
+                ...(timer.subjectId === ANKI_SUBJECT_ID ? [{ value: ANKI_SUBJECT_ID, label: 'Anki', dotColor: 'var(--water)' }] : []),
+                ...subjects.map((s) => ({ value: s.id, label: s.name, dotColor: inkHex(s.ink) })),
+              ]}
+            />
+          </div>
+          <div className="mini-acts">
+            <button
+              type="button"
+              className="mini-act-btn"
+              onClick={() => go('foco')}
+              aria-label="Abrir sons, rádios e playlists"
+              title="Sons, rádios e playlists"
+            >
+              <Music size={15} />
+            </button>
+            <button
+              type="button"
+              className="mini-act-btn"
+              onClick={() => (timer.running ? pause() : start())}
+              aria-label={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
+              title={timer.running ? 'Pausar cronômetro' : 'Iniciar cronômetro'}
+            >
+              {timer.running ? <Pause size={15} /> : <Play size={15} />}
+            </button>
+          </div>
         </div>
       </div>
     </aside>
